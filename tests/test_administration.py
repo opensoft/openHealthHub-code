@@ -1,5 +1,6 @@
 """Black-box checks against two independent disposable mTLS relationships."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -166,10 +167,8 @@ class Administration(unittest.TestCase):
         self.deny("approver", "resume", after)
         self.deny("recipient", "grant", active)
 
-    def test_retry_original_only_after_current_authority(self):
-        a = self.active()
+    def queue_before_claim(self):
         e = self.b.event()
-        target = dict(delivery_id=e["delivery_id"])
         # Lose the grant immediately after durable admission, before the first claim.
         original = self.b.call
         grants = []
@@ -181,9 +180,15 @@ class Administration(unittest.TestCase):
                     return False
             return original(**args)
 
-        self.b.call = verify
-        self.assertEqual(self.p.api("publisher", EVENT, e)[0], 404)
+        with patch.object(self.b, "call", verify):
+            self.assertEqual(self.p.api("publisher", EVENT, e)[0], 404)
         self.assertEqual(self.p.api("publisher", STATUS + e["delivery_id"])[1]["state"], "queued")
+        return e
+
+    def test_retry_original_only_after_current_authority(self):
+        a = self.active()
+        e = self.queue_before_claim()
+        target = dict(delivery_id=e["delivery_id"])
         self.deny("auditor", "retry", a, **target)
         self.deny("operator", "retry", a, tenant_id=uid(), **target)
         self.deny("operator", "retry", a, route_id=uid(), **target)
@@ -199,7 +204,7 @@ class Administration(unittest.TestCase):
         self.assertEqual(self.b.dispatches, 0)
         result = submit_as(self.p, "operator", "retry", revision=resumed["revision"], **target)
         self.assertEqual(result, {"outcome": "allowed"})
-        self.assertEqual(set(self.b.acks), {e["delivery_id"]})
+        self.assertEqual(set(self.b.acks), {target["delivery_id"]})
         self.deny("operator", "retry", resumed, **target)
         self.assertEqual(self.p.api("recipient", RECEIPT, proof(e))[0], 204)
         self.deny("operator", "retry", resumed, **target)
@@ -365,12 +370,10 @@ class Administration(unittest.TestCase):
                 finally:
                     stalled.close()
 
-    def test_pause_during_database_wait(self):
+    @contextmanager
+    def block_hub(self, *, writes_only=False):
         import subprocess
         from time import monotonic, sleep
-        self.active()
-        event = self.b.event()
-        self.assertEqual(self.p.api("publisher", EVENT, event)[0], 202)
         # Same single-test namespace and lock technique as the 003 concurrency suite.
         with subprocess.Popen(["psql", "-X", "-h", "/tmp/socket", "-d", "postgres",
                                "-qAt", "-v", "ON_ERROR_STOP=1"], text=True,
@@ -383,22 +386,63 @@ class Administration(unittest.TestCase):
 
             schema = sql("SELECT nspname FROM pg_namespace WHERE nspname ~ '^pilot_[0-9a-f]{32}$' ORDER BY oid DESC LIMIT 1;")
             self.assertRegex(schema, "^pilot_[0-9a-f]{32}$")
-            self.assertEqual(sql(f"BEGIN; LOCK TABLE {schema}.hub IN EXCLUSIVE MODE; SELECT 1;"), "1")
-            with ThreadPoolExecutor() as pool:
+            mode = "SHARE" if writes_only else "EXCLUSIVE"
+            self.assertEqual(sql(f"BEGIN; LOCK TABLE {schema}.hub IN {mode} MODE; SELECT 1;"), "1")
+
+            def wait_for_block():
+                limit = monotonic() + 1.3
+                while sql("SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted AND "
+                          "pg_backend_pid() = ANY(pg_blocking_pids(pid)));") != "t":
+                    self.assertLess(monotonic(), limit)
+                    sleep(0.01)
+
+            try:
+                yield wait_for_block
+            finally:
+                sql("ROLLBACK; SELECT 1;")
+                conn.stdin.close()
+
+    def test_pause_during_database_wait(self):
+        self.active()
+        event = self.b.event()
+        self.assertEqual(self.p.api("publisher", EVENT, event)[0], 202)
+        with ThreadPoolExecutor() as pool:
+            with self.block_hub() as wait_for_block:
                 receipt = pool.submit(self.p.api, "recipient", RECEIPT, proof(event))
-                try:
-                    limit = monotonic() + 1.3
-                    while sql("SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)));") != "t":
-                        self.assertLess(monotonic(), limit)
-                        sleep(0.01)
-                    paused = pool.submit(self.ok, "operator", "pause").result(timeout=1.0)
-                    self.ok("approver", "resume", paused)
-                finally:
-                    sql("ROLLBACK; SELECT 1;")
-                    conn.stdin.close()
-                self.assertEqual(receipt.result(), (404, None))
+                wait_for_block()
+                paused = pool.submit(self.ok, "operator", "pause").result(timeout=1.0)
+                self.ok("approver", "resume", paused)
+            self.assertEqual(receipt.result(), (404, None))
         self.assertEqual(self.p.api("publisher", STATUS + event["delivery_id"])[1]["state"], "leased")
         self.assertEqual(self.p.api("recipient", RECEIPT, proof(event))[0], 204)
+
+    def check_control_during_claim(self, revoke):
+        active = self.active()
+        delivery = self.queue_before_claim()["delivery_id"]
+        with ThreadPoolExecutor() as pool:
+            # SHARE permits status and SELECT FOR UPDATE but blocks the lease write.
+            with self.block_hub(writes_only=True) as wait_for_block:
+                retry = pool.submit(command, self.p, "operator", "retry", active, delivery_id=delivery)
+                wait_for_block()
+                if revoke:
+                    stopped = pool.submit(self.ok, "recipient", "revoke", active).result(timeout=1.0)
+                    stopped = self.ok("recipient", "grant", stopped)
+                else:
+                    stopped = pool.submit(self.ok, "operator", "pause").result(timeout=1.0)
+                self.assertEqual(stopped["state"], "paused")
+                resumed = self.ok("approver", "resume", stopped)
+            self.assertEqual(retry.result(), (404, None))
+        self.assertEqual(self.b.dispatches, 0)
+        self.assertEqual(self.p.api("publisher", STATUS + delivery)[1]["state"], "queued")
+        self.ok("operator", "retry", resumed, delivery_id=delivery)
+        self.assertEqual(self.b.dispatches, 1)
+        self.assertEqual(set(self.b.acks), {delivery})
+
+    def test_pause_during_lease_claim(self):
+        self.check_control_during_claim(revoke=False)
+
+    def test_revocation_during_lease_claim(self):
+        self.check_control_during_claim(revoke=True)
 
     def test_valid_read_and_withdrawal_only_under_current_authority(self):
         self.active()
