@@ -956,3 +956,97 @@ fn dd4_unsent_chain_stays_ordered_and_revocation_fences_its_resume() {
     assert!(db.claim(&mut second).is_err());
     assert_eq!(db.count("effect"), 1);
 }
+
+#[test]
+fn dd4_direct_intake_survives_lost_reply_and_stale_restore() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let snap = db.backup().unwrap();
+    let mut a = actors.grant(event(1));
+    assert_eq!(db.ingest(&mut a, AfterCommit), Err(Error::Interrupted));
+    accept(&db, &mut a);
+    let next = Actors::fresh();
+    db.restore(&snap, &next.editor, &next.approver).unwrap();
+    db.compare().unwrap();
+    let mut fresh = next.grant(event(1));
+    assert_eq!(db.status(&fresh.item).unwrap(), State::Acknowledged);
+    assert!(db.ingest(&mut fresh, Normal).is_err());
+    db.resume(&mut fresh, &next.approver).unwrap();
+    assert_eq!(db.recover(|i| next.grant(i)), Ok(vec![id(112)]));
+    assert_eq!(db.ingest(&mut fresh, Normal), Ok(id(112)));
+    assert!(db.claim(&mut fresh).is_err());
+    assert_eq!(db.count("effect"), 1);
+    assert_eq!(db.count("outbox"), 1);
+}
+
+#[test]
+fn dd4_direct_fanout_journals_all_or_none_before_restore() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let mut other = event(1);
+    other.event.route.route_id = id(50);
+    other.event.route.destination_id = id(51);
+    other.event.route.link_id = id(52);
+    other.event.message_id = id(53);
+    other.event.delivery_id = id(54);
+    let mut batch = [actors.grant(event(1)), actors.grant(other.clone())];
+    assert_eq!(
+        db.ingest_all(&mut batch, BeforeCommit),
+        Err(Error::Interrupted)
+    );
+    for kind in ["source", "intent", "high", "delivery", "outbox"] {
+        assert_eq!(db.count(kind), 0);
+    }
+    db.source(&mut batch[0], Normal).unwrap();
+    let snap = db.backup().unwrap();
+    assert_eq!(db.ingest_all(&mut batch, Normal), Ok(vec![id(112), id(54)]));
+    let next = Actors::fresh();
+    db.restore(&snap, &next.editor, &next.approver).unwrap();
+    db.compare().unwrap();
+    assert_eq!(db.count("source"), 1);
+    for kind in ["intent", "high", "delivery", "outbox"] {
+        assert_eq!(db.count(kind), 2);
+    }
+    let mut a = next.grant(event(1));
+    let mut b = next.grant(other);
+    db.resume(&mut a, &next.approver).unwrap();
+    assert!(db.claim(&mut b).is_err());
+    db.resume(&mut b, &next.approver).unwrap();
+    accept(&db, &mut a);
+    accept(&db, &mut b);
+    assert_eq!(db.count("effect"), 2);
+}
+
+#[test]
+fn dd1_direct_intake_needs_an_available_source() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let mut a = actors.grant(event(1));
+    db.online(PeerStore::Source, false).unwrap();
+    assert_eq!(db.ingest(&mut a, Normal), Err(Error::Unavailable));
+    db.online(PeerStore::Source, true).unwrap();
+    assert_eq!(db.count("delivery"), 0);
+    assert_eq!(db.count("intent"), 0);
+}
+
+#[test]
+fn dd1_direct_intake_must_match_an_unsent_source_event() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let mut a = actors.grant(event(1));
+    db.source(&mut a, Normal).unwrap();
+    let mut other = event(1);
+    other.event.route.route_id = id(50);
+    other.event.route.destination_id = id(51);
+    other.event.route.link_id = id(52);
+    other.event.message_id = id(53);
+    other.event.delivery_id = id(54);
+    other.event.encounter_ref = id(55);
+    assert_eq!(
+        db.ingest(&mut actors.grant(other), Normal),
+        Err(Error::Conflict)
+    );
+    assert_eq!(db.count("intent"), 1);
+    assert_eq!(db.count("delivery"), 0);
+    assert!(db.sweep(&mut a, Normal).is_err());
+}
