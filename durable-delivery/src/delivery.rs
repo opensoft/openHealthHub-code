@@ -5,7 +5,17 @@ use ra::Operation::{self, Dispatch, Event, Receipt, Retry};
 const LEASE_SECONDS: u64 = 30;
 const ATTEMPTS: u8 = 3;
 
-impl Access<'_> {
+impl<'a> Access<'a> {
+    fn peer(&self, op: Operation) -> Result<&'a Peer> {
+        match op {
+            Event => Ok(self.publisher),
+            Receipt | Operation::Read => Ok(self.recipient),
+            Dispatch => Ok(self.worker),
+            Retry => Ok(self.operator),
+            _ => Err(Error::Denied),
+        }
+    }
+
     fn request(&self, operation: Operation) -> ra::Request {
         ra::Request {
             operation,
@@ -19,13 +29,7 @@ impl Access<'_> {
         issuer: [u8; 32],
         f: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        let peer = match op {
-            Event => self.publisher,
-            Receipt | Operation::Read => self.recipient,
-            Dispatch => self.worker,
-            Retry => self.operator,
-            _ => return Err(Error::Denied),
-        };
+        let peer = self.peer(op)?;
         if self.item != self.verified || peer.issuer() != issuer {
             return Err(Error::Denied);
         }
@@ -56,7 +60,7 @@ impl Ledger {
         op: Operation,
         fault: Fault,
         deadline: Option<u64>,
-        action: impl FnOnce(&mut Transaction, &Epoch, &mut Access) -> Result<T>,
+        action: impl FnOnce(&mut Transaction, &Epoch, &mut Access, &mut Option<Operation>) -> Result<T>,
     ) -> Result<T> {
         let e = self.epoch.read().map_err(|_| Error::Denied)?;
         self.allowed(&e, &a.item)?;
@@ -65,25 +69,19 @@ impl Ledger {
         let mut c = self.db()?;
         let mut t = c.transaction()?;
         self.locks(&mut t, [&a.item])?;
-        let result = action(&mut t, &e, a);
+        let mut secondary = None;
+        let result = action(&mut t, &e, a, &mut secondary);
         if !matches!(result, Ok(_) | Err(Error::Conflict | Error::Held)) {
             return result;
         }
         if fault == Fault::BeforeCommit {
             return Err(Error::Interrupted);
         }
-        let mut requests = vec![(
-            &a.gate,
-            match op {
-                Event => a.publisher,
-                Receipt => a.recipient,
-                Dispatch => a.worker,
-                _ => return Err(Error::Denied),
-            },
-            a.request(op),
-        )];
-        if op == Dispatch && deadline.is_some() {
-            requests.push((&a.gate, a.recipient, a.request(Receipt)))
+        // Every grant needed by the transition must still be current when
+        // the shared authority lock releases the database transaction.
+        let mut requests = vec![(&a.gate, a.peer(op)?, a.request(op))];
+        if let Some(required) = secondary {
+            requests.push((&a.gate, a.peer(required)?, a.request(required)));
         }
         let release = || -> Result<()> {
             if deadline.is_some_and(|d| e.now() >= d) {
@@ -156,7 +154,7 @@ impl Ledger {
     }
 
     pub fn source(&self, a: &mut Access, fault: Fault) -> Result<()> {
-        self.transition(a, Event, fault, None, |t, e, a| {
+        self.transition(a, Event, fault, None, |t, e, a, _| {
             if !e.source {
                 return Err(Error::Unavailable);
             }
@@ -383,7 +381,7 @@ impl Ledger {
         Ok(Some(j.state == State::Acknowledged))
     }
     pub fn claim(&self, a: &mut Access) -> Result<Lease> {
-        self.transition(a, Dispatch, Fault::Normal, None, |t, e, a| {
+        self.transition(a, Dispatch, Fault::Normal, None, |t, e, a, secondary| {
             let mut j = self.exact(t, &a.item)?;
             if j.conflict
                 || !matches!(j.state, State::Queued | State::Retrying)
@@ -392,7 +390,8 @@ impl Ledger {
                 return Err(Error::Held);
             }
             if j.attempts > 0 {
-                a.verify(Retry, e.issuer, || Ok(()))?
+                a.verify(Retry, e.issuer, || Ok(()))?;
+                *secondary = Some(Retry);
             }
             let i = &a.item;
             let ancestor = self.lineage(t, i)?;
@@ -446,11 +445,12 @@ impl Ledger {
         d: Disposition,
         fault: Fault,
     ) -> Result<Proof> {
-        self.transition(a, Dispatch, fault, Some(l.until), |t, e, a| {
+        self.transition(a, Dispatch, fault, Some(l.until), |t, e, a, secondary| {
             if !e.receiver {
                 return Err(Error::Unavailable);
             }
             a.verify(Receipt, e.issuer, || Ok(()))?;
+            *secondary = Some(Receipt);
             let i = &a.item;
             let j = self.exact(t, i)?;
             if self.lineage(t, i)? != Some(true) {
@@ -479,7 +479,7 @@ impl Ledger {
         })
     }
     pub fn record(&self, a: &mut Access, l: &Lease, p: &Proof) -> Result<()> {
-        self.transition(a, Receipt, Fault::Normal, Some(l.until), |t, e, a| {
+        self.transition(a, Receipt, Fault::Normal, Some(l.until), |t, e, a, _| {
             if !e.receiver {
                 return Err(Error::Unavailable);
             }
@@ -511,7 +511,7 @@ impl Ledger {
         })
     }
     pub fn reconcile(&self, a: &mut Access) -> Result<State> {
-        self.transition(a, Receipt, Fault::Normal, None, |t, e, a| {
+        self.transition(a, Receipt, Fault::Normal, None, |t, e, a, _| {
             if !e.receiver {
                 return Err(Error::Unavailable);
             }
