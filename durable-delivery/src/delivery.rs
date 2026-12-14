@@ -90,6 +90,7 @@ impl Ledger {
             t.commit()?;
             Ok(())
         };
+        let _guard = a.guard()?;
         ra::Authority::commit_group(&requests, release).map_err(|_| Error::Denied)??;
         if fault == Fault::AfterCommit {
             return Err(Error::Interrupted);
@@ -356,6 +357,11 @@ impl Ledger {
             .iter()
             .map(|a| (&a.gate, a.publisher, a.request(Event)))
             .collect();
+        // A managed pilot has exactly one binding and cannot authorize fan-out.
+        if entries.len() > 1 && entries.iter().any(|a| a.fence.is_some()) {
+            return Err(Error::Denied);
+        }
+        let _guard = entries[0].guard()?;
         ra::Authority::commit_group(&requests, || t.commit()).map_err(|_| Error::Denied)??;
         check?;
         if fault == Fault::AfterCommit {
@@ -478,6 +484,42 @@ impl Ledger {
             Ok(proof)
         })
     }
+    /// Reconcile a verified receiver proof after a lost reply. Unlike a worker
+    /// completion, this cannot create a send, renew a lease, or accept a stale generation.
+    pub fn confirm_lookup(&self, a: &mut Access, l: &Lease, p: &Proof) -> Result<()> {
+        self.transition(a, Retry, Fault::Normal, None, |t, e, a, secondary| {
+            if !e.receiver || a.fence.is_none() {
+                return Err(Error::Denied);
+            }
+            a.verify(Receipt, e.issuer, || Ok(()))?;
+            *secondary = Some(Receipt);
+            let i = &a.item;
+            let mut j = self.exact(t, i)?;
+            if j.conflict
+                || j.state != State::Leased
+                || j.lease.as_ref() != Some(l)
+                || l.generation != e.generation
+                || e.now() < l.until
+                || i.proof(p.status)? != *p
+                || self.lineage(t, i)? != Some(true)
+            {
+                return Err(Error::Denied);
+            }
+            let id = self.id(i);
+            match self.evidence(t, i)? {
+                Some(old) if old != *p => return Err(Error::Conflict),
+                None => {
+                    self.put(t, "inbox", &id, p)?;
+                    self.put(t, "effect", &id, &p.action)?;
+                    self.put(t, "receipt_witness", &id, p)?;
+                }
+                Some(_) => {}
+            }
+            j.settle(p.clone())?;
+            self.put(t, "outbox", &id, &j)
+        })
+    }
+
     pub fn record(&self, a: &mut Access, l: &Lease, p: &Proof) -> Result<()> {
         self.transition(a, Receipt, Fault::Normal, Some(l.until), |t, e, a, _| {
             if !e.receiver {

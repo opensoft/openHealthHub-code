@@ -26,7 +26,7 @@ fn input<T: DeserializeOwned>() -> Result<T> {
         .read_until(b'\n', &mut line)
         .map_err(|_| 503u16)?;
     if line.last() != Some(&b'\n') {
-        return Err(503);
+        std::process::exit(1);
     }
     serde_json::from_slice(&line).map_err(|_| 503u16)
 }
@@ -61,7 +61,7 @@ impl Adapter {
         work: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<T> {
         if Instant::now() >= self.0 {
-            return Err(503);
+            std::process::exit(1);
         }
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let until = self.0;
@@ -91,12 +91,14 @@ struct Boot {
     leaves: [[u8; 32]; 7],
     actors: [Uuid; 3],
     probe: [Uuid; 4],
+    operator_lifetime: u64,
 }
 
 pub struct Actors {
     pub peers: Vec<Peer>,
     config: Boot,
     expires: Instant,
+    operator_until: Instant,
 }
 
 pub fn bootstrap(listener: &TcpListener, management: &TcpListener) -> Option<(Gateway, Actors)> {
@@ -124,6 +126,8 @@ pub fn bootstrap(listener: &TcpListener, management: &TcpListener) -> Option<(Ga
         gateway,
         Actors {
             peers,
+            operator_until: expires
+                .min(Instant::now() + Duration::from_secs(config.operator_lifetime.min(240))),
             config,
             expires,
         },
@@ -142,6 +146,7 @@ impl Actors {
             .leaves
             .iter()
             .position(|f| *f == peer.fingerprint())
+            .filter(|&i| i != 3 || Instant::now() < self.operator_until)
             .ok_or(401)
     }
     pub fn binding(&self) -> &ra::Binding {
@@ -183,7 +188,11 @@ impl Actors {
             grants,
             tenant: b.tenant_id,
             audience: b.route_id,
-            valid_until: self.expires,
+            valid_until: if role == Role::Operator {
+                self.operator_until
+            } else {
+                self.expires
+            },
             can_pause: role == Role::Operator,
             generation: 1,
         })

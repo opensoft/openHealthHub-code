@@ -27,6 +27,24 @@ def command(p, actor, operation, previous=None, **changes):
     return p.api(actor, RETRY if operation == "retry" else CONTROL, body)
 
 
+def whitelist(**options):
+    if options != {"methods": ["POST"]}:
+        raise AssertionError("The client must be POST-only without guest access")
+    return lambda fn: fn
+
+
+def submit_as(p, who, operation, **fields):
+    from importlib import import_module
+    from exchange_admin.broker import ScopedChannel
+    binding = p.adapter.binding
+    broker = ScopedChannel(who, binding["tenant_id"], binding["route_id"],
+                           lambda path, body: p.api(who, path, body))
+    harness = SimpleNamespace(whitelist=whitelist, session=SimpleNamespace(user=who),
+                              local=SimpleNamespace(exchange_control=broker))
+    with patch.dict(sys.modules, frappe=harness):
+        return import_module("exchange_admin.api").submit(operation, **fields)
+
+
 class Administration(unittest.TestCase):
     def start(self):
         instance = Pilot(Boundary())
@@ -172,13 +190,15 @@ class Administration(unittest.TestCase):
         self.deny("operator", "retry", a, delivery_id=uid())
         paused = self.ok("operator", "pause")
         self.deny("operator", "retry", paused, **target)
-        resumed = self.ok("approver", "resume", paused)
+        resumed = submit_as(self.p, "approver", "resume", revision=paused["revision"], digest=paused["digest"])
+        self.assertEqual(resumed["state"], "active")
         self.deny("operator", "retry", a, **target)
         self.b.access = False
         self.deny("operator", "retry", resumed, **target)
         self.b.access = True
         self.assertEqual(self.b.dispatches, 0)
-        self.ok("operator", "retry", resumed, **target)
+        result = submit_as(self.p, "operator", "retry", revision=resumed["revision"], **target)
+        self.assertEqual(result, {"outcome": "allowed"})
         self.assertEqual(set(self.b.acks), {e["delivery_id"]})
         self.deny("operator", "retry", resumed, **target)
         self.assertEqual(self.p.api("recipient", RECEIPT, proof(e))[0], 204)
@@ -241,7 +261,7 @@ class Administration(unittest.TestCase):
                 who, binding["tenant_id"], binding["route_id"],
                 lambda path, body: p.api(who, path, body))
 
-        harness = SimpleNamespace(whitelist=lambda **kw: (lambda fn: fn),
+        harness = SimpleNamespace(whitelist=whitelist,
                                   session=SimpleNamespace(user="Guest"), local=SimpleNamespace())
         with patch.dict(sys.modules, frappe=harness):
             submit = import_module("exchange_admin.api").submit
@@ -321,7 +341,7 @@ class Administration(unittest.TestCase):
 
     def test_malformed_success_does_not_reach_frappe(self):
         from importlib import import_module
-        harness = SimpleNamespace(whitelist=lambda **kw: (lambda fn: fn),
+        harness = SimpleNamespace(whitelist=whitelist,
                                   session=SimpleNamespace(user="approver"), local=SimpleNamespace())
         ready = self.granted()
         active = self.ok("approver", "publish", ready)
@@ -499,7 +519,7 @@ class Administration(unittest.TestCase):
     def test_client_uses_session_bound_transport(self):
         self.assertTrue(Path("/tests/exchange_admin/api.py").is_file())
         from importlib import import_module
-        harness = SimpleNamespace(whitelist=lambda **kw: (lambda fn: fn),
+        harness = SimpleNamespace(whitelist=whitelist,
                                   session=SimpleNamespace(user="editor"), local=SimpleNamespace())
         with patch.dict(sys.modules, frappe=harness):
             client = import_module("exchange_admin.api")
@@ -522,7 +542,7 @@ class Administration(unittest.TestCase):
         paused = self.ok("operator", "pause")
         self.assertTrue(Path("/tests/exchange_admin/api.py").is_file())
         from importlib import import_module
-        harness = SimpleNamespace(whitelist=lambda **kw: (lambda fn: fn),
+        harness = SimpleNamespace(whitelist=whitelist,
                                   session=SimpleNamespace(user="operator"), local=SimpleNamespace())
         with patch.dict(sys.modules, frappe=harness):
             client = import_module("exchange_admin.api")

@@ -34,6 +34,19 @@ struct Answer {
     packet: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Absence {
+    absent: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Evidence {
+    Receipt(Proof),
+    Absent(Absence),
+}
+
 struct Entry {
     item: Item,
     proof: Option<Proof>,
@@ -72,18 +85,14 @@ impl Exchange {
         let role = self.actors.identify(peer)?;
         if r.path == control::RETRY {
             let id = self.control.retry(peer, &r.body, self.revision)?;
-            self.adapter.live("grant", id)?;
             let entry = self.entries.get(&id).ok_or(404u16)?;
-            if entry.lease.is_some()
-                || entry.proof.is_some()
-                || !matches!(
-                    self.db.status(&entry.item).map_err(storage)?,
-                    State::Queued | State::Retrying
-                )
-            {
+            if entry.proof.is_some() {
                 return Err(404);
             }
             self.actors.check(peer, entry.item.event.work(), Retry)?;
+            if entry.lease.is_some() {
+                return self.retry_lookup(id);
+            }
             self.dispatch(id)?;
             if self.entries.get(&id).is_none_or(|row| row.proof.is_none()) {
                 return Err(404);
@@ -157,13 +166,14 @@ impl Exchange {
             });
         }
         self.actors.check(peer, event.work(), Event)?;
-        let mut access = self.actors.access(item.clone());
+        let mut access = self
+            .actors
+            .access(item.clone())
+            .managed(&*self.control, self.revision);
         self.adapter.live("grant", id)?;
-        let guard = self.control.fence(self.revision)?;
         self.db
             .ingest(&mut access, Fault::Normal)
             .map_err(storage)?;
-        drop(guard);
         self.entries.entry(id).or_insert(Entry {
             item,
             proof: None,
@@ -171,6 +181,42 @@ impl Exchange {
         });
         self.dispatch(id)?;
         Ok((202, json!({"delivery_id":id})))
+    }
+
+    // Only the private receiver channel can establish absence or confirm an
+    // expired lease's receipt. The operator cannot supply evidence or a result.
+    fn retry_lookup(&mut self, id: Uuid) -> Reply {
+        let entry = self.entries.get_mut(&id).ok_or(404u16)?;
+        let lease = entry.lease.as_ref().ok_or(404u16)?;
+        self.adapter.live("grant", id)?;
+        let guard = self.control.fence(self.revision)?;
+        self.adapter.send(json!({"op":"lookup","id":id}))?;
+        drop(guard);
+        let evidence = self.adapter.answer::<Option<Evidence>>()?.ok_or(404u16)?;
+        self.adapter.live("grant", id)?;
+        let mut access = self
+            .actors
+            .access(entry.item.clone())
+            .managed(&*self.control, self.revision);
+        match evidence {
+            Evidence::Receipt(p) => {
+                self.db
+                    .confirm_lookup(&mut access, lease, &p)
+                    .map_err(storage)?;
+                entry.proof = Some(p);
+                entry.lease = None;
+                Ok((200, Value::Null))
+            }
+            Evidence::Absent(absence) if absence.absent == id => {
+                let state = self.db.reconcile(&mut access).map_err(storage)?;
+                if matches!(state, State::Retrying | State::Held) {
+                    entry.lease = None;
+                }
+                // The request has not dispatched anything. Never skip backoff.
+                Err(404)
+            }
+            _ => Err(404),
+        }
     }
 
     fn dispatch(&mut self, id: Uuid) -> Result<()> {
@@ -210,7 +256,7 @@ impl Exchange {
             return Err(422);
         }
         self.adapter.live("grant", id)?;
-        let _guard = self.control.fence(self.revision)?;
+        let mut access = access.managed(&*self.control, self.revision);
         let lease = entry.lease.as_ref().ok_or(503u16)?;
         entry.proof = Some(
             self.db
@@ -242,12 +288,15 @@ impl Exchange {
             return Err(422);
         }
         self.adapter.live("grant", id)?;
-        let guard = self.control.fence(self.revision)?;
         let state = self
             .db
-            .reconcile(&mut self.actors.access(entry.item.clone()))
+            .reconcile(
+                &mut self
+                    .actors
+                    .access(entry.item.clone())
+                    .managed(&*self.control, self.revision),
+            )
             .map_err(storage)?;
-        drop(guard);
         if state == State::Acknowledged {
             let next = self.entries.values().find(|candidate| {
                 candidate.item.event.encounter_ref == entry.item.event.encounter_ref
@@ -295,8 +344,9 @@ impl Exchange {
                 },
             )
             .map_err(|_| 404u16)?;
-        let guard = self.control.fence(self.revision)?;
+        let mut a = a.managed(&*self.control, self.revision);
         self.db.consume(&mut a, q.request_id).map_err(storage)?;
+        let guard = self.control.fence(self.revision)?;
         self.adapter
             .send(json!({"op":"read","id":id,"request_id":q.request_id}))?;
         drop(guard);
@@ -345,10 +395,11 @@ fn run() -> Option<()> {
             continue;
         };
         exchange.adapter = Adapter(deadline);
-        let ticket = control.active().ok();
+        let ticket = control.begin().ok();
         let request = wire::parse(&mut stream);
         let retry = request.as_ref().is_ok_and(|r| r.path == control::RETRY);
         let response = request.and_then(|r| {
+            exchange.actors.identify(&peer)?;
             exchange.revision = ticket.ok_or(404u16)?;
             control.check(exchange.revision)?;
             exchange.handle(&peer, r)

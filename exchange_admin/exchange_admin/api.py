@@ -27,7 +27,7 @@ def redacted(row):
             and all(number(row[k]) for k in ("time", "revision", "counts")))
 
 
-def project(operation, result):
+def project(operation, result, revision, digest):
     if operation == "audit":
         if type(result) is list and len(result) <= 64 and all(map(redacted, result)):
             return result
@@ -38,6 +38,19 @@ def project(operation, result):
           and result["state"] in ("disabled", "draft", "active", "paused")
           and (fingerprint(result["digest"]) or result["digest"] == "")
           and all(type(result[k]) is bool for k in ("source", "destination"))):
+        state = result["state"]
+        if (state == "disabled") != (result["digest"] == ""):
+            return None
+        if state == "active" and not (result["source"] and result["destination"]):
+            return None
+        if operation in ("publish", "resume") and (state != "active" or digest != result["digest"]):
+            return None
+        if operation == "draft" and (state != "draft" or result["source"] or result["destination"]):
+            return None
+        if operation == "pause" and state != "paused":
+            return None
+        if revision is not None and revision + 1 != result["revision"]:
+            return None
         return result
     return None
 
@@ -71,7 +84,7 @@ def submit(operation, revision=None, digest=None, delivery_id=None):
         elif delivery_id is not None:
             return None
         status, result = broker.send(**args)
-        return project(operation, result) if status == 200 else None
+        return project(operation, result, revision, digest) if status == 200 else None
     except Exception:
         # A framework traceback must never contain a broker request or credential.
         return None

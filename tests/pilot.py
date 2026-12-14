@@ -72,6 +72,7 @@ class Pilot:
             self.proc = subprocess.Popen(["/suite/exchange"], cwd=root, stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             self.write(dict(binding=self.adapter.binding, leaves=leaves,
+                            operator_lifetime=getattr(self, "operator_lifetime", 240),
                             actors=[str(uuid4()) for _ in range(3)],
                             probe=[str(uuid4()) for _ in range(4)]))
             hello = json.loads(self.proc.stdout.readline())

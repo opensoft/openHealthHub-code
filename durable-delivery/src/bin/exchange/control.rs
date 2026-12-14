@@ -3,6 +3,7 @@ use super::{
     wire::{self, Reply, Result},
     Actors,
 };
+use openhealthhub_durable_delivery::{CommitFence, CommitGuard, Error};
 use openhealthhub_route_authorization::{
     transport::{Gateway, Peer},
     Binding,
@@ -147,6 +148,7 @@ struct Journal {
     policy: Policy,
     events: Vec<Value>,
     retired: bool,
+    pending: bool,
 }
 
 // Keep the journal and policy under the same lock, outside the ledger and its snapshots.
@@ -175,6 +177,7 @@ impl Control {
                 },
                 events: Vec::with_capacity(LIMIT),
                 retired: false,
+                pending: false,
             }),
         })
     }
@@ -200,7 +203,7 @@ impl Control {
         revision: u64,
         allowed: bool,
     ) -> Result<()> {
-        if j.retired || j.events.len() >= LIMIT {
+        if j.events.len() >= LIMIT {
             j.retired = true;
             return Err(503);
         }
@@ -240,6 +243,23 @@ impl Control {
             candidate.apply(actor, &q, &self.seed)?;
             Ok((200, json!(candidate)))
         });
+        // One outstanding delivery at most. Keep its slot and a terminal denial
+        // available. The auditor can still inspect a retired journal.
+        let used = j.events.len() + usize::from(j.pending);
+        if j.retired
+            || used >= LIMIT - 1
+            || (used >= LIMIT - 2 && outcome.is_ok() && matches!(op, "publish" | "resume"))
+        {
+            if actor == "auditor" && op == "audit" {
+                return outcome;
+            }
+            if !j.retired {
+                let current = j.policy.revision;
+                j.retired = true;
+                self.append(&mut j, actor, op, current, false)?;
+            }
+            return Err(503);
+        }
         self.append(&mut j, actor, op, candidate.revision, outcome.is_ok())?;
         if outcome.is_ok() {
             j.policy = candidate;
@@ -247,16 +267,42 @@ impl Control {
         outcome
     }
 
-    pub fn serve(&self, listener: TcpListener, gateway: Arc<Gateway>) {
-        for socket in listener.incoming().flatten() {
-            if let Ok((peer, mut io, _)) = gateway.accept(socket) {
-                let result = self.manage(&peer, wire::parse(&mut io));
-                let _ = wire::reply(&mut io, result);
+    pub fn serve(self: Arc<Self>, listener: TcpListener, gateway: Arc<Gateway>) {
+        // Bounded workers allow a direct emergency call while a UI client stalls.
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| loop {
+                    let socket = match listener.accept() {
+                        Ok((socket, _)) => socket,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => {
+                            if let Ok(mut j) = self.lock() {
+                                j.retired = true;
+                            }
+                            return;
+                        }
+                    };
+                    if let Ok((peer, mut io, _)) = gateway.accept(socket) {
+                        let result = self.manage(&peer, wire::parse(&mut io));
+                        let _ = wire::reply(&mut io, result);
+                    }
+                });
             }
+        });
+    }
+
+    pub fn begin(&self) -> Result<u64> {
+        let mut j = self.lock()?;
+        if j.retired
+            || j.pending
+            || j.events.len() >= LIMIT - 1
+            || j.policy.state != Phase::Active
+            || !self.actors.live()
+        {
+            return Err(404);
         }
-        if let Ok(mut j) = self.lock() {
-            j.retired = true;
-        }
+        j.pending = true;
+        Ok(j.policy.revision)
     }
 
     pub fn active(&self) -> Result<u64> {
@@ -271,7 +317,7 @@ impl Control {
         Ok(j.policy.revision)
     }
 
-    pub fn fence(&self, revision: u64) -> Result<impl Drop + '_> {
+    fn hold(&self, revision: u64) -> Result<MutexGuard<'_, Journal>> {
         let j = self.lock()?;
         if j.retired
             || j.events.len() >= LIMIT
@@ -282,6 +328,10 @@ impl Control {
             return Err(404);
         }
         Ok(j)
+    }
+
+    pub fn fence(&self, revision: u64) -> Result<impl Drop + '_> {
+        self.hold(revision)
     }
 
     pub fn check(&self, revision: u64) -> Result<()> {
@@ -315,21 +365,45 @@ impl Control {
     ) {
         let Ok(mut j) = self.lock() else { return };
         let current = j.policy.revision;
+        j.pending = false;
         if response.is_ok()
-            && (revision != Some(current)
+            && (j.retired
+                || revision != Some(current)
                 || j.policy.state != Phase::Active
                 || !self.actors.live()
-                || !peer.current())
+                || !peer.current()
+                || (retry && self.role(peer) != "operator"))
         {
             response = Err(404);
         }
         let op = if retry { "retry" } else { "exchange" };
         if self
-            .append(&mut j, self.role(peer), op, current, response.is_ok())
+            .append(
+                &mut j,
+                self.role(peer),
+                op,
+                revision.unwrap_or(current),
+                response.is_ok(),
+            )
             .is_err()
         {
             response = Err(404);
         }
         let _ = wire::reply(io, response);
+    }
+}
+
+struct Held<'a> {
+    _guard: MutexGuard<'a, Journal>,
+}
+impl CommitGuard for Held<'_> {}
+impl CommitFence for Control {
+    fn acquire(
+        &self,
+        revision: u64,
+    ) -> openhealthhub_durable_delivery::Result<Box<dyn CommitGuard + '_>> {
+        Ok(Box::new(Held {
+            _guard: self.hold(revision).map_err(|_| Error::Denied)?,
+        }))
     }
 }

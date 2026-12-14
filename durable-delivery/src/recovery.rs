@@ -45,6 +45,7 @@ impl Ledger {
             return Err(Error::Denied);
         }
         self.put(&mut t, "consumed", &key, &true)?;
+        let _guard = a.guard()?;
         a.verify(Operation::Read, e.issuer, || {
             t.commit()?;
             Ok(())
@@ -80,6 +81,9 @@ impl Ledger {
         e.approvals.clear();
         // This trail belongs to the independent run, never to the restorable rows.
         if e.recovery_log.len() >= 64 {
+            // An unrecordable restore permanently invalidates the last issuer.
+            let issuer = e.issuer;
+            e.retired.insert(issuer);
             return Err(Error::Unavailable);
         }
         let result = self.restore_locked(&mut e, b, editor, approver);
