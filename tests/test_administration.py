@@ -533,6 +533,30 @@ class Administration(unittest.TestCase):
         self.ok("operator", "retry", active, delivery_id=delivery)
         self.assertEqual(set(self.b.acks), {delivery})
 
+    def test_operator_expiry_during_queued_retry_blocks_dispatch(self):
+        from time import sleep
+        instance = Pilot(Boundary())
+        instance.operator_lifetime = 2
+        instance.autopublish = False
+        self.p = self.enterContext(instance)
+        self.b = self.p.adapter
+        active = self.active()
+        delivery = self.queue_before_claim()["delivery_id"]
+        original = self.b.call
+        grants = []
+
+        def expire_once(**args):
+            if args["op"] == "grant":
+                grants.append(1)
+                if len(grants) == 1:
+                    sleep(2.1)
+            return original(**args)
+
+        with patch.object(self.b, "call", expire_once):
+            self.deny("operator", "retry", active, delivery_id=delivery)
+        self.assertEqual(self.b.dispatches, 0)
+        self.assertEqual(self.p.api("publisher", STATUS + delivery)[1]["state"], "queued")
+
     def test_operator_expiry_and_foreign_grants(self):
         from time import sleep
         instance = Pilot(Boundary())
