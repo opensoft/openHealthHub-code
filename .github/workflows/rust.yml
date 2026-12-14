@@ -14,5 +14,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Check GNU timeout exit and readiness handling
+        run: python3 -B route-authorization/test_isolated.py
       - name: Check formatting, lint and run locked tests with independent isolation
         run: python3 ci/validate.py

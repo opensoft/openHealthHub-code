@@ -60,8 +60,14 @@ def sandbox():
 def watchdog(seconds):
     # The supervisor is namespace PID 1. On its exit Linux kills every
     # descendant, even orphaned children in their own process group.
-    return ["--", "/usr/bin/timeout", "--foreground", "--signal=KILL", str(seconds),
+    return ["--", "/usr/bin/timeout", "--foreground", "--preserve-status", "--signal=KILL", str(seconds),
             "/usr/bin/python3", "-I"]
+
+
+def verify_expiry(probe):
+    # GNU timeout preserves the killed child's shell status (128 + SIGKILL).
+    require(probe.returncode == 137 and probe.stdout == b"ready\n",
+            "forced teardown did not expire the abandoned process tree")
 
 
 def abandonment_probe():
@@ -71,8 +77,7 @@ def abandonment_probe():
     parent = "import subprocess,sys; subprocess.run([sys.executable,'-c',sys.argv[1]],check=True)"
     cmd = sandbox() + watchdog(2) + ["-c", parent, child]
     probe = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=8)
-    require(probe.returncode == 124 and probe.stdout == b"ready\n",
-            "forced teardown did not expire the abandoned process tree")
+    verify_expiry(probe)
     print("supervisor timeout reaped the abandoned process tree", flush=True)
 
 
