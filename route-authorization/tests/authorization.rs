@@ -773,3 +773,75 @@ fn pause_and_retry_are_independent_grants() {
     gate.pause(&f.peers[3]).unwrap();
     assert!(gate.begin(&f.peers[1], request(Read)).is_err());
 }
+
+#[test]
+fn sibling_pause_cannot_commit_between_release_check_and_effect() {
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    let f = Fixture::new();
+    let mut reader = f.gate();
+    let mut operator = f.gate();
+    let pending = reader.begin(&f.peers[1], request(Read)).unwrap();
+    let (start, wait_for_release) = channel();
+    let (enter, pause_started) = channel();
+    let (done, pause_committed) = channel();
+    std::thread::scope(|scope| {
+        let peer = &f.peers[3];
+        scope.spawn(move || {
+            wait_for_release
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap();
+            enter.send(()).unwrap();
+            done.send(operator.pause(peer)).unwrap();
+        });
+        let mut effects = 0;
+        reader
+            .finish(pending, |_| {
+                start.send(()).unwrap();
+                pause_started.recv_timeout(Duration::from_secs(3)).unwrap();
+                // Hold the local effect open briefly. The sibling may not return
+                // a committed pause until the effect has finished.
+                assert_eq!(
+                    pause_committed.recv_timeout(Duration::from_millis(200)),
+                    Err(RecvTimeoutError::Timeout)
+                );
+                effects += 1;
+            })
+            .unwrap();
+        assert_eq!(effects, 1);
+        pause_committed
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap();
+    });
+    assert!(reader.begin(&f.peers[1], request(Read)).is_err());
+}
+
+#[test]
+fn a_pause_waiting_for_release_cannot_outlive_its_operator_grant() {
+    use std::sync::mpsc::channel;
+    let mut f = Fixture::new();
+    let expires = Instant::now() + Duration::from_millis(750);
+    f.policy.services[3].valid_until = expires;
+    let mut reader = f.gate();
+    let mut operator = f.gate();
+    let pending = reader.begin(&f.peers[1], request(Read)).unwrap();
+    let (start, wait) = channel();
+    let (enter, started) = channel();
+    std::thread::scope(|scope| {
+        let peer = &f.peers[3];
+        let pause = scope.spawn(move || {
+            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+            enter.send(()).unwrap();
+            operator.pause(peer)
+        });
+        reader
+            .finish(pending, |_| {
+                start.send(()).unwrap();
+                started.recv_timeout(Duration::from_secs(3)).unwrap();
+                std::thread::sleep(expires.saturating_duration_since(Instant::now()));
+            })
+            .unwrap();
+        assert_eq!(pause.join().unwrap(), Err(Denied));
+    });
+    assert!(reader.begin(&f.peers[1], request(Read)).is_ok());
+}

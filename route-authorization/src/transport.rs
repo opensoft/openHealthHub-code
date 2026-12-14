@@ -29,6 +29,21 @@ struct RunState {
     revoked: BTreeSet<[u8; 32]>,
     revisions: BTreeMap<(uuid::Uuid, uuid::Uuid), u64>,
 }
+impl RunState {
+    fn eligible(&self, peer: &Peer, expires: Instant) -> bool {
+        !self.revoked.contains(&peer.leaf) && peer.valid_chain() && Instant::now() < expires
+    }
+    fn current(&self, binding: &crate::Binding, revision: u64) -> bool {
+        !self.retired
+            && self
+                .revisions
+                .get(&(binding.tenant_id, binding.route_id))
+                .copied()
+                .unwrap_or_default()
+                == revision
+    }
+}
+
 impl Lifetime {
     pub fn new(start: Instant) -> Self {
         Self {
@@ -59,20 +74,43 @@ impl Lifetime {
     // All verifications for the same tenant and route share a revision.
     // A newly constructed policy always starts at zero, never the latest grant.
     pub(crate) fn current(&self, binding: &crate::Binding, revision: u64) -> bool {
-        self.state.lock().is_ok_and(|state| {
-            !state.retired
-                && state
-                    .revisions
-                    .get(&(binding.tenant_id, binding.route_id))
-                    .copied()
-                    .unwrap_or_default()
-                    == revision
-        })
+        self.state
+            .lock()
+            .is_ok_and(|state| state.current(binding, revision))
     }
 
-    pub(crate) fn advance(&self, binding: &crate::Binding, expected: u64) -> Option<u64> {
+    /// Hold the same mutex used by revisions, rotation and teardown until
+    /// the bounded local effect commits. Never call back into this run.
+    pub(crate) fn release<T>(
+        &self,
+        binding: &crate::Binding,
+        revision: u64,
+        peer: &Peer,
+        expires: Instant,
+        effect: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let state = self.state.lock().ok()?;
+        if !state.current(binding, revision)
+            || !state.eligible(peer, expires.min(self.start + LIMIT))
+        {
+            return None;
+        }
+        let result = effect();
+        drop(state);
+        Some(result)
+    }
+
+    pub(crate) fn advance(
+        &self,
+        binding: &crate::Binding,
+        expected: u64,
+        operator: Option<(&Peer, Instant)>,
+    ) -> Option<u64> {
         let mut state = self.state.lock().ok()?;
-        if state.retired {
+        if state.retired
+            || operator.is_some_and(|(peer, expires)| !state.eligible(peer, expires))
+            || Instant::now() >= self.start + LIMIT
+        {
             return None;
         }
         let revision = state
@@ -111,11 +149,14 @@ struct Handshake<'a> {
 
 impl Handshake<'_> {
     fn remaining(&self) -> io::Result<Duration> {
-        let now = Instant::now();
-        if !self.run.live(now) || now >= self.deadline {
+        if !self.run.live(Instant::now()) {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        Ok(self.deadline - now)
+        // Recompute after waiting for any committing effect on this run.
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|remaining| !remaining.is_zero())
+            .ok_or_else(|| io::ErrorKind::TimedOut.into())
     }
 }
 impl Read for Handshake<'_> {
@@ -161,16 +202,16 @@ impl Peer {
         &self.run
     }
     pub fn current(&self) -> bool {
-        self.run.live(Instant::now())
-            && self.run.accepts(&self.leaf)
-            && self
-                .verifier
-                .verify_client_cert(
-                    &self.chain[0],
-                    &self.chain[1..],
-                    rustls::pki_types::UnixTime::now(),
-                )
-                .is_ok()
+        self.run.live(Instant::now()) && self.run.accepts(&self.leaf) && self.valid_chain()
+    }
+    fn valid_chain(&self) -> bool {
+        self.verifier
+            .verify_client_cert(
+                &self.chain[0],
+                &self.chain[1..],
+                rustls::pki_types::UnixTime::now(),
+            )
+            .is_ok()
     }
 }
 

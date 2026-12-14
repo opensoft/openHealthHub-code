@@ -204,14 +204,14 @@ impl Authority {
             denials: 0,
         }
     }
-    fn advance(&mut self) -> bool {
+    fn advance(&mut self, operator: Option<(&Peer, Instant)>) -> bool {
         if !self.verified.run.live(Instant::now().max(self.clock_floor)) {
             return false;
         }
         let Some(next) = self
             .verified
             .run
-            .advance(&self.verified.binding, self.revision)
+            .advance(&self.verified.binding, self.revision, operator)
         else {
             return false;
         };
@@ -235,7 +235,7 @@ impl Authority {
             || !self.verified.matches(&self.policy)
             || binding != &self.verified.binding
             || work != &self.verified.work
-            || !self.advance()
+            || !self.advance(None)
         {
             return self.deny();
         }
@@ -244,7 +244,7 @@ impl Authority {
     }
     /// Trusted harness controls. No request has access to this interface.
     pub fn update(&mut self, change: impl FnOnce(&mut Policy)) {
-        if !self.advance() {
+        if !self.advance(None) {
             return;
         }
         let mut next = self.policy.clone();
@@ -254,14 +254,14 @@ impl Authority {
         self.policy = next;
     }
     pub fn availability(&mut self, authority: bool, pause: bool) {
-        if !self.advance() {
+        if !self.advance(None) {
             return;
         }
         self.authority_up = authority;
         self.pause_up = pause;
     }
     pub fn rotate(&mut self) {
-        if !self.advance() {
+        if !self.advance(None) {
             return;
         }
         self.generation = self
@@ -277,7 +277,7 @@ impl Authority {
         self.paused = true
     }
     pub fn retire(&mut self) {
-        if !self.advance() {
+        if !self.advance(None) {
             return;
         }
         self.verified.run.retire();
@@ -334,28 +334,29 @@ impl Authority {
     }
     pub fn pause(&mut self, peer: &Peer) -> Result<(), Denied> {
         let now = Instant::now().max(self.clock_floor);
+        let Some(service) = self.service(peer, now) else {
+            return self.deny();
+        };
+        let expires = self.policy.valid_until.min(service.valid_until);
         if self.fenced
-            || self.policy.valid_until <= now
+            || expires <= now
             || !self.policy.binding.valid()
             || !self.pause_up
-            || !self
-                .service(peer, now)
-                .is_some_and(|s| s.role == Role::Operator && s.can_pause)
-            || !self.advance()
+            || service.role != Role::Operator
+            || !service.can_pause
+            || !self.advance(Some((peer, expires)))
         {
             return self.deny();
         }
         self.paused = true;
         Ok(())
     }
-    fn permits(&self, peer: &Peer, r: &Request) -> bool {
+    fn grant_deadline(&self, peer: &Peer, r: &Request) -> Option<Instant> {
         let now = Instant::now().max(self.clock_floor);
         if self.fenced || self.paused || !self.pause_up {
-            return false;
+            return None;
         }
-        let Some(service) = self.service(peer, now) else {
-            return false;
-        };
+        let service = self.service(peer, now)?;
         let p = &self.policy;
         let role = service.role;
         if !service.grants.contains(&r.operation)
@@ -377,7 +378,7 @@ impl Authority {
             ])
             || !valid(r.work.encounter)
         {
-            return false;
+            return None;
         }
         use Operation::*;
         let eligible = match r.operation {
@@ -387,18 +388,12 @@ impl Authority {
             Receipt | Read => role == Role::Recipient,
             Status | Capabilities => matches!(role, Role::Publisher | Role::Recipient),
         };
-        if !eligible {
-            return false;
+        if !eligible || !Self::permits_change(p, r) {
+            return None;
         }
-        if !Self::permits_change(p, r) {
-            return false;
-        }
-        // Re-sample after certificate and target validation, immediately before release.
+        let deadline = p.valid_until.min(service.valid_until);
         let now = Instant::now().max(self.clock_floor);
-        p.valid_until > now
-            && service.valid_until > now
-            && self.verified.run.live(now)
-            && self.current()
+        (deadline > now && self.verified.run.live(now) && self.current()).then_some(deadline)
     }
 
     fn permits_change(p: &Policy, r: &Request) -> bool {
@@ -440,7 +435,7 @@ impl Authority {
         }
     }
     pub fn begin<'a>(&mut self, peer: &'a Peer, request: Request) -> Result<Attempt<'a>, Denied> {
-        if !self.permits(peer, &request) {
+        if self.grant_deadline(peer, &request).is_none() {
             return self.deny();
         }
         Ok(Attempt {
@@ -449,19 +444,29 @@ impl Authority {
             request,
         })
     }
-    /// Commit only the local, bounded effect of the same operation. The exclusive
-    /// borrow prevents an intervening policy change. Never wait on a network here.
+    /// Commit only the bounded local effect. The run lock excludes sibling
+    /// changes. Never wait on the network or re-enter this run from the callback.
     pub fn finish<T>(
         &mut self,
         attempt: Attempt<'_>,
         action: impl FnOnce(&Request) -> T,
     ) -> Result<T, Denied> {
-        if !Arc::ptr_eq(&self.epoch, &attempt.epoch)
-            || !self.permits(attempt.peer, &attempt.request)
-        {
+        if !Arc::ptr_eq(&self.epoch, &attempt.epoch) {
             return self.deny();
         }
-        Ok(action(&attempt.request))
+        let Some(deadline) = self.grant_deadline(attempt.peer, &attempt.request) else {
+            return self.deny();
+        };
+        match self.verified.run.release(
+            &attempt.request.binding,
+            self.revision,
+            attempt.peer,
+            deadline,
+            || action(&attempt.request),
+        ) {
+            Some(result) => Ok(result),
+            None => self.deny(),
+        }
     }
 }
 
