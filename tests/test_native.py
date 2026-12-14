@@ -1,11 +1,10 @@
 """Additional acceptance requiring the pinned private peers in an isolated run."""
 from contextlib import closing
-from copy import deepcopy
 from pathlib import Path
 import sqlite3
 import unittest
 
-from test_exchange import EVENT, READ, RECEIPT, STATUS, proof, request, uid
+from test_exchange import EVENT, READ, STATUS, request, uid
 
 
 class Native(unittest.TestCase):
@@ -28,7 +27,8 @@ class Native(unittest.TestCase):
             return tuple(db.execute(f"SELECT count(*) FROM {name}").fetchone()[0] for name in
                          ("receipts", "pending_deliveries", "pending_edges", "unresolved_withdrawals", "pending"))
 
-    def journey(self, pair):
+    def journey(self, pair, via_hub):
+        self.assertEqual(pair.pilot is not None, via_hub)
         practice = pair.peer.practice
         decisions = []
         initial = pair.send("final")
@@ -45,7 +45,7 @@ class Native(unittest.TestCase):
         self.assertTrue(practice.affected_revisions(pair.peer.condition) == [first.revision])
         decisions.extend([practice.review_action(first.revision),
                           practice.review_action(first.revision, submitted=True)])
-        if pair.pilot:
+        if via_hub:
             self.assertEqual(pair.pilot.api("recipient", READ, request(initial)), (404, None))
         second = pair.visit(correction)
         self.assertTrue(second.revision != first.revision and second.diagnoses == ("Z23",))
@@ -58,7 +58,7 @@ class Native(unittest.TestCase):
         self.assertEqual(decisions, ["unchanged", "hold_for_review", "review_correction_or_void",
                                      "unchanged", "hold_for_review", "review_correction_or_void"])
         self.assertEqual(len({e["delivery_id"] for e in [initial, correction, withdrawn]}), 3)
-        if pair.pilot:
+        if via_hub:
             for e in [initial, correction, withdrawn]:
                 self.assertEqual(pair.pilot.api("recipient", READ, request(e)), (404, None))
                 self.assertEqual(pair.pilot.api("publisher", STATUS + e["delivery_id"])[1]["state"],
@@ -71,11 +71,13 @@ class Native(unittest.TestCase):
         self.assertEqual(self.counts(pair), (3, 0, 0, 0, 0))
         self.assertEqual(len(pair.acks), 3)
         self.assertTrue(all(a["status"] == "accepted" for a in pair.acks.values()))
+        self.assertEqual([a["action"] for a in pair.acks.values()],
+                         ["read_final_facts", "read_corrected_facts", "review_withdrawal"])
         return decisions
 
     def test_independent_native_journeys(self):
         self.start()
-        self.assertEqual(self.journey(self.direct), self.journey(self.hub))
+        self.assertEqual(self.journey(self.direct, False), self.journey(self.hub, True))
 
     def test_reject_shared_trust_or_ledger(self):
         for attr in ("practice_db", "chart_db"):
@@ -98,6 +100,60 @@ class Native(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.n.check_pins(self.n.LOCK_BYTES, self.n.MAPPING_BYTES + b" ")
 
+    def test_pilot_loss_cannot_choose_direct(self):
+        self.start()
+        self.hub.pilot = None
+        with self.assertRaises(self.n.qa.Refused):
+            self.hub.send("final")
+        self.assertEqual(self.counts(self.hub)[0], 0)
+
+    def test_source_revoked_after_signing(self):
+        self.start()
+        e = self.hub.send("final")
+        original = self.hub.peer.read
+
+        def revoke(packet):
+            result = original(packet)
+            self.hub.peer.confirmed = False
+            return result
+
+        self.hub.peer.read = revoke
+        self.denied(e)
+
+    def test_version_advanced_after_signing(self):
+        self.start()
+        e = self.hub.send("final")
+        original = self.hub.peer.read
+
+        def advance(packet):
+            result = original(packet)
+            self.hub.peer.payload["encounter"]["version"] += 1
+            return result
+
+        self.hub.peer.read = advance
+        self.denied(e)
+
+    def denied(self, event):
+        from unittest.mock import patch
+        outcomes = []
+        api = self.hub.pilot.api
+
+        def checked(role, path, data):
+            code, body = api(role, path, data)
+            if path == READ:
+                outcomes.append((code, body is None))
+            return code, body
+
+        def count():
+            with closing(sqlite3.connect(self.hub.peer.practice_db)) as db:
+                return db.execute("SELECT count(*) FROM evidence").fetchone()[0]
+
+        before = count()
+        with patch.object(self.hub.pilot, "api", checked), self.assertRaises(self.n.qa.Refused):
+            self.hub.visit(event)
+        self.assertEqual(outcomes, [(404, True)])
+        self.assertEqual(count(), before)
+
     def test_bad_native_signature(self):
         api = self.start()
         event = self.hub.publish("final")
@@ -111,20 +167,17 @@ class Native(unittest.TestCase):
         self.start()
         e = self.hub.send("final")
         self.hub.peer.confirmed = False
-        with self.assertRaises(self.n.qa.Refused):
-            self.hub.visit(e)
+        self.denied(e)
         self.hub.peer.confirmed = True
         self.hub.peer.payload["documentation_final"]["final"] = False
-        with self.assertRaises(self.n.qa.Refused):
-            self.hub.visit(e)
+        self.denied(e)
         self.assertEqual(self.counts(self.hub)[-1], 0)
 
     def test_native_version_drift(self):
         self.start()
         e = self.hub.send("final")
         self.hub.peer.payload["encounter"]["version"] += 1
-        with self.assertRaises(self.n.qa.Refused):
-            self.hub.visit(e)
+        self.denied(e)
 
     def test_receiver_revision_drift(self):
         self.start()
@@ -137,8 +190,7 @@ class Native(unittest.TestCase):
             return result
 
         self.hub.peer.read = change_review
-        with self.assertRaises(self.n.qa.Refused):
-            self.hub.visit(e)
+        self.denied(e)
         with closing(sqlite3.connect(self.hub.peer.practice_db)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM evidence").fetchone()[0], 0)
 
@@ -150,5 +202,4 @@ class Native(unittest.TestCase):
         self.hub.peer.read = lambda packet: replies.append(original(packet)) or replies[-1]
         self.hub.visit(e)
         self.hub.peer.read = lambda packet: replies[0]
-        with self.assertRaises(self.n.qa.Refused):
-            self.hub.visit(e)
+        self.denied(e)

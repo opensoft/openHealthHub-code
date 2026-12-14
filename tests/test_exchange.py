@@ -224,6 +224,92 @@ class Protocol(unittest.TestCase):
             self.assertEqual(self.api("recipient", READ, request(e)), (404, None))
         self.assertEqual(self.b.reads, 0)
 
+    def test_discovery_and_status_recheck_grant(self):
+        self.accept(self.e)
+        original = self.b.call
+        for path in (STATUS + self.e["delivery_id"], CAPS):
+            checks = []
+
+            def deny_on_release(**args):
+                if args["op"] == "grant":
+                    checks.append(True)
+                    return len(checks) == 1
+                return original(**args)
+
+            self.b.call = deny_on_release
+            with self.subTest(discovery=path == CAPS):
+                self.assertEqual(self.api("recipient", path), (404, None))
+
+    def test_recover_native_commit_with_lost_answer(self):
+        original = self.b.call
+
+        def lost(**args):
+            if args["op"] == "lookup":
+                return self.b.acks.get(args["id"])
+            result = original(**args)
+            return None if args["op"] == "dispatch" else result
+
+        self.b.call = lost
+        self.assertIn(self.api("publisher", EVENT, self.e)[0], (202, 503))
+        self.send(self.e)
+        self.assertEqual(self.api("recipient", RECEIPT, proof(self.e)), (204, None))
+        self.assertEqual(self.b.dispatches, 1)
+
+    def test_timeout_cannot_dispatch(self):
+        import time
+        original = self.b.call
+
+        def late(**args):
+            if args["op"] == "verify":
+                time.sleep(3.3)
+            return original(**args)
+
+        self.b.call = late
+        try:
+            self.api("publisher", EVENT, self.e)
+        except OSError:
+            pass
+        time.sleep(0.7)
+        self.assertEqual(self.b.dispatches, 0)
+        self.assertIsNotNone(self.p.proc.poll())
+
+    def test_validate_formats_before_lookup(self):
+        self.accept(self.e)
+        nil = "00000000-0000-0000-0000-000000000000"
+        for delivery in (self.e["delivery_id"], uid()):
+            for path, data in [(RECEIPT, proof(self.e)), (READ, request(self.e))]:
+                data["delivery_id"] = delivery
+                for invalid in (dict(data, route_id=nil), dict(data, event_sha256="A"*64)):
+                    self.assertEqual(self.api("recipient", path, invalid), (422, None))
+        self.assertEqual(self.b.reads, 0)
+
+    def test_disputed_binding_blocks_current_read(self):
+        self.accept(self.e)
+        altered = dict(self.e, message_id=uid())
+        self.b.items[altered["delivery_id"]]["event"] = altered
+        self.assertEqual(self.api("publisher", EVENT, altered)[0], 409)
+        self.assertEqual(self.api("recipient", READ, request(self.e)), (404, None))
+
+    def test_disputed_ancestor_blocks_replacement_read(self):
+        self.accept(self.e)
+        corrected = self.b.event("correction")
+        self.accept(corrected)
+        altered = dict(self.e, message_id=uid())
+        self.b.items[altered["delivery_id"]]["event"] = altered
+        self.assertEqual(self.api("publisher", EVENT, altered)[0], 409)
+        self.assertEqual(self.api("recipient", READ, request(corrected)), (404, None))
+        self.assertEqual(self.b.reads, 0)
+
+    def test_ack_wakes_waiting_successor(self):
+        self.send(self.e)
+        corrected = self.b.event("correction")
+        self.send(corrected)
+        self.assertEqual(self.b.dispatches, 1)
+        for _ in range(2):
+            self.assertEqual(self.api("recipient", RECEIPT, proof(self.e)), (204, None))
+        self.assertEqual(self.b.dispatches, 2)
+        self.assertEqual(self.api("recipient", RECEIPT, proof(corrected)), (204, None))
+
     def test_process_is_required(self):
         self.p.stop()
         with self.assertRaises((ConnectionError, OSError)):
