@@ -1,4 +1,5 @@
 """Disposable mTLS peers and private adapter channel for the pilot."""
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from http.client import HTTPResponse
 import json
@@ -28,19 +29,35 @@ def identities(root):
         openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256",
                 "-out", name+".key")
 
-    key("ca")
-    openssl("req", "-x509", "-new", "-key", "ca.key", "-days", "1", "-subj", "/CN=run",
-            "-addext", "basicConstraints=critical,CA:TRUE", "-out", "ca.pem")
+    # Use the Rust fixture's short validity window for the entire synthetic
+    # chain. A small clock correction during issuance cannot put a fresh leaf
+    # in the future. The runtime's monotonic lifetime remains authoritative.
+    now = datetime.now(timezone.utc)
+    start = (now - timedelta(minutes=1)).strftime("%Y%m%d%H%M%SZ")
+    end = (now + timedelta(minutes=5)).strftime("%Y%m%d%H%M%SZ")
+    (root/"index").touch()
+    (root/"serial").write_text("01\n")
+    (root/"fixture.cnf").write_text(
+        "[ca]\ndefault_ca=fixture\n[fixture]\ndatabase=index\nserial=serial\n"
+        "new_certs_dir=.\ncertificate=ca.pem\nprivate_key=ca.key\n"
+        "default_md=sha256\npolicy=subject\n[subject]\ncommonName=supplied\n")
+
+    def issue(name, extensions):
+        key(name)
+        (root/"leaf.ext").write_text(extensions + "\n")
+        openssl("req", "-new", "-key", name+".key", "-subj", "/CN="+name, "-out", "req")
+        mode = ["-selfsign"] if name == "ca" else []
+        openssl("ca", "-config", "fixture.cnf", "-batch", "-notext", *mode,
+                "-startdate", start, "-enddate", end, "-extfile", "leaf.ext",
+                "-in", "req", "-out", name+".pem")
+
+    issue("ca", "basicConstraints=critical,CA:TRUE")
     openssl("x509", "-in", "ca.pem", "-outform", "DER", "-out", "ca.der")
     clients, pins = {}, []
-    for i, role in enumerate(("server", *ROLES), 1):
-        key(role)
+    for role in ("server", *ROLES):
         ext = ("extendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1" if role == "server"
                else "extendedKeyUsage=clientAuth")
-        (root/"leaf.ext").write_text("basicConstraints=critical,CA:FALSE\n"+ext+"\n")
-        openssl("req", "-new", "-key", role+".key", "-subj", "/CN="+role, "-out", "req")
-        openssl("x509", "-req", "-in", "req", "-CA", "ca.pem", "-CAkey", "ca.key",
-                "-days", "1", "-set_serial", str(i), "-extfile", "leaf.ext", "-out", role+".pem")
+        issue(role, "basicConstraints=critical,CA:FALSE\n"+ext)
         if role == "server":
             openssl("x509", "-in", "server.pem", "-outform", "DER", "-out", "server.der")
             openssl("pkcs8", "-topk8", "-nocrypt", "-in", "server.key", "-outform", "DER",
