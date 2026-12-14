@@ -7,7 +7,31 @@ permissions:
   contents: read
 
 jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify disposable isolation and expiry before acceptance
+        run: python3 -I ci/delivery.py --preflight
+
+  delivery:
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check interrupted launcher cleanup
+        run: python3 -IB ci/test_delivery.py
+      - name: Run locked durable delivery acceptance with isolated PostgreSQL
+        run: python3 -I ci/delivery.py
+
   rust:
+    needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

@@ -444,6 +444,51 @@ impl Authority {
             request,
         })
     }
+    /// Revalidate every member before one local transaction. The shared
+    /// lifetime serializes this release with pause, revision and retirement.
+    pub fn commit_group<T>(
+        requests: &[(&Authority, &Peer, Request)],
+        commit: impl FnOnce() -> T,
+    ) -> Result<T, Denied> {
+        let run = &requests.first().ok_or(Denied)?.0.verified.run;
+        let mut checks = Vec::with_capacity(requests.len());
+        for (authority, peer, request) in requests {
+            if !run.same_run(&authority.verified.run) {
+                return Err(Denied);
+            }
+            let deadline = authority.grant_deadline(peer, request).ok_or(Denied)?;
+            checks.push((&request.binding, authority.revision, *peer, deadline));
+        }
+        run.release_group(&checks, commit).ok_or(Denied)
+    }
+
+    /// Publish a scoped recovery approval only while the publisher grant and
+    /// the independently designated approver are both current. The caller binds
+    /// the approver to the recovery generation before entering this method.
+    pub fn commit_approved_event<T>(
+        &self,
+        publisher: &Peer,
+        request: Request,
+        approver: &Peer,
+        publish: impl FnOnce() -> T,
+    ) -> Result<T, Denied> {
+        if request.operation != Operation::Event
+            || publisher.issuer() != approver.issuer()
+            || publisher.fingerprint() == approver.fingerprint()
+        {
+            return Err(Denied);
+        }
+        let deadline = self.grant_deadline(publisher, &request).ok_or(Denied)?;
+        let members = [
+            (&request.binding, self.revision, publisher, deadline),
+            (&request.binding, self.revision, approver, deadline),
+        ];
+        self.verified
+            .run
+            .release_group(&members, publish)
+            .ok_or(Denied)
+    }
+
     /// Commit only the bounded local effect. The run lock excludes sibling
     /// changes. Never wait on the network or re-enter this run from the callback.
     pub fn finish<T>(
