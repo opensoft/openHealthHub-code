@@ -107,40 +107,61 @@ impl Ledger {
             && a.encounter_ref == b.encounter_ref
             && a.change == b.change
     }
+    // Check the whole fan-out before writing any new journal entry. Existing
+    // peer and witness evidence must agree even when the caller skips sweep.
+    fn check_source(&self, t: &mut Transaction, item: &Item) -> Result<()> {
+        let dest = self.destination(item);
+        let source = self.get::<Item>(t, "source", &self.source_id(item))?;
+        if source.as_ref().is_some_and(|s| !Self::same_source(s, item)) {
+            return self.dispute_source(t, item);
+        }
+        let intent = self.get::<Item>(t, "intent", &dest)?;
+        let high = self.get::<HighWater>(t, "high", &dest)?;
+        let delivery = self.get::<Item>(t, "delivery", &self.id(item))?;
+        match (intent, high) {
+            (None, None) if delivery.is_none() => Ok(()),
+            (Some(original), Some(h))
+                if source.is_some()
+                    && original == *item
+                    && h.item == *item
+                    && h.ingested == delivery.is_some()
+                    && delivery.as_ref().is_none_or(|d| d == item) =>
+            {
+                Ok(())
+            }
+            (Some(original), _) => self.conflict(t, &self.id(&original)),
+            _ => self.conflict(t, &self.id(item)),
+        }
+    }
+
+    fn journal(&self, t: &mut Transaction, item: &Item) -> Result<()> {
+        let event = self.source_id(item);
+        let dest = self.destination(item);
+        if self.get::<Item>(t, "intent", &dest)?.is_some() {
+            return Ok(());
+        }
+        if self.get::<Item>(t, "source", &event)?.is_none() {
+            self.put(t, "source", &event, item)?;
+        }
+        self.put(t, "intent", &dest, item)?;
+        self.put(
+            t,
+            "high",
+            &dest,
+            &HighWater {
+                item: item.clone(),
+                ingested: false,
+            },
+        )
+    }
+
     pub fn source(&self, a: &mut Access, fault: Fault) -> Result<()> {
         self.transition(a, Event, fault, None, |t, e, a| {
             if !e.source {
                 return Err(Error::Unavailable);
             }
-            let item = &a.item;
-            let event = self.source_id(item);
-            let dest = self.destination(item);
-            if let Some(existing) = self.get::<Item>(t, "source", &event)? {
-                if !Self::same_source(&existing, item) {
-                    return self.dispute_source(t, item);
-                }
-            }
-            if let Some(original) = self.get::<Item>(t, "intent", &dest)? {
-                if original != *item {
-                    return self.conflict(t, &self.id(&original));
-                }
-                return Ok(());
-            }
-            if self.get::<Item>(t, "source", &event)?.is_none() {
-                self.put(t, "source", &event, item)?
-            }
-            self.put(t, "intent", &dest, item)?;
-            // A direct intake may already have committed under the same locks.
-            let ingested = self.get::<Item>(t, "delivery", &self.id(item))?.is_some();
-            self.put(
-                t,
-                "high",
-                &dest,
-                &HighWater {
-                    item: item.clone(),
-                    ingested,
-                },
-            )
+            self.check_source(t, &a.item)?;
+            self.journal(t, &a.item)
         })
     }
     pub fn sweep(&self, a: &mut Access, fault: Fault) -> Result<Uuid> {
@@ -264,13 +285,12 @@ impl Ledger {
         // Advance the witness in the same transaction as intake. An interrupted
         // sweep must leave either the unsent proof or the complete delivery.
         let dest = self.destination(i);
-        if let Some(mut high) = self.get::<HighWater>(t, "high", &dest)? {
-            if high.item != *i || high.ingested {
-                return Err(Error::Conflict);
-            }
-            high.ingested = true;
-            self.put(t, "high", &dest, &high)?;
+        let mut high: HighWater = self.get(t, "high", &dest)?.ok_or(Error::Conflict)?;
+        if high.item != *i || high.ingested {
+            return Err(Error::Conflict);
         }
+        high.ingested = true;
+        self.put(t, "high", &dest, &high)?;
         let source = self.source_id(i);
         if self.get::<Item>(t, "ingestion", &source)?.is_none() {
             self.put(t, "ingestion", &source, i)?
@@ -293,6 +313,9 @@ impl Ledger {
     pub fn ingest_all(&self, entries: &mut [Access], fault: Fault) -> Result<Vec<Uuid>> {
         let e = self.epoch.read().map_err(|_| Error::Denied)?;
         let first = entries.first().ok_or(Error::Invalid)?.item.clone();
+        if !e.source {
+            return Err(Error::Unavailable);
+        }
         let mut seen = std::collections::BTreeSet::new();
         for access in entries.iter_mut() {
             self.allowed(&e, &access.item)?;
@@ -312,12 +335,16 @@ impl Ledger {
         let mut c = self.db()?;
         let mut t = c.transaction()?;
         self.locks(&mut t, entries.iter().map(|a| &a.item))?;
-        let check = entries
-            .iter()
-            .try_for_each(|a| self.check_destination(&mut t, &a.item));
+        let check = entries.iter().try_for_each(|a| {
+            self.check_destination(&mut t, &a.item)?;
+            self.check_source(&mut t, &a.item)
+        });
         match check {
             Ok(()) => {
                 for access in entries.iter() {
+                    // Direct publisher intake records its source evidence in this
+                    // transaction. Recovery never invents a missing peer entry.
+                    self.journal(&mut t, &access.item)?;
                     self.insert_destination(&mut t, &access.item)?
                 }
             }
