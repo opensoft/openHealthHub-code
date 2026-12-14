@@ -1,6 +1,6 @@
 //! Logical backup of the hub only. The witness and peer journals stay outside it.
 //! Losing the independent controller retires the run along with the keys.
-use super::storage::{Key, Row};
+use super::storage::{HighWater, Key, Row};
 use super::*;
 use ra::Operation;
 use std::collections::BTreeSet;
@@ -133,8 +133,9 @@ impl Ledger {
             "SELECT kind,slot,body FROM witness WHERE kind='high'",
         )?;
         let mut deliveries = BTreeSet::new();
+        let mut unsent = Vec::new();
         for (_, slot, body) in history {
-            let i: Item = self.open("high", &slot, body)?;
+            let HighWater { item: i, ingested } = self.open("high", &slot, body)?;
             let k = self.id(&i);
             if self.destination(&i) != slot
                 || !deliveries.insert(k)
@@ -145,14 +146,26 @@ impl Ledger {
             {
                 return Err(Error::Conflict);
             }
+            if !ingested {
+                unsent.push(i);
+            }
         }
-        let expected = deliveries.len() as i64;
-        for sql in [
-            "SELECT count(*) FROM peers WHERE kind='intent'",
-            "SELECT count(*) FROM witness WHERE kind='delivery'",
-            "SELECT count(*) FROM witness WHERE kind='outbox'",
+        let intents = t.query_one("SELECT count(*) FROM peers WHERE kind='intent'", &[])?;
+        if intents.get::<_, i64>(0) != deliveries.len() as i64 {
+            return Err(Error::Conflict);
+        }
+        // Every intake already witnessed must still have its complete record.
+        let ingested = (deliveries.len() - unsent.len()) as i64;
+        for kind in [
+            "delivery",
+            "outbox",
+            "digest",
+            "position",
+            "message",
+            "destination",
         ] {
-            if t.query_one(sql, &[])?.get::<_, i64>(0) != expected {
+            let count = t.query_one("SELECT count(*) FROM witness WHERE kind=$1", &[&kind])?;
+            if count.get::<_, i64>(0) != ingested {
                 return Err(Error::Conflict);
             }
         }
@@ -169,6 +182,18 @@ impl Ledger {
         }
         t.execute("DELETE FROM hub", &[])?;
         t.execute("INSERT INTO hub SELECT * FROM witness WHERE kind NOT IN ('high','revoked','consumed','receipt_witness')",&[])?;
+        // Rebuild only authenticated pre-intake work under the exclusive pause.
+        // This grants no dispatch authority. A later conflict rolls it all back.
+        for i in unsent {
+            if self
+                .get::<Item>(&mut t, "delivery", &self.id(&i))?
+                .is_some()
+            {
+                return Err(Error::Conflict);
+            }
+            self.check_destination(&mut t, &i)?;
+            self.insert_destination(&mut t, &i)?;
+        }
         let mut ordered = Vec::new();
         for k in deliveries {
             let i = self
@@ -274,9 +299,10 @@ impl Ledger {
                 &p,
             )?;
         } else {
-            let mut different = item.clone();
-            different.event.message_id = item.event.encounter_ref;
-            self.put(&mut t, "high", &self.destination(item), &different)?;
+            let slot = self.destination(item);
+            let mut high: HighWater = self.get(&mut t, "high", &slot)?.ok_or(Error::Missing)?;
+            high.item.event.message_id = item.event.encounter_ref;
+            self.put(&mut t, "high", &slot, &high)?;
         }
         t.commit()?;
         Ok(())

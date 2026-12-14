@@ -15,6 +15,14 @@ use std::{
 
 pub(super) type Key = Vec<u8>;
 pub(super) type Row = (String, Key, Vec<u8>);
+/// Independent, authenticated source progress. A missing hub row alone
+/// can never establish that an intent was not sent.
+#[derive(Serialize, Deserialize)]
+pub(super) struct HighWater {
+    pub item: Item,
+    pub ingested: bool,
+}
+
 pub(super) struct Epoch {
     pub issuer: [u8; 32],
     pub approver: [u8; 32],

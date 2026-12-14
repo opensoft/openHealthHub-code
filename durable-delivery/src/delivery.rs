@@ -1,4 +1,4 @@
-use super::storage::{Epoch, Key};
+use super::storage::{Epoch, HighWater, Key};
 use super::*;
 use postgres::Transaction;
 use ra::Operation::{self, Dispatch, Event, Receipt, Retry};
@@ -130,7 +130,17 @@ impl Ledger {
                 self.put(t, "source", &event, item)?
             }
             self.put(t, "intent", &dest, item)?;
-            self.put(t, "high", &dest, item)
+            // A direct intake may already have committed under the same locks.
+            let ingested = self.get::<Item>(t, "delivery", &self.id(item))?.is_some();
+            self.put(
+                t,
+                "high",
+                &dest,
+                &HighWater {
+                    item: item.clone(),
+                    ingested,
+                },
+            )
         })
     }
     pub fn sweep(&self, a: &mut Access, fault: Fault) -> Result<Uuid> {
@@ -212,7 +222,7 @@ impl Ledger {
         failed.map_or(Ok(ids), Err)
     }
 
-    fn check_destination(&self, t: &mut Transaction, i: &Item) -> Result<()> {
+    pub(super) fn check_destination(&self, t: &mut Transaction, i: &Item) -> Result<()> {
         let id = self.id(i);
         if self.blocked(t, i)? {
             return Err(Error::Held);
@@ -246,10 +256,20 @@ impl Ledger {
             ("position", self.position(i, i.sequence)),
         ]
     }
-    fn insert_destination(&self, t: &mut Transaction, i: &Item) -> Result<()> {
+    pub(super) fn insert_destination(&self, t: &mut Transaction, i: &Item) -> Result<()> {
         let id = self.id(i);
         if self.get::<Item>(t, "delivery", &id)?.is_some() {
             return Ok(());
+        }
+        // Advance the witness in the same transaction as intake. An interrupted
+        // sweep must leave either the unsent proof or the complete delivery.
+        let dest = self.destination(i);
+        if let Some(mut high) = self.get::<HighWater>(t, "high", &dest)? {
+            if high.item != *i || high.ingested {
+                return Err(Error::Conflict);
+            }
+            high.ingested = true;
+            self.put(t, "high", &dest, &high)?;
         }
         let source = self.source_id(i);
         if self.get::<Item>(t, "ingestion", &source)?.is_none() {
