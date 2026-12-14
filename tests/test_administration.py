@@ -167,6 +167,8 @@ class Administration(unittest.TestCase):
         self.assertEqual(self.p.api("publisher", EVENT, e)[0], 404)
         self.assertEqual(self.p.api("publisher", STATUS + e["delivery_id"])[1]["state"], "queued")
         self.deny("auditor", "retry", a, **target)
+        self.deny("operator", "retry", a, tenant_id=uid(), **target)
+        self.deny("operator", "retry", a, route_id=uid(), **target)
         self.deny("operator", "retry", a, delivery_id=uid())
         paused = self.ok("operator", "pause")
         self.deny("operator", "retry", paused, **target)
@@ -283,6 +285,208 @@ class Administration(unittest.TestCase):
         resumed = self.ok("approver", "resume", paused)
         self.ok("operator", "retry", resumed, delivery_id=e["delivery_id"])
         self.assertEqual(self.b.dispatches, 1)
+
+    def test_unregistered_status_independent_of_route(self):
+        for state in ("disabled","active","paused"):
+            if state == "active":
+                self.active()
+            if state == "paused":
+                self.ok("operator", "pause")
+            self.assertEqual(self.p.api("outsider", CAPS), (401, None))
+
+    def test_exhausted_journal_rejects_activation(self):
+        granted = self.granted()
+        for _ in range(60):
+            command(self.p, "operator", "publish", granted)
+        self.assertEqual(command(self.p, "approver", "publish", granted)[0], 503)
+        self.assertEqual(self.p.api("publisher", CAPS), (404, None))
+        trail = self.ok("auditor", "audit")
+        self.assertFalse(any(v["operation"] == "publish" and v["outcome"] == "allowed" for v in trail))
+
+    def test_last_slot_cannot_lose_a_dispatch_decision(self):
+        self.active()
+        for _ in range(59):
+            command(self.p, "editor", "review")
+        original = self.b.call
+
+        def concurrent_review(**args):
+            result = original(**args)
+            if args["op"] == "dispatch":
+                command(self.p, "editor", "review")
+            return result
+
+        self.b.call = concurrent_review
+        self.p.api("publisher", EVENT, self.b.event())
+        self.assertEqual(self.b.dispatches, 0)
+
+    def test_malformed_success_does_not_reach_frappe(self):
+        from importlib import import_module
+        harness = SimpleNamespace(whitelist=lambda **kw: (lambda fn: fn),
+                                  session=SimpleNamespace(user="approver"), local=SimpleNamespace())
+        ready = self.granted()
+        active = self.ok("approver", "publish", ready)
+        with patch.dict(sys.modules, frappe=harness):
+            submit = import_module("exchange_admin.api").submit
+            for row in (dict(active, digest=""), dict(active, source=False),
+                        dict(active, state="paused"), dict(active, revision=ready["revision"]),
+                        dict(active, digest="f"*64)):
+                harness.local.exchange_control = SimpleNamespace(
+                    user="approver", send=lambda **_: (200, row))
+                self.assertIsNone(submit("publish", revision=ready["revision"], digest=ready["digest"]))
+
+    def test_partial_ui_request_cannot_delay_pause(self):
+        self.active()
+        with self.p.socket("editor", self.p.control_port) as stalled:
+            stalled.sendall(b"POST /management/v1/control HTTP/1.1\r\n")
+            with ThreadPoolExecutor() as workers:
+                pause = workers.submit(command, self.p, "operator", "pause")
+                try:
+                    self.assertEqual(pause.result(timeout=1.5)[1]["state"], "paused")
+                finally:
+                    stalled.close()
+
+    def test_pause_during_database_wait(self):
+        import subprocess
+        from time import monotonic, sleep
+        self.active()
+        event = self.b.event()
+        self.assertEqual(self.p.api("publisher", EVENT, event)[0], 202)
+        # Same single-test namespace and lock technique as the 003 concurrency suite.
+        with subprocess.Popen(["psql", "-X", "-h", "/tmp/socket", "-d", "postgres",
+                               "-qAt", "-v", "ON_ERROR_STOP=1"], text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as conn:
+            def sql(query):
+                conn.stdin.write(query + "\n")
+                conn.stdin.flush()
+                return conn.stdout.readline().strip()
+
+            schema = sql("SELECT nspname FROM pg_namespace WHERE nspname ~ '^pilot_[0-9a-f]{32}$' ORDER BY oid DESC LIMIT 1;")
+            self.assertRegex(schema, "^pilot_[0-9a-f]{32}$")
+            self.assertEqual(sql(f"BEGIN; LOCK TABLE {schema}.hub IN EXCLUSIVE MODE; SELECT 1;"), "1")
+            with ThreadPoolExecutor() as pool:
+                receipt = pool.submit(self.p.api, "recipient", RECEIPT, proof(event))
+                try:
+                    limit = monotonic() + 1.3
+                    while sql("SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)));") != "t":
+                        self.assertLess(monotonic(), limit)
+                        sleep(0.01)
+                    paused = pool.submit(self.ok, "operator", "pause").result(timeout=1.0)
+                    self.ok("approver", "resume", paused)
+                finally:
+                    sql("ROLLBACK; SELECT 1;")
+                    conn.stdin.close()
+                self.assertEqual(receipt.result(), (404, None))
+        self.assertEqual(self.p.api("publisher", STATUS + event["delivery_id"])[1]["state"], "leased")
+        self.assertEqual(self.p.api("recipient", RECEIPT, proof(event))[0], 204)
+
+    def test_valid_read_and_withdrawal_only_under_current_authority(self):
+        self.active()
+        e = self.b.event()
+        self.assertEqual(self.p.api("publisher", EVENT, e)[0], 202)
+        self.assertEqual(self.p.api("recipient", RECEIPT, proof(e))[0], 204)
+        body = request(e)
+        for actor in ("editor", "operator", "approver", "auditor"):
+            self.assertEqual(self.p.api(actor, READ, body), (404, None))
+        self.assertEqual(self.b.reads, 0)
+        self.assertEqual(self.p.api("recipient", READ, body)[0], 200)
+        change = self.b.event("correction")
+        self.assertEqual(self.p.api("publisher", EVENT, change)[0], 202)
+        self.assertEqual(self.p.api("recipient", RECEIPT, proof(change))[0], 204)
+        withdrawal = self.b.event("withdrawal")
+        paused = self.ok("operator", "pause")
+        self.assertEqual(self.p.api("publisher", EVENT, withdrawal), (404, None))
+        self.assertEqual(self.b.dispatches, 2)
+        self.ok("approver", "resume", paused)
+        self.assertEqual(self.p.api("publisher", EVENT, withdrawal)[0], 202)
+        self.assertEqual(self.b.dispatches, 3)
+
+    def test_unknown_retry_never_calls_adapter(self):
+        active = self.active()
+        calls = []
+        original = self.b.call
+        self.b.call = lambda **kw: calls.append(kw["op"]) or original(**kw)
+        self.deny("operator", "retry", active, delivery_id=uid())
+        self.assertEqual(calls, [])
+
+    def test_incomplete_adapter_response_retires_session(self):
+        self.active()
+
+        def disconnect(_):
+            self.p.proc.stdin.close()
+
+        self.p.write = disconnect
+        try:
+            self.p.api("publisher", CAPS)
+        except OSError:
+            pass
+        self.assertIsNotNone(self.p.proc.wait(timeout=1))
+
+    def test_retry_after_expired_lease_demands_independent_evidence(self):
+        from time import sleep
+        active = self.active()
+        original = self.b.call
+        event = self.b.event()
+        delivery = event["delivery_id"]
+        known = None
+
+        def lost(**args):
+            if args["op"] == "lookup":
+                return known
+            result = original(**args)
+            return None if args["op"] == "dispatch" else result
+
+        self.b.call = lost
+        self.assertEqual(self.p.api("publisher", EVENT, event)[0], 503)
+        self.deny("operator", "retry", active, delivery_id=delivery)
+        sleep(30.1)
+        self.deny("operator", "retry", active, delivery_id=delivery)
+        known = proof(event)
+        self.ok("operator", "retry", active, delivery_id=delivery)
+        self.assertEqual(self.b.dispatches, 1)
+        self.assertEqual(self.p.api("publisher", STATUS+delivery)[1]["state"], "acknowledged")
+
+    def test_only_verified_absence_opens_backoff(self):
+        from time import sleep
+        active = self.active()
+        original = self.b.call
+        event = self.b.event()
+        delivery = event["delivery_id"]
+
+        def missing(**args):
+            if args["op"] == "lookup":
+                return {"absent": delivery}
+            return None if args["op"] == "dispatch" else original(**args)
+
+        self.b.call = missing
+        self.assertEqual(self.p.api("publisher", EVENT, event)[0], 503)
+        sleep(30.1)
+        self.deny("operator", "retry", active, delivery_id=delivery)
+        self.assertEqual(self.p.api("publisher", STATUS+delivery)[1]["state"], "retrying")
+        self.deny("operator", "retry", active, delivery_id=delivery)
+        sleep(2.1)
+        self.b.call = original
+        self.ok("operator", "retry", active, delivery_id=delivery)
+        self.assertEqual(set(self.b.acks), {delivery})
+
+    def test_operator_expiry_and_foreign_grants(self):
+        from time import sleep
+        instance = Pilot(Boundary())
+        instance.operator_lifetime = 2
+        instance.autopublish = False
+        self.p = self.enterContext(instance)
+        granted = self.granted()
+        self.deny("approver", "publish", granted, tenant_id=uid())
+        self.assertEqual(self.ok("editor", "review"), granted)
+        self.ok("approver", "publish", granted)
+        paused = self.ok("operator", "pause")
+        self.deny("approver", "resume", paused, tenant_id=uid())
+        self.deny("auditor", "audit", route_id=uid())
+        self.assertEqual(self.ok("editor", "review"), paused)
+        active = self.ok("approver", "resume", paused)
+        sleep(2.1)
+        self.deny("operator", "pause")
+        self.assertEqual(self.ok("editor", "review"), active)
 
     def test_audit_failure_cannot_publish(self):
         granted = self.granted()

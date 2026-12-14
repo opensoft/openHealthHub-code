@@ -1223,3 +1223,22 @@ fn adm3_restore_decisions_are_redacted_and_outside_the_snapshot() {
         }
     }
 }
+
+#[test]
+fn adm3_unrecordable_restore_retires_authority() {
+    let old = Actors::fresh();
+    let db = old.db();
+    let mut a = old.grant(event(1));
+    queued(&db, &mut a);
+    let backup = db.backup().unwrap();
+    for _ in 0..63 {
+        assert!(db.restore(&backup, &old.editor, &old.approver).is_err());
+    }
+    let next = Actors::fresh();
+    db.restore(&backup, &next.editor, &next.approver).unwrap();
+    let mut b = next.grant(event(1));
+    assert!(db.restore(&backup, &next.editor, &next.approver).is_err());
+    assert!(db.compare().is_err());
+    assert!(db.resume(&mut b, &next.approver).is_err());
+    assert!(db.claim(&mut b).is_err());
+}
