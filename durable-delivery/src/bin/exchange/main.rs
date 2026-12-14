@@ -241,14 +241,21 @@ impl Exchange {
             "dispatch"
         };
         self.adapter.live("grant", id)?;
-        let guard = self.control.fence(self.revision)?;
         if operation == "dispatch" {
-            match self.db.claim(&mut access) {
+            // PostgreSQL may wait for a connection or a lease row. Take the
+            // management fence at commit, after those waits, so a direct pause
+            // or revocation can proceed while the claim is blocked.
+            let mut claim_access = self
+                .actors
+                .access(entry.item.clone())
+                .managed(&*self.control, self.revision);
+            match self.db.claim(&mut claim_access) {
                 Ok(lease) => entry.lease = Some(lease),
                 Err(Error::Held) => return Ok(()),
                 Err(e) => return Err(storage(e)),
             }
         }
+        let guard = self.control.fence(self.revision)?;
         self.adapter.send(json!({"op":operation,"id":id}))?;
         drop(guard);
         let proof = self.adapter.answer::<Option<Proof>>()?.ok_or(503u16)?;
