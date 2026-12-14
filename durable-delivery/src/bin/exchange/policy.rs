@@ -44,7 +44,22 @@ fn output(q: &Value) -> Result<()> {
 #[derive(Clone, Copy)]
 pub struct Adapter(pub Instant);
 impl Adapter {
+    // Publish a small reference request while the caller holds its revision guard.
+    // Never keep the guard while waiting for an untrusted adapter reply.
+    pub fn send(&self, q: Value) -> Result<()> {
+        self.bounded(move || output(&q))
+    }
+    pub fn answer<T: DeserializeOwned + Send + 'static>(&self) -> Result<T> {
+        self.bounded(input::<T>)
+    }
     pub fn ask<T: DeserializeOwned + Send + 'static>(&self, q: Value) -> Result<T> {
+        self.send(q)?;
+        self.answer()
+    }
+    fn bounded<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         if Instant::now() >= self.0 {
             return Err(503);
         }
@@ -52,7 +67,7 @@ impl Adapter {
         let until = self.0;
         std::thread::spawn(move || {
             if Instant::now() < until {
-                let _ = tx.send(output(&q).and_then(|_| input::<T>()));
+                let _ = tx.send(work());
             }
         });
         match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {

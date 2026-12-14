@@ -271,6 +271,19 @@ impl Control {
         Ok(j.policy.revision)
     }
 
+    pub fn fence(&self, revision: u64) -> Result<impl Drop + '_> {
+        let j = self.lock()?;
+        if j.retired
+            || j.events.len() >= LIMIT
+            || j.policy.state != Phase::Active
+            || j.policy.revision != revision
+            || !self.actors.live()
+        {
+            return Err(404);
+        }
+        Ok(j)
+    }
+
     pub fn check(&self, revision: u64) -> Result<()> {
         if self.active()? != revision {
             return Err(404);

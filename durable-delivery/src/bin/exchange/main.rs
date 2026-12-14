@@ -159,10 +159,11 @@ impl Exchange {
         self.actors.check(peer, event.work(), Event)?;
         let mut access = self.actors.access(item.clone());
         self.adapter.live("grant", id)?;
-        self.control.check(self.revision)?;
+        let guard = self.control.fence(self.revision)?;
         self.db
             .ingest(&mut access, Fault::Normal)
             .map_err(storage)?;
+        drop(guard);
         self.entries.entry(id).or_insert(Entry {
             item,
             proof: None,
@@ -191,24 +192,25 @@ impl Exchange {
             ) {
                 return Ok(());
             }
+            "dispatch"
+        };
+        self.adapter.live("grant", id)?;
+        let guard = self.control.fence(self.revision)?;
+        if operation == "dispatch" {
             match self.db.claim(&mut access) {
                 Ok(lease) => entry.lease = Some(lease),
                 Err(Error::Held) => return Ok(()),
                 Err(e) => return Err(storage(e)),
             }
-            "dispatch"
-        };
-        self.adapter.live("grant", id)?;
-        self.control.check(self.revision)?;
-        let proof = self
-            .adapter
-            .ask::<Option<Proof>>(json!({"op":operation,"id":id}))?
-            .ok_or(503u16)?;
+        }
+        self.adapter.send(json!({"op":operation,"id":id}))?;
+        drop(guard);
+        let proof = self.adapter.answer::<Option<Proof>>()?.ok_or(503u16)?;
         if entry.item.proof(proof.status).map_err(storage)? != proof {
             return Err(422);
         }
         self.adapter.live("grant", id)?;
-        self.control.check(self.revision)?;
+        let _guard = self.control.fence(self.revision)?;
         let lease = entry.lease.as_ref().ok_or(503u16)?;
         entry.proof = Some(
             self.db
@@ -240,11 +242,12 @@ impl Exchange {
             return Err(422);
         }
         self.adapter.live("grant", id)?;
-        self.control.check(self.revision)?;
+        let guard = self.control.fence(self.revision)?;
         let state = self
             .db
             .reconcile(&mut self.actors.access(entry.item.clone()))
             .map_err(storage)?;
+        drop(guard);
         if state == State::Acknowledged {
             let next = self.entries.values().find(|candidate| {
                 candidate.item.event.encounter_ref == entry.item.event.encounter_ref
@@ -292,13 +295,12 @@ impl Exchange {
                 },
             )
             .map_err(|_| 404u16)?;
-        self.control.check(self.revision)?;
+        let guard = self.control.fence(self.revision)?;
         self.db.consume(&mut a, q.request_id).map_err(storage)?;
-        self.control.check(self.revision)?;
-        let result = self
-            .adapter
-            .ask::<Option<Answer>>(json!({"op":"read","id":id,"request_id":q.request_id}))?
-            .ok_or(404u16)?;
+        self.adapter
+            .send(json!({"op":"read","id":id,"request_id":q.request_id}))?;
+        drop(guard);
+        let result = self.adapter.answer::<Option<Answer>>()?.ok_or(404u16)?;
         if result.request_id != q.request_id
             || result.packet.is_empty()
             || result.packet.len() % 2 != 0
