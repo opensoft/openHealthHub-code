@@ -579,3 +579,274 @@ fn dd4_old_or_foreign_backup_cannot_grant_authority() {
         .restore(&snapshot, &actors.editor, &actors.approver)
         .is_err());
 }
+
+#[test]
+fn dd1_conflict_before_sweep_fences_the_unsent_intent() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let mut a = actors.grant(event(1));
+    db.source(&mut a, Normal).unwrap();
+    let mut changed = event(1);
+    changed.event.encounter_ref = id(55);
+    assert_eq!(
+        db.source(&mut actors.grant(changed), Normal),
+        Err(Error::Conflict)
+    );
+    assert!(db.sweep(&mut a, Normal).is_err());
+    assert!(db.ingest(&mut a, Normal).is_err());
+    assert_eq!(db.count("delivery"), 0);
+}
+
+#[test]
+fn dd1_disputed_source_fences_all_destinations() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let mut a = actors.grant(event(1));
+    queued(&db, &mut a);
+    let mut other = event(1);
+    other.event.route.route_id = id(50);
+    other.event.route.destination_id = id(51);
+    other.event.route.link_id = id(52);
+    other.event.message_id = id(53);
+    other.event.delivery_id = id(54);
+    let mut b = actors.grant(other.clone());
+    queued(&db, &mut b);
+    other.event.encounter_ref = id(55);
+    assert_eq!(
+        db.ingest(&mut actors.grant(other), Normal),
+        Err(Error::Conflict)
+    );
+    assert!(db.claim(&mut b).is_err());
+    assert!(db.claim(&mut a).is_err());
+}
+
+#[test]
+fn dd2_disputed_ancestor_invalidates_inflight_successor() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let mut a = actors.grant(event(1));
+    queued(&db, &mut a);
+    accept(&db, &mut a);
+    let mut b = actors.grant(event(2));
+    queued(&db, &mut b);
+    let l = db.claim(&mut b).unwrap();
+    let mut conflict = event(1);
+    conflict.event.message_id = id(55);
+    assert_eq!(
+        db.ingest(&mut actors.grant(conflict), Normal),
+        Err(Error::Conflict)
+    );
+    assert!(db
+        .receive(&mut b, &l, Disposition::Accepted, Normal)
+        .is_err());
+    assert_eq!(db.count("effect"), 1);
+}
+
+#[test]
+fn dd2_leases_are_not_transferable_across_tenants() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let mut b = event(1);
+    b.event.route.tenant_id = id(66);
+    let mut b = actors.grant(b);
+    let mut a = actors.grant(event(1));
+    queued(&db, &mut a);
+    queued(&db, &mut b);
+    db.advance(10).unwrap();
+    let old = db.claim(&mut a).unwrap();
+    let own = db.claim(&mut b).unwrap();
+    assert!(db
+        .receive(&mut b, &old, Disposition::Accepted, Normal)
+        .is_err());
+    db.receive(&mut b, &own, Disposition::Accepted, Normal)
+        .unwrap();
+}
+
+#[test]
+fn dd4_approval_cannot_follow_a_changed_link() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let mut a = actors.grant(event(1));
+    queued(&db, &mut a);
+    let snap = db.backup().unwrap();
+    let next = Actors::fresh();
+    db.restore(&snap, &next.editor, &next.approver).unwrap();
+    db.compare().unwrap();
+    let mut fresh = next.grant(event(1));
+    db.resume(&mut fresh, &next.approver).unwrap();
+    let mut change = event(2);
+    change.event.route.link_id = id(900);
+    assert!(db.source(&mut next.grant(change), Normal).is_err());
+}
+
+#[test]
+fn dd4_approval_expires_when_recovery_witness_is_lost() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let mut a = actors.grant(event(1));
+    queued(&db, &mut a);
+    let snap = db.backup().unwrap();
+    let next = Actors::fresh();
+    db.restore(&snap, &next.editor, &next.approver).unwrap();
+    db.compare().unwrap();
+    let mut fresh = next.grant(event(1));
+    db.resume(&mut fresh, &next.approver).unwrap();
+    db.online(PeerStore::Witness, false).unwrap();
+    db.online(PeerStore::Witness, true).unwrap();
+    assert!(db.claim(&mut fresh).is_err());
+    db.compare().unwrap();
+    db.resume(&mut fresh, &next.approver).unwrap();
+    db.claim(&mut fresh).unwrap();
+}
+
+#[test]
+fn dd4_receipt_grant_alone_cannot_consume_a_read() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let mut a = actors.grant(event(1));
+    queued(&db, &mut a);
+    accept(&db, &mut a);
+    a.gate.update(|p| {
+        p.services
+            .iter_mut()
+            .for_each(|s| s.grants.retain(|v| *v != Read))
+    });
+    assert!(db.consume(&mut a, id(201)).is_err());
+}
+
+#[test]
+fn dd3_receipt_reuses_canonical_v1_digest() {
+    use sha2::{Digest, Sha256};
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let mut a = actors.grant(event(1));
+    queued(&db, &mut a);
+    let l = db.claim(&mut a).unwrap();
+    let p = db
+        .receive(&mut a, &l, Disposition::Accepted, Normal)
+        .unwrap();
+    let value = serde_json::to_value(&a.item.event).unwrap();
+    assert_eq!(value["change"]["targets"][0]["ref"], id(12).to_string());
+    assert_eq!(value["change"]["type"], "final");
+    assert_eq!(
+        p.event_sha256,
+        format!("{:x}", Sha256::digest(serde_json::to_vec(&value).unwrap()))
+    );
+    assert_eq!(p.action, "read_final_facts");
+}
+
+#[test]
+fn dd1_modified_targets_after_verification_are_denied() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let mut a = actors.grant(event(1));
+    if let Notice::Final { targets } = &mut a.item.event.change {
+        targets[0].version += 1
+    }
+    assert!(db.ingest(&mut a, Normal).is_err());
+    assert_eq!(db.count("outbox"), 0);
+}
+
+#[test]
+fn dd4_restore_allows_a_verified_pending_chain_in_order() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let mut a = actors.grant(event(1));
+    let mut b = actors.grant(event(2));
+    queued(&db, &mut a);
+    queued(&db, &mut b);
+    let snap = db.backup().unwrap();
+    let next = Actors::fresh();
+    db.restore(&snap, &next.editor, &next.approver).unwrap();
+    db.compare().unwrap();
+    let mut first = next.grant(event(1));
+    let mut second = next.grant(event(2));
+    db.resume(&mut first, &next.approver).unwrap();
+    assert!(db.claim(&mut second).is_err());
+    accept(&db, &mut first);
+    accept(&db, &mut second);
+    assert_eq!(db.count("effect"), 2);
+}
+
+#[test]
+fn dd2_elapsed_time_keeps_advancing_after_a_clock_jump() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let mut a = actors.grant(event(1));
+    queued(&db, &mut a);
+    db.advance(3600).unwrap();
+    let lease = db.claim(&mut a).unwrap();
+    db.advance(29).unwrap();
+    thread::sleep(Duration::from_millis(1100));
+    assert!(db
+        .receive(&mut a, &lease, Disposition::Accepted, Normal)
+        .is_err());
+}
+
+#[test]
+fn dd4_contradictory_or_orphaned_witness_denies_recovery() {
+    for orphan in [true, false] {
+        let actors = Actors::fresh();
+        let db = actors.db();
+        let mut a = actors.grant(event(1));
+        queued(&db, &mut a);
+        let snap = db.backup().unwrap();
+        accept(&db, &mut a);
+        let next = Actors::fresh();
+        db.restore(&snap, &next.editor, &next.approver).unwrap();
+        db.dispute(&a.item, orphan).unwrap();
+        assert!(db.compare().is_err());
+        let mut fresh = next.grant(event(1));
+        assert!(db.resume(&mut fresh, &next.approver).is_err());
+    }
+}
+
+#[test]
+fn dd1_atomic_batch_and_reopened_sender_preserve_all_ids() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let mut second = event(1);
+    second.event.route.route_id = id(50);
+    second.event.route.destination_id = id(51);
+    second.event.route.link_id = id(52);
+    second.event.message_id = id(53);
+    second.event.delivery_id = id(54);
+    {
+        let mut requests = [actors.grant(event(1)), actors.grant(second.clone())];
+        for access in &mut requests {
+            db.source(access, Normal).unwrap()
+        }
+        assert_eq!(
+            db.ingest_all(&mut requests, BeforeCommit),
+            Err(Error::Interrupted)
+        );
+        assert_eq!(db.count("outbox"), 0);
+        requests[1].publisher = &actors.worker;
+        assert!(db.ingest_all(&mut requests, Normal).is_err());
+        assert_eq!(db.count("delivery"), 0);
+    }
+    // Sender and journal input are gone. Reopen inside the same run.
+    drop(second);
+    for _ in 0..2 {
+        let mut ids = db.recover(|item| actors.grant(item)).unwrap();
+        ids.sort();
+        assert_eq!(ids, vec![id(54), id(112)]);
+    }
+    assert_eq!(db.count("ingestion"), 1);
+    assert_eq!(db.count("outbox"), 2);
+}
+
+#[test]
+fn dd1_batch_conflict_never_leaks_first_destination() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let mut second = event(1);
+    second.event.route.route_id = id(50);
+    second.event.route.destination_id = id(51);
+    second.event.route.link_id = id(52);
+    second.event.delivery_id = id(54);
+    let mut group = [actors.grant(event(1)), actors.grant(second)];
+    assert_eq!(db.ingest_all(&mut group, Normal), Err(Error::Conflict));
+    assert_eq!(db.count("ingestion"), 0);
+    assert_eq!(db.count("outbox"), 0);
+}
