@@ -15,13 +15,24 @@ def require(ok):
         raise SystemExit("disposable custody check failed")
 
 
-def purge(root, age, *, teardown=False):
-    # The independent runtime deadline is much shorter than either ceiling.
-    # The only longer-lived class allowed by the design is a redacted export.
-    for name in ("key", "ledger", "backup", "export"):
-        limit = (30 if name == "export" else 1) * DAY
-        if teardown or age >= limit:
-            (root / name).unlink(missing_ok=True)
+class Custody:
+    """Clock probe for the two retention classes under a shorter PID 1 deadline."""
+
+    def __init__(self, root, start):
+        self.root = root
+        self.start = self.last = start
+        self.retired = False
+
+    def check(self, now, *, teardown=False):
+        teardown = teardown or now < self.last
+        self.last = max(self.last, now)
+        age = self.last - self.start
+        self.retired |= teardown or age >= DAY
+        for name in ("credential", "key", "ledger", "backup", "audit", "export"):
+            evidence = name in ("audit", "export")
+            if teardown or (age >= 30 * DAY if evidence else self.retired):
+                (self.root / name).unlink(missing_ok=True)
+        return not self.retired
 
 
 def probe(root):
@@ -34,6 +45,8 @@ def probe(root):
         (root / "key").write_bytes(key)
         (root / "ledger").write_bytes(record)
         (root / "backup").write_bytes(record)
+        (root / "credential").write_bytes(os.urandom(32))
+        (root / "audit").write_text("count=1")
         (root / "export").write_text("count=1")
         return key
 
@@ -54,16 +67,15 @@ def probe(root):
     payload.write_bytes(saved)
     require(first != second and verify() == 1)
     (root / "signature").unlink()
-    purge(root, DAY - 1)
-    require(len(list(root.iterdir())) == 4)
-    purge(root, DAY)
-    require(list(root.iterdir()) == [root / "export"])
-    purge(root, 30 * DAY - 1)
-    require((root / "export").exists())
-    purge(root, 30 * DAY)
-    require(not any(root.iterdir()))
+    clock = Custody(root, 0)
+    require(clock.check(DAY - 1) and len(list(root.iterdir())) == 6)
+    require(not clock.check(DAY))
+    require({p.name for p in root.iterdir()} == {"audit", "export"})
+    require(not clock.check(30 * DAY - 1) and len(list(root.iterdir())) == 2)
+    require(not clock.check(30 * DAY) and not any(root.iterdir()))
+    require(not clock.check(1))
     provision()
-    purge(root, 1, teardown=True)
+    require(not Custody(root, 0).check(1, teardown=True))
     require(not any(root.iterdir()))
     print("Fresh trust rejects prior signature. Teardown, 24h and day-30 boundaries verified.", flush=True)
 
@@ -77,7 +89,7 @@ def main():
         root = Path(path)
         probe(root)
         if sys.argv[1:] == ["abandon"]:
-            for name in ("ledger", "key", "backup", "export"):
+            for name in ("ledger", "key", "credential", "backup", "audit", "export"):
                 (root / name).write_bytes(os.urandom(32))
             print("Watchdog armed with disposable canaries", flush=True)
             time.sleep(40)

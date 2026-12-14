@@ -78,6 +78,32 @@ impl Ledger {
         e.paused = true;
         e.matched = false;
         e.approvals.clear();
+        // This trail belongs to the independent run, never to the restorable rows.
+        if e.recovery_log.len() >= 64 {
+            return Err(Error::Unavailable);
+        }
+        let result = self.restore_locked(&mut e, b, editor, approver);
+        let decision = serde_json::json!({
+            "time": e.now() / 1000, "run": "local", "role": "recovery",
+            "revision": e.generation, "operation": "restore",
+            "outcome": if result.is_ok() { "allowed" } else { "denied" }, "counts": 1
+        });
+        e.recovery_log.push(decision);
+        result
+    }
+
+    /// Harness-only recovery outcomes. No access to encrypted rows or request inputs.
+    pub fn recovery_audit(&self) -> Result<Vec<serde_json::Value>> {
+        Ok(self.write()?.recovery_log.clone())
+    }
+
+    fn restore_locked(
+        &self,
+        e: &mut storage::Epoch,
+        b: &Snapshot,
+        editor: &Peer,
+        approver: &Peer,
+    ) -> Result<()> {
         let old = e.issuer;
         e.retired.insert(old);
         e.generation = e.generation.checked_add(1).ok_or(Error::Invalid)?;

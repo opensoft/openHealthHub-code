@@ -60,6 +60,7 @@ def identities(root):
 
 class Pilot:
     def __init__(self, adapter):
+        self.autopublish = True
         self.adapter = adapter
         self.proc = self.thread = None
 
@@ -70,22 +71,40 @@ class Pilot:
             self.clients, leaves = identities(root)
             self.proc = subprocess.Popen(["/suite/exchange"], cwd=root, stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            self.write(dict(binding=self.adapter.binding, leaves=leaves[:5],
+            self.write(dict(binding=self.adapter.binding, leaves=leaves,
                             actors=[str(uuid4()) for _ in range(3)],
                             probe=[str(uuid4()) for _ in range(4)]))
             hello = json.loads(self.proc.stdout.readline())
             self.port = hello["port"]
-            self.control_port = hello.get("control_port", self.port)
-            for role in ROLES[:5]:
+            self.control_port = hello["control_port"]
+            for role in ROLES[:-1]:
                 with self.socket(role) as peer:
                     if peer.recv(1):
                         raise ValueError("unexpected bootstrap data")
+            if self.autopublish:
+                self.approve_fixture()
             self.thread = Thread(target=self.serve, daemon=True)
             self.thread.start()
             return self
         except BaseException:
             self.stop()
             raise
+
+    def approve_fixture(self):
+        # Existing 004 fixtures exercise the same decisions as an explicit management client.
+        binding = self.adapter.binding
+        previous = dict(revision=0)
+        for role, op in (("editor", "draft"), ("publisher", "grant"),
+                         ("recipient", "grant"), ("approver", "publish")):
+            body = dict(operation=op, tenant_id=binding["tenant_id"],
+                        route_id=binding["route_id"], revision=previous["revision"])
+            if op != "draft":
+                body["digest"] = previous["digest"]
+            status, previous = self.api(role, "/management/v1/control", body)
+            if status != 200:
+                raise ValueError("fixture approval denied")
+        if previous["state"] != "active":
+            raise ValueError("inactive fixture")
 
     def write(self, answer):
         self.proc.stdin.write(json.dumps(answer, allow_nan=False).encode()+b"\n")

@@ -73,7 +73,7 @@ impl Adapter {
 #[serde(deny_unknown_fields)]
 struct Boot {
     binding: ra::Binding,
-    leaves: [[u8; 32]; 5],
+    leaves: [[u8; 32]; 7],
     actors: [Uuid; 3],
     probe: [Uuid; 4],
 }
@@ -84,9 +84,9 @@ pub struct Actors {
     expires: Instant,
 }
 
-pub fn bootstrap(listener: &TcpListener) -> Option<(Gateway, Actors)> {
+pub fn bootstrap(listener: &TcpListener, management: &TcpListener) -> Option<(Gateway, Actors)> {
     let config: Boot = input().ok()?;
-    if config.leaves.iter().collect::<BTreeSet<_>>().len() != 5 {
+    if config.leaves.iter().collect::<BTreeSet<_>>().len() != 7 {
         return None;
     }
     let gateway = Gateway::from_der(
@@ -96,7 +96,7 @@ pub fn bootstrap(listener: &TcpListener) -> Option<(Gateway, Actors)> {
     )
     .ok()?;
     let expires = Instant::now() + Duration::from_secs(240);
-    output(&serde_json::json!({"port":listener.local_addr().ok()?.port()})).ok()?;
+    output(&serde_json::json!({"port":listener.local_addr().ok()?.port(),"control_port":management.local_addr().ok()?.port()})).ok()?;
     let mut peers = Vec::new();
     for expected in config.leaves {
         let peer = gateway.authenticate(listener.accept().ok()?.0).ok()?;
@@ -116,7 +116,13 @@ pub fn bootstrap(listener: &TcpListener) -> Option<(Gateway, Actors)> {
 }
 
 impl Actors {
+    pub fn live(&self) -> bool {
+        Instant::now() < self.expires && self.peers.iter().all(Peer::current)
+    }
     pub fn identify(&self, peer: &Peer) -> Result<usize> {
+        if !peer.current() || Instant::now() >= self.expires {
+            return Err(401);
+        }
         self.config
             .leaves
             .iter()

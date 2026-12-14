@@ -79,8 +79,14 @@ pub fn parse(io: &mut impl Read) -> Result<Request> {
     }
     match method {
         "POST"
-            if matches!(path, "/v1/events" | "/v1/receipts" | "/v1/facts/read")
-                && (1..=65536).contains(&n)
+            if matches!(
+                path,
+                "/v1/events"
+                    | "/v1/receipts"
+                    | "/v1/facts/read"
+                    | "/management/v1/control"
+                    | "/management/v1/retry"
+            ) && (1..=65536).contains(&n)
                 && headers
                     .get("content-type")
                     .is_some_and(|c| c.eq_ignore_ascii_case("application/json")) => {}

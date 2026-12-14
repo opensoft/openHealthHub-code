@@ -24,6 +24,7 @@ pub(super) struct HighWater {
 }
 
 pub(super) struct Epoch {
+    pub recovery_log: Vec<serde_json::Value>,
     pub issuer: [u8; 32],
     pub approver: [u8; 32],
     pub generation: u64,
@@ -73,6 +74,7 @@ impl Ledger {
             cipher: aead::LessSafeKey::new(cipher),
             index: hmac::Key::new(hmac::HMAC_SHA256, &random::<32>()?),
             epoch: RwLock::new(Epoch {
+                recovery_log: Vec::new(),
                 issuer: editor.issuer(),
                 approver: approver.fingerprint(),
                 generation: 1,
