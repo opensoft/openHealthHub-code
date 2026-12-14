@@ -226,6 +226,64 @@ class Administration(unittest.TestCase):
         self.deny("approver", "publish", granted)
         self.assertEqual(self.p.api("publisher", CAPS), (404, None))
 
+    def test_two_active_tenants_and_client_workflow(self):
+        self.assertTrue(Path("/tests/exchange_admin/broker.py").is_file())
+        from exchange_admin.broker import ScopedChannel
+        from importlib import import_module
+
+        other = self.start()
+        def login(p, who):
+            binding = p.adapter.binding
+            harness.session.user = who
+            harness.local.exchange_control = ScopedChannel(
+                who, binding["tenant_id"], binding["route_id"],
+                lambda path, body: p.api(who, path, body))
+
+        harness = SimpleNamespace(whitelist=lambda **kw: (lambda fn: fn),
+                                  session=SimpleNamespace(user="Guest"), local=SimpleNamespace())
+        with patch.dict(sys.modules, frappe=harness):
+            submit = import_module("exchange_admin.api").submit
+            for p in (self.p, other):
+                login(p, "editor")
+                draft = submit("draft", revision=0)
+                self.assertEqual(draft["state"], "draft")
+                one = command(p, "publisher", "grant", draft)[1]
+                ready = command(p, "recipient", "grant", one)[1]
+                self.assertIsNone(submit("publish", revision=ready["revision"], digest=ready["digest"]))
+                login(p, "approver")
+                active = submit("publish", revision=ready["revision"], digest=ready["digest"])
+                self.assertEqual(active["state"], "active")
+            login(self.p, "operator")
+            self.assertEqual(submit("pause")["state"], "paused")
+            self.assertEqual(self.p.api("publisher", CAPS), (404, None))
+            self.assertEqual(other.api("publisher", CAPS)[0], 200)
+            login(other, "auditor")
+            self.assertFalse(any(v["operation"] == "pause" for v in submit("audit")))
+            login(self.p, "auditor")
+            self.assertTrue(any(v["operation"] == "pause" for v in submit("audit")))
+            self.assertIsNone(submit("pause"))
+
+    def test_pausing_during_final_grant_does_not_strand_the_lease(self):
+        self.active()
+        e = self.b.event()
+        grants = []
+        original = self.b.call
+
+        def pause_once(**args):
+            if args["op"] == "grant":
+                grants.append(1)
+                if len(grants) == 4:
+                    self.ok("operator", "pause")
+            return original(**args)
+
+        self.b.call = pause_once
+        self.assertEqual(self.p.api("publisher", EVENT, e), (404, None))
+        self.assertEqual(self.b.dispatches, 0)
+        paused = self.ok("operator", "review")
+        resumed = self.ok("approver", "resume", paused)
+        self.ok("operator", "retry", resumed, delivery_id=e["delivery_id"])
+        self.assertEqual(self.b.dispatches, 1)
+
     def test_audit_failure_cannot_publish(self):
         granted = self.granted()
         # The fixed capacity is per disposable process. Losing the trail retires the route.
