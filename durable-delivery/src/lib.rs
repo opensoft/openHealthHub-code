@@ -100,7 +100,30 @@ pub struct Item {
     pub event: EventData,
 }
 
+impl<'a> Access<'a> {
+    /// Trusted harness handoff, after source verification. Bind the entire
+    /// canonical notice and journal sequence, not just the 002 work IDs.
+    pub fn verified(
+        gate: ra::Authority,
+        item: Item,
+        publisher: &'a Peer,
+        worker: &'a Peer,
+        recipient: &'a Peer,
+        operator: &'a Peer,
+    ) -> Self {
+        Self {
+            gate,
+            verified: item.clone(),
+            item,
+            publisher,
+            worker,
+            recipient,
+            operator,
+        }
+    }
+}
 pub struct Access<'a> {
+    verified: Item,
     pub gate: ra::Authority,
     pub item: Item,
     pub publisher: &'a Peer,
@@ -144,6 +167,7 @@ pub enum PeerStore {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lease {
     delivery: Uuid,
+    scope: Vec<u8>,
     generation: u64,
     token: u64,
     until: u64,

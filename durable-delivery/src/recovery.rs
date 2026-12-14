@@ -40,7 +40,7 @@ impl Ledger {
         let mut e = self.write()?;
         let key = self.scope(i);
         e.revoked.insert(key.clone());
-        e.approvals.remove(&key);
+        e.approvals.clear();
         let mut c = self.db()?;
         let mut t = c.transaction()?;
         self.put(&mut t, "revoked", &key, &true)?;
@@ -156,6 +156,7 @@ impl Ledger {
                 return Err(Error::Conflict);
             }
         }
+        if !t.query("SELECT 1 FROM witness r LEFT JOIN witness d ON d.kind='delivery' AND d.slot=r.slot WHERE r.kind='receipt_witness' AND d.slot IS NULL LIMIT 1",&[])?.is_empty(){return Err(Error::Conflict)}
         if !t
             .query(
                 "SELECT 1 FROM peers p LEFT JOIN witness w ON w.kind='delivery' AND w.slot=p.slot
@@ -201,11 +202,13 @@ impl Ledger {
         ordered.sort_by_key(|i| i.sequence);
         for i in ordered {
             let mut j = self.exact(&mut t, &i)?;
-            if j.conflict || !self.ordered(&mut t, &i)? {
+            let ready = self.lineage(&mut t, &i)?.ok_or(Error::Conflict)?;
+            if j.conflict || (!ready && j.attempts > 0) {
                 return Err(Error::Conflict);
             }
             match self.evidence(&mut t, &i)? {
-                Some(p) => j.settle(p)?,
+                Some(p) if ready => j.settle(p)?,
+                Some(_) => return Err(Error::Conflict),
                 None if j.answer.is_some() => return Err(Error::Conflict),
                 None => {} // A lease still needs a scoped, authenticated absence check.
             }
@@ -229,7 +232,7 @@ impl Ledger {
             || !approver.current()
             || e.issuer != approver.issuer()
             || e.approver != approver.fingerprint()
-            || e.approvals.contains(&scope)
+            || e.approvals.contains(&self.approval(&a.item, e.generation)?)
         {
             return Err(Error::Denied);
         }
@@ -237,7 +240,8 @@ impl Ledger {
         let mut t = c.transaction()?;
         self.exact(&mut t, &a.item)?;
         a.verify(Operation::Event, e.issuer, || Ok(()))?;
-        e.approvals.insert(scope);
+        let approval = self.approval(&a.item, e.generation)?;
+        e.approvals.insert(approval);
         Ok(())
     }
 
@@ -246,6 +250,7 @@ impl Ledger {
     pub fn break_history(&self) -> Result<()> {
         let mut e = self.write()?;
         e.matched = false;
+        e.approvals.clear();
         self.db()?
             .execute("DELETE FROM witness WHERE kind='high'", &[])?;
         Ok(())
@@ -257,6 +262,7 @@ impl Ledger {
     pub fn dispute(&self, item: &Item, orphan: bool) -> Result<()> {
         let mut e = self.write()?;
         e.matched = false;
+        e.approvals.clear();
         let mut c = self.db()?;
         let mut t = c.transaction()?;
         if orphan {

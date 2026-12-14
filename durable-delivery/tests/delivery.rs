@@ -94,7 +94,7 @@ impl Actors {
                 &self.recipient,
                 Role::Recipient,
                 b.destination_id,
-                vec![Receipt],
+                vec![Receipt, Read],
             ),
             (&self.editor, Role::Operator, id(32), vec![Retry]),
         ]
@@ -127,14 +127,14 @@ impl Actors {
             historical: None,
             publication: None,
         });
-        Access {
+        Access::verified(
             gate,
             item,
-            publisher: &self.publisher,
-            worker: &self.worker,
-            recipient: &self.recipient,
-            operator: &self.editor,
-        }
+            &self.publisher,
+            &self.worker,
+            &self.recipient,
+            &self.editor,
+        )
     }
 }
 fn queued(db: &Ledger, a: &mut Access) {
@@ -422,14 +422,14 @@ fn dd3_lost_reply_and_inbox_rollback() {
 #[test]
 fn dd3_receipt_must_match_and_success_cannot_regress() {
     let actors = Actors::fresh();
-    let db = actors.db();
-    let mut a = actors.grant(event(1));
-    queued(&db, &mut a);
-    let l = db.claim(&mut a).unwrap();
-    let receipt = db
-        .receive(&mut a, &l, Disposition::Accepted, Normal)
-        .unwrap();
     for field in 0..5 {
+        let db = actors.db();
+        let mut a = actors.grant(event(1));
+        queued(&db, &mut a);
+        let l = db.claim(&mut a).unwrap();
+        let receipt = db
+            .receive(&mut a, &l, Disposition::Accepted, Normal)
+            .unwrap();
         let mut wrong = receipt.clone();
         match field {
             0 => wrong.recipient_id = id(77),
@@ -438,14 +438,14 @@ fn dd3_receipt_must_match_and_success_cannot_regress() {
             3 => wrong.action = "review_withdrawal".into(),
             _ => wrong.event_sha256 = "0".repeat(64),
         }
-        assert!(db.record(&mut a, &l, &wrong).is_err());
-        assert_ne!(db.status(&a.item).unwrap(), State::Acknowledged);
+        assert_eq!(db.record(&mut a, &l, &wrong), Err(Error::Conflict));
+        assert_eq!(db.status(&a.item).unwrap(), State::Held);
+        assert_eq!(db.reconcile(&mut a).unwrap(), State::Acknowledged);
+        let mut bad = receipt.clone();
+        bad.status = Disposition::Retry;
+        assert!(db.record(&mut a, &l, &bad).is_err());
+        assert_eq!(db.status(&a.item).unwrap(), State::Acknowledged);
     }
-    assert_eq!(db.reconcile(&mut a).unwrap(), State::Acknowledged);
-    let mut bad = receipt.clone();
-    bad.status = Disposition::Retry;
-    assert!(db.record(&mut a, &l, &bad).is_err());
-    assert_eq!(db.status(&a.item).unwrap(), State::Acknowledged);
 }
 
 #[test]

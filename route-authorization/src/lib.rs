@@ -444,6 +444,24 @@ impl Authority {
             request,
         })
     }
+    /// Revalidate every member before one local transaction. The shared
+    /// lifetime serializes this release with pause, revision and retirement.
+    pub fn commit_group<T>(
+        requests: &[(&Authority, &Peer, Request)],
+        commit: impl FnOnce() -> T,
+    ) -> Result<T, Denied> {
+        let run = &requests.first().ok_or(Denied)?.0.verified.run;
+        let mut checks = Vec::with_capacity(requests.len());
+        for (authority, peer, request) in requests {
+            if !run.same_run(&authority.verified.run) {
+                return Err(Denied);
+            }
+            let deadline = authority.grant_deadline(peer, request).ok_or(Denied)?;
+            checks.push((&request.binding, authority.revision, *peer, deadline));
+        }
+        run.release_group(&checks, commit).ok_or(Denied)
+    }
+
     /// Commit only the bounded local effect. The run lock excludes sibling
     /// changes. Never wait on the network or re-enter this run from the callback.
     pub fn finish<T>(

@@ -33,7 +33,8 @@ pub(super) struct Epoch {
 }
 impl Epoch {
     pub fn now(&self) -> u64 {
-        self.clock.max(self.origin.elapsed().as_secs())
+        self.clock
+            .saturating_add(u64::try_from(self.origin.elapsed().as_millis()).unwrap_or(u64::MAX))
     }
 }
 
@@ -109,7 +110,10 @@ impl Ledger {
     }
     pub fn advance(&self, seconds: u64) -> Result<()> {
         let mut e = self.write()?;
-        e.clock = e.now().checked_add(seconds).ok_or(Error::Invalid)?;
+        e.clock = e
+            .clock
+            .checked_add(seconds.checked_mul(1000).ok_or(Error::Invalid)?)
+            .ok_or(Error::Invalid)?;
         Ok(())
     }
     pub fn online(&self, p: PeerStore, online: bool) -> Result<()> {
@@ -120,7 +124,8 @@ impl Ledger {
             PeerStore::Witness => e.witness = online,
         };
         if !online {
-            e.matched = false
+            e.matched = false;
+            e.approvals.clear()
         }
         Ok(())
     }
@@ -138,6 +143,10 @@ impl Ledger {
             "route",
             &[b.tenant_id, b.source_id, b.route_id, b.destination_id],
         )
+    }
+    pub(super) fn approval(&self, i: &Item, generation: u64) -> Result<Key> {
+        let bytes = serde_json::to_vec(&("resume", generation, &i.event.route))?;
+        Ok(hmac::sign(&self.index, &bytes).as_ref().to_vec())
     }
     pub(super) fn id(&self, i: &Item) -> Key {
         let e = &i.event;
@@ -183,17 +192,21 @@ impl Ledger {
         self.tag("message", &[i.event.route.tenant_id, i.event.message_id])
     }
     /// Lock the same aliases in sorted order even when two requests disagree.
-    pub(super) fn locks(&self, t: &mut Transaction, i: &Item) -> Result<()> {
-        let b = &i.event.route;
-        let keys = [
-            self.scope_lane(i),
-            self.id(i),
-            self.source_id(i),
-            self.message(i),
-            self.tag("identity", &[b.tenant_id, i.event.delivery_id]),
-            self.tag("identity", &[b.tenant_id, i.event.message_id]),
-        ];
-        for k in keys.into_iter().collect::<BTreeSet<_>>() {
+    pub(super) fn locks<'a>(
+        &self,
+        t: &mut Transaction,
+        items: impl IntoIterator<Item = &'a Item>,
+    ) -> Result<()> {
+        let mut locks = BTreeSet::new();
+        for i in items {
+            locks.extend([
+                self.scope_lane(i),
+                self.id(i),
+                self.source_id(i),
+                self.message(i),
+            ]);
+        }
+        for k in locks {
             let n = i64::from_le_bytes(k[..8].try_into().map_err(|_| Error::Invalid)?);
             t.query_one("SELECT pg_advisory_xact_lock($1)", &[&n])?;
         }
@@ -299,7 +312,25 @@ impl Ledger {
         if self.get::<Item>(t, "delivery", &key)?.as_ref() != Some(i) {
             return Err(Error::Missing);
         }
-        self.get(t, "outbox", &key)?.ok_or(Error::Missing)
+        let mut j: Job = self.get(t, "outbox", &key)?.ok_or(Error::Missing)?;
+        let digest: String = self.get(t, "digest", &key)?.ok_or(Error::Missing)?;
+        if digest != i.proof(Disposition::Accepted)?.event_sha256 {
+            return Err(Error::Invalid);
+        }
+        if self.blocked(t, i)? {
+            j.conflict = true;
+            if j.state != State::Acknowledged {
+                j.state = State::Held;
+                j.lease = None
+            }
+        }
+        Ok(j)
+    }
+    pub(super) fn blocked(&self, t: &mut Transaction, i: &Item) -> Result<bool> {
+        Ok(self
+            .get::<bool>(t, "source_hold", &self.source_id(i))?
+            .is_some()
+            || self.get::<bool>(t, "binding_hold", &self.id(i))?.is_some())
     }
     // Local, synthetic qualification diagnostics. No status endpoint.
     pub fn status(&self, i: &Item) -> Result<State> {

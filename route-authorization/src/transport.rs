@@ -100,6 +100,28 @@ impl Lifetime {
         Some(result)
     }
 
+    /// A single bounded commit may depend on multiple verified recipients.
+    /// Keep all checks under one trust-domain lock, with no nested release.
+    pub(crate) fn release_group<T>(
+        &self,
+        members: &[(&crate::Binding, u64, &Peer, Instant)],
+        effect: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let state = self.state.lock().ok()?;
+        if members.is_empty()
+            || !members.iter().all(|(binding, revision, peer, expires)| {
+                self.same_run(peer.lifetime())
+                    && state.current(binding, *revision)
+                    && state.eligible(peer, (*expires).min(self.start + LIMIT))
+            })
+        {
+            return None;
+        }
+        let result = effect();
+        drop(state);
+        Some(result)
+    }
+
     pub(crate) fn advance(
         &self,
         binding: &crate::Binding,

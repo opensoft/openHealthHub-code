@@ -25,13 +25,33 @@ def build(target):
     return image
 
 
+def launch(image, command, *, name=None, **options):
+    name = name or "ohh-run-" + uuid.uuid4().hex
+    result = None
+    try:
+        result = subprocess.run([*RUN, "--name", name, image, *command], **options)
+        return result
+    finally:
+        # A disconnected client can leave a never-started container.
+        # Only remove our exact image and unique name while still Created.
+        if result is None or result.returncode == 125:
+            probe = subprocess.run(
+                ["docker", "ps", "-aq", "--no-trunc", "--filter", "status=created",
+                 "--filter", "ancestor=" + image, "--filter", "name=^/" + name + "$"],
+                text=True, capture_output=True, timeout=30, check=True,
+            )
+            cid = probe.stdout.strip()
+            if re.fullmatch("[0-9a-f]{64}", cid):
+                subprocess.run(["docker", "rm", cid], check=True, timeout=30)
+
+
 def preflight(image):
     name = "ohh-expiry-" + uuid.uuid4().hex
     then = time.monotonic()
-    result = subprocess.run(
-        [*RUN, "--name", name, image, "timeout", "--signal=KILL", "5s",
+    result = launch(
+        image, ["timeout", "--signal=KILL", "5s",
          "python3", "-I", "/retention.py", "abandon"],
-        stdout=subprocess.PIPE, text=True, timeout=48,
+        name=name, stdout=subprocess.PIPE, text=True, timeout=48,
     )
     elapsed = time.monotonic() - then
     print(result.stdout, end="", flush=True)
@@ -47,7 +67,7 @@ def preflight(image):
     else:
         raise SystemExit("disposable namespace survived expiry")
     print("Independent watchdog expired. Abandoned namespace and volatile mounts removed.", flush=True)
-    subprocess.run([*RUN, image, "timeout", "--signal=KILL", "30s",
+    launch(image, ["timeout", "--signal=KILL", "30s",
                     "python3", "-I", "/retention.py"], timeout=60, check=True)
     print("Entry preflight passed.", flush=True)
 
@@ -60,7 +80,7 @@ def main():
     if args.preflight:
         return
     image = build("suite")
-    subprocess.run([*RUN, image, "timeout", "--signal=KILL", "300s",
+    launch(image, ["timeout", "--signal=KILL", "300s",
                     "sh", "-ec", """
         umask 077
         python3 -I /retention.py
