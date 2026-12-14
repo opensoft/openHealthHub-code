@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from uuid import uuid4
 
-ROLES = ("publisher", "recipient", "worker", "operator", "approver", "outsider")
+ROLES = ("publisher", "recipient", "worker", "operator", "approver", "editor", "auditor", "outsider")
 
 
 def loopback(host):
@@ -70,11 +70,13 @@ class Pilot:
             self.clients, leaves = identities(root)
             self.proc = subprocess.Popen(["/suite/exchange"], cwd=root, stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            self.write(dict(binding=self.adapter.binding, leaves=leaves,
+            self.write(dict(binding=self.adapter.binding, leaves=leaves[:5],
                             actors=[str(uuid4()) for _ in range(3)],
                             probe=[str(uuid4()) for _ in range(4)]))
-            self.port = json.loads(self.proc.stdout.readline())["port"]
-            for role in ROLES[:-1]:
+            hello = json.loads(self.proc.stdout.readline())
+            self.port = hello["port"]
+            self.control_port = hello.get("control_port", self.port)
+            for role in ROLES[:5]:
                 with self.socket(role) as peer:
                     if peer.recv(1):
                         raise ValueError("unexpected bootstrap data")
@@ -100,17 +102,18 @@ class Pilot:
             except (BrokenPipeError, ValueError):
                 return
 
-    def socket(self, role):
+    def socket(self, role, port=None):
         host = loopback("127.0.0.1")
-        sock = socket.create_connection((host, self.port), timeout=5)
+        sock = socket.create_connection((host, port or self.port), timeout=5)
         return self.clients[role].wrap_socket(sock, server_hostname=host)
 
     def api(self, role, path, body=None, extra=b""):
+        port = self.control_port if path == "/management/v1/control" else self.port
         method = "GET" if body is None else "POST"
         data = b"" if body is None else body if isinstance(body, bytes) else json.dumps(body).encode()
-        header = (f"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n"
+        header = (f"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
                   f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n").encode()
-        with self.socket(role) as channel:
+        with self.socket(role, port) as channel:
             channel.sendall(header + (extra+b"\r\n" if extra else b"") + b"\r\n" + data)
             with HTTPResponse(channel) as response:
                 response.begin()
