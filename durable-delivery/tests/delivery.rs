@@ -1065,52 +1065,21 @@ fn dd2_revoking_only_the_operator_during_a_retry_rolls_back_the_lease() {
             db.advance(4).unwrap();
         }
 
-        // The disposable runner executes one test at a time. Hold this ledger's
-        // witness write after the initial authorization and before release.
-        let mut conn = postgres::Client::connect(
-            "host=/tmp/socket dbname=postgres user=nobody connect_timeout=3",
-            postgres::NoTls,
-        )
-        .unwrap();
-        let mut lock = conn.transaction().unwrap();
-        let sql: String = lock
-            .query_one(
-                "SELECT format('LOCK TABLE %I.witness IN SHARE MODE', nspname)
-             FROM pg_namespace WHERE nspname ~ '^pilot_[0-9a-f]{32}$'
-             ORDER BY oid DESC LIMIT 1",
-                &[],
-            )
-            .unwrap()
-            .get(0);
-        lock.batch_execute(&sql).unwrap();
-
         let mut other = event(1);
         other.event.route.route_id = id(60);
         let mut sibling = actors.grant(other);
         sibling
             .gate
             .update(|p| p.services.retain(|s| s.role == Role::Operator));
-        let result = thread::scope(|scope| {
-            let claim = scope.spawn(|| db.claim(&mut a));
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while !lock
-                .query_one(
-                    "SELECT EXISTS (SELECT 1 FROM pg_locks
-                 WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
-                    &[],
-                )
-                .unwrap()
-                .get::<_, bool>(0)
-            {
-                assert!(Instant::now() < deadline, "retry never reached the witness");
-                thread::sleep(Duration::from_millis(5));
-            }
-            sibling.gate.rotate();
-            assert!(!actors.editor.current());
-            assert!(actors.worker.current());
-            lock.commit().unwrap();
-            claim.join().unwrap()
-        });
+        let result = while_blocked(
+            "witness",
+            || db.claim(&mut a),
+            || {
+                sibling.gate.rotate();
+                assert!(!actors.editor.current());
+                assert!(actors.worker.current());
+            },
+        );
         assert!(
             matches!(result, Err(Error::Denied)),
             "issued retry lease after operator revocation"
@@ -1128,5 +1097,96 @@ fn dd2_revoking_only_the_operator_during_a_retry_rolls_back_the_lease() {
         });
         a.operator = &actors.approver;
         assert_eq!(db.claim(&mut a).unwrap().token(), attempt);
+    }
+}
+
+// The disposable runner is serial. Block the current ledger's write or
+// SELECT FOR UPDATE and wait for the database to confirm the lock wait.
+fn while_blocked<T: Send>(
+    table: &str,
+    action: impl FnOnce() -> T + Send,
+    change: impl FnOnce(),
+) -> T {
+    let mut conn = postgres::Client::connect(
+        "host=/tmp/socket dbname=postgres user=nobody connect_timeout=3",
+        postgres::NoTls,
+    )
+    .unwrap();
+    let mut lock = conn.transaction().unwrap();
+    let sql: String = lock
+        .query_one(
+            "SELECT format('LOCK TABLE %I.%I IN EXCLUSIVE MODE', nspname, $1::text)
+         FROM pg_namespace WHERE nspname ~ '^pilot_[0-9a-f]{32}$'
+         ORDER BY oid DESC LIMIT 1",
+            &[&table],
+        )
+        .unwrap()
+        .get(0);
+    lock.batch_execute(&sql).unwrap();
+    thread::scope(|scope| {
+        let pending = scope.spawn(action);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !lock
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks
+             WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+                &[],
+            )
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            assert!(
+                Instant::now() < deadline,
+                "transaction never reached the expected lock"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        change();
+        lock.commit().unwrap();
+        pending.join().unwrap()
+    })
+}
+
+#[test]
+fn dd4_resume_cannot_publish_if_either_signer_is_revoked_while_waiting() {
+    for revoke_approver in [false, true] {
+        let actors = Actors::fresh();
+        let db = actors.db();
+        queued(&db, &mut actors.grant(event(1)));
+        let snap = db.backup().unwrap();
+        let next = Actors::fresh();
+        db.restore(&snap, &next.editor, &next.approver).unwrap();
+        db.compare().unwrap();
+        let mut a = next.grant(event(1));
+        let mut other = event(1);
+        other.event.route.route_id = id(60);
+        let mut sibling = next.grant(other);
+        let signer = if revoke_approver {
+            &next.approver
+        } else {
+            &next.publisher
+        };
+        sibling.gate.update(|p| {
+            p.services.retain(|s| s.role == Role::Operator);
+            p.services[0].leaf = signer.fingerprint();
+        });
+        let result = while_blocked(
+            "hub",
+            || db.resume(&mut a, &next.approver),
+            || {
+                sibling.gate.rotate();
+                assert!(!signer.current());
+                assert_eq!(next.publisher.current(), revoke_approver);
+                assert_eq!(next.approver.current(), !revoke_approver);
+                assert!(next.worker.current());
+            },
+        );
+        assert_eq!(
+            result,
+            Err(Error::Denied),
+            "published approval after revocation"
+        );
+        assert!(db.claim(&mut a).is_err());
+        assert_eq!(db.status(&a.item).unwrap(), State::Queued);
     }
 }
