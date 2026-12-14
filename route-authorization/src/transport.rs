@@ -6,12 +6,10 @@ use rustls::{
 };
 use sha2::{Digest, Sha256};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     io::{self, Read, Write},
     net::{SocketAddr, TcpStream},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -22,13 +20,20 @@ const LIMIT: Duration = Duration::from_secs(300);
 #[derive(Clone)]
 pub struct Lifetime {
     start: Instant,
-    retired: Arc<AtomicBool>,
+    state: Arc<Mutex<RunState>>,
+}
+
+#[derive(Default)]
+struct RunState {
+    retired: bool,
+    revoked: BTreeSet<[u8; 32]>,
+    revisions: BTreeMap<(uuid::Uuid, uuid::Uuid), u64>,
 }
 impl Lifetime {
     pub fn new(start: Instant) -> Self {
         Self {
             start,
-            retired: Arc::new(AtomicBool::new(false)),
+            state: Arc::default(),
         }
     }
     pub fn live(&self, now: Instant) -> bool {
@@ -38,13 +43,61 @@ impl Lifetime {
         {
             self.retire();
         }
-        !self.retired.load(Ordering::Acquire)
+        self.state.lock().is_ok_and(|state| !state.retired)
     }
     pub fn retire(&self) {
-        self.retired.store(true, Ordering::Release);
+        if let Ok(mut state) = self.state.lock() {
+            state.retired = true;
+            state.revoked.clear();
+            state.revisions.clear();
+        }
     }
     pub(crate) fn same_run(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.retired, &other.retired)
+        Arc::ptr_eq(&self.state, &other.state)
+    }
+
+    // All verifications for the same tenant and route share a revision.
+    // A newly constructed policy always starts at zero, never the latest grant.
+    pub(crate) fn current(&self, binding: &crate::Binding, revision: u64) -> bool {
+        self.state.lock().is_ok_and(|state| {
+            !state.retired
+                && state
+                    .revisions
+                    .get(&(binding.tenant_id, binding.route_id))
+                    .copied()
+                    .unwrap_or_default()
+                    == revision
+        })
+    }
+
+    pub(crate) fn advance(&self, binding: &crate::Binding, expected: u64) -> Option<u64> {
+        let mut state = self.state.lock().ok()?;
+        if state.retired {
+            return None;
+        }
+        let revision = state
+            .revisions
+            .entry((binding.tenant_id, binding.route_id))
+            .or_default();
+        if *revision != expected {
+            return None;
+        }
+        *revision = expected.checked_add(1)?;
+        Some(*revision)
+    }
+
+    pub(crate) fn revoke(&self, keys: impl Iterator<Item = [u8; 32]>) {
+        if let Ok(mut state) = self.state.lock() {
+            if !state.retired {
+                state.revoked.extend(keys);
+            }
+        }
+    }
+
+    fn accepts(&self, leaf: &[u8; 32]) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| !state.retired && !state.revoked.contains(leaf))
     }
 }
 
@@ -109,6 +162,7 @@ impl Peer {
     }
     pub fn current(&self) -> bool {
         self.run.live(Instant::now())
+            && self.run.accepts(&self.leaf)
             && self
                 .verifier
                 .verify_client_cert(
@@ -177,10 +231,14 @@ impl Gateway {
             .peer_certificates()
             .ok_or(io::ErrorKind::PermissionDenied)?;
         let leaf = chain.first().ok_or(io::ErrorKind::PermissionDenied)?;
+        let leaf = Sha256::digest(leaf.as_ref()).into();
+        if !self.run.accepts(&leaf) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         Ok(Peer {
             chain: chain.to_vec(),
             verifier: self.verifier.clone(),
-            leaf: Sha256::digest(leaf.as_ref()).into(),
+            leaf,
             ca: self.ca,
             run: self.run.clone(),
         })

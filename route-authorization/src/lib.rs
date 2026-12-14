@@ -2,7 +2,7 @@
 //! Only the trusted harness constructs Policy. Incoming metadata never carries it.
 pub mod transport;
 use serde::{Deserialize, Serialize};
-use std::{cell::Cell, collections::BTreeMap, rc::Rc, sync::Arc, time::Instant};
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
 use transport::{Lifetime, Peer};
 use uuid::Uuid;
 
@@ -124,14 +124,13 @@ pub struct Publication {
     pub targets: Vec<Pointer>,
 }
 /// Issued only by the trusted synthetic verifier. The original relationship
-/// and work cannot be edited through a policy update. All copies share a
-/// revision fence, confined to this in-process authority's owning thread.
+/// and work cannot be edited through a policy update. Re-verifying the same
+/// relationship cannot reset its run-scoped revision.
 #[derive(Clone)]
 pub struct Verification {
     binding: Binding,
     work: Work,
     run: Lifetime,
-    revision: Rc<Cell<u64>>,
 }
 impl Verification {
     pub fn new(peer: &Peer, binding: &Binding, work: &Work) -> Self {
@@ -139,7 +138,6 @@ impl Verification {
             binding: binding.clone(),
             work: work.clone(),
             run: peer.lifetime().clone(),
-            revision: Rc::new(Cell::new(0)),
         }
     }
     fn matches(&self, p: &Policy) -> bool {
@@ -206,15 +204,25 @@ impl Authority {
             denials: 0,
         }
     }
-    fn invalidate(&mut self) {
-        self.epoch = Arc::new(());
-        if self.current() {
-            self.revision = self.revision.checked_add(1).expect("revision exhausted");
-            self.verified.revision.set(self.revision);
+    fn advance(&mut self) -> bool {
+        if !self.verified.run.live(Instant::now().max(self.clock_floor)) {
+            return false;
         }
+        let Some(next) = self
+            .verified
+            .run
+            .advance(&self.verified.binding, self.revision)
+        else {
+            return false;
+        };
+        self.epoch = Arc::new(());
+        self.revision = next;
+        true
     }
     fn current(&self) -> bool {
-        self.revision == self.verified.revision.get()
+        self.verified
+            .run
+            .current(&self.verified.binding, self.revision)
     }
     /// Test time can advance, but never extend a grant or rewind real time.
     pub fn advance_to(&mut self, time: Instant) {
@@ -227,17 +235,18 @@ impl Authority {
             || !self.verified.matches(&self.policy)
             || binding != &self.verified.binding
             || work != &self.verified.work
-            || !self.verified.run.live(Instant::now().max(self.clock_floor))
+            || !self.advance()
         {
             return self.deny();
         }
-        self.invalidate();
         self.fenced = false;
         Ok(())
     }
     /// Trusted harness controls. No request has access to this interface.
     pub fn update(&mut self, change: impl FnOnce(&mut Policy)) {
-        self.invalidate();
+        if !self.advance() {
+            return;
+        }
         let mut next = self.policy.clone();
         change(&mut next);
         self.fenced |= !self.verified.matches(&next);
@@ -245,25 +254,34 @@ impl Authority {
         self.policy = next;
     }
     pub fn availability(&mut self, authority: bool, pause: bool) {
-        self.invalidate();
+        if !self.advance() {
+            return;
+        }
         self.authority_up = authority;
         self.pause_up = pause;
     }
     pub fn rotate(&mut self) {
-        self.invalidate();
+        if !self.advance() {
+            return;
+        }
         self.generation = self
             .generation
             .checked_add(1)
             .expect("test generation exhausted");
-        self.policy.services.clear();
+        self.verified
+            .run
+            .revoke(self.policy.services.drain(..).map(|s| s.leaf));
     }
     pub fn restore(&mut self) {
         self.rotate();
         self.paused = true
     }
     pub fn retire(&mut self) {
-        self.restore();
+        if !self.advance() {
+            return;
+        }
         self.verified.run.retire();
+        self.policy.services.clear();
         self.policy.historical = None;
         self.policy.publication = None;
     }
@@ -316,14 +334,17 @@ impl Authority {
     }
     pub fn pause(&mut self, peer: &Peer) -> Result<(), Denied> {
         let now = Instant::now().max(self.clock_floor);
-        if !self.pause_up
+        if self.fenced
+            || self.policy.valid_until <= now
+            || !self.policy.binding.valid()
+            || !self.pause_up
             || !self
                 .service(peer, now)
                 .is_some_and(|s| s.role == Role::Operator && s.can_pause)
+            || !self.advance()
         {
             return self.deny();
         }
-        self.invalidate();
         self.paused = true;
         Ok(())
     }
@@ -348,7 +369,12 @@ impl Authority {
             || !p.binding.valid()
             || p.binding != r.binding
             || p.known != r.work
-            || !distinct(&[r.work.event, r.work.message, r.work.delivery])
+            || !distinct(&[
+                r.binding.link_id,
+                r.work.event,
+                r.work.message,
+                r.work.delivery,
+            ])
             || !valid(r.work.encounter)
         {
             return false;
@@ -364,6 +390,19 @@ impl Authority {
         if !eligible {
             return false;
         }
+        if !Self::permits_change(p, r) {
+            return false;
+        }
+        // Re-sample after certificate and target validation, immediately before release.
+        let now = Instant::now().max(self.clock_floor);
+        p.valid_until > now
+            && service.valid_until > now
+            && self.verified.run.live(now)
+            && self.current()
+    }
+
+    fn permits_change(p: &Policy, r: &Request) -> bool {
+        use Operation::*;
         match &r.work.change {
             Change::Final | Change::Correction => p.linked,
             Change::Withdrawal(targets) => {
@@ -385,7 +424,13 @@ impl Authority {
                     && h.withdrawal == r.work.event
                     && h.message == r.work.message
                     && h.delivery == r.work.delivery
-                    && distinct(&[h.original_event, h.withdrawal, h.message, h.delivery])
+                    && distinct(&[
+                        h.binding.link_id,
+                        h.original_event,
+                        h.withdrawal,
+                        h.message,
+                        h.delivery,
+                    ])
                     && versions(&h.targets, h.encounter).as_ref() == Some(&actual)
                     && original.event == h.original_event
                     && original.binding == r.binding

@@ -308,7 +308,8 @@ fn historical_scope_is_limited_to_one_withdrawal() {
     let mut g = f.gate();
     g.pause(&f.peers[3]).unwrap();
     assert!(g.begin(&f.peers[0], w.clone()).is_err());
-    f.verify();
+    let mut f = Fixture::new();
+    let w = f.historical();
     f.policy.historical = None;
     assert!(!f.check(0, w));
 }
@@ -584,11 +585,22 @@ fn same_tenant_and_issuer_isolate_all_operations() {
                     ..br.clone()
                 }
             ));
-            let mut gate = b.gate();
+        }
+    }
+    let mut gate = b.gate();
+    for (op, roles) in MATRIX {
+        let br = Request {
+            operation: op,
+            binding: b.policy.binding.clone(),
+            work: b.policy.known.clone(),
+        };
+        for &i in roles {
+            let ar = request(op);
+            assert!(gate.begin(&b.peers[i], br.clone()).is_ok());
             gate.update(|p| p.services[i].grants.retain(|grant| *grant != op));
             assert!(gate.begin(&b.peers[i], br.clone()).is_err());
             assert!(a.check(i, ar.clone()));
-            b.verify();
+            gate.update(|p| p.services[i].grants.push(op));
         }
     }
 }
@@ -631,4 +643,133 @@ fn revoked_run_rejects_new_handshakes_and_pending_work_on_other_routes() {
     assert!(gate.finish(attempt, |_| panic!()).is_err());
     assert!(lab.connect(Some(lab.leaf("new.test"))).is_none());
     assert!(Fixture::new().check(0, request(Event)));
+}
+
+#[test]
+fn fresh_verifications_cannot_bypass_a_route_decision() {
+    let changes: [fn(&mut Authority, &Fixture); 5] = [
+        |gate, f| gate.pause(&f.peers[3]).unwrap(),
+        |gate, _| gate.update(|p| p.linked = false),
+        |gate, _| gate.update(|p| p.services[1].grants.clear()),
+        |gate, _| gate.availability(false, true),
+        |gate, _| gate.availability(true, false),
+    ];
+    for change in changes {
+        let mut f = Fixture::new();
+        let mut current = f.gate();
+        f.verify();
+        let mut sibling = f.gate();
+        let pending = sibling.begin(&f.peers[1], request(Read)).unwrap();
+        change(&mut current, &f);
+        assert!(sibling
+            .finish(pending, |_| panic!("stale release"))
+            .is_err());
+        sibling.update(|_| panic!("stale writer"));
+        f.verify();
+        assert!(!f.check(1, request(Read)));
+        assert!(f.gate().pause(&f.peers[3]).is_err());
+    }
+}
+
+#[test]
+fn stale_control_cannot_retire_the_current_authority() {
+    let f = Fixture::new();
+    let mut current = f.gate();
+    let mut stale = f.gate();
+    current.update(|p| p.services[1].grants = vec![Read]);
+    stale.retire();
+    assert!(current.begin(&f.peers[1], request(Read)).is_ok());
+    assert!(current.begin(&f.peers[1], request(Receipt)).is_err());
+}
+
+#[test]
+fn a_retired_gate_cannot_be_reprovisioned() {
+    let f = Fixture::new();
+    let mut gate = f.gate();
+    gate.retire();
+    gate.update(|_| panic!("retired policy exposed"));
+    gate.availability(true, true);
+    gate.restore();
+    gate.retire();
+    assert!(gate.pause(&f.peers[3]).is_err());
+}
+
+#[test]
+fn changing_a_generation_number_does_not_rotate_a_key() {
+    let f = Fixture::new();
+    let mut gate = f.gate();
+    gate.rotate();
+    let mut replacement = f.policy.services[0].clone();
+    replacement.generation = 2;
+    gate.update(|p| p.services.push(replacement));
+    assert!(gate.begin(&f.peers[0], request(Event)).is_err());
+    gate.update(|p| p.services[0].leaf = f.peers[4].fingerprint());
+    let new = gate.begin(&f.peers[4], request(Event)).unwrap();
+    gate.finish(new, |_| ()).unwrap();
+}
+
+#[test]
+fn pause_rejects_expired_or_rebound_authority() {
+    let changes: [fn(&mut Policy); 2] = [
+        |p| p.valid_until = Instant::now(),
+        |p| p.binding.link_id = id(82),
+    ];
+    for change in changes {
+        let f = Fixture::new();
+        let mut g = f.gate();
+        g.update(change);
+        assert!(g.pause(&f.peers[3]).is_err());
+    }
+}
+
+#[test]
+fn link_identity_is_separate_from_every_message_and_event() {
+    for (original, event, message, delivery) in
+        [(5, 6, 7, 8), (10, 5, 7, 8), (10, 6, 5, 8), (10, 6, 7, 5)]
+    {
+        let mut f = Fixture::new();
+        let mut w = f.historical();
+        w.work.event = id(event);
+        w.work.message = id(message);
+        w.work.delivery = id(delivery);
+        f.policy.known = w.work.clone();
+        let h = f.policy.historical.as_mut().unwrap();
+        h.original_event = id(original);
+        h.withdrawal = id(event);
+        h.message = id(message);
+        h.delivery = id(delivery);
+        f.policy.publication.as_mut().unwrap().event = id(original);
+        f.verify();
+        assert!(!f.check(0, w));
+    }
+}
+
+#[test]
+fn historical_permission_never_replaces_the_operation_grant() {
+    for (op, who) in [(Event, 0), (Dispatch, 2), (Receipt, 1), (Retry, 3)] {
+        let mut f = Fixture::new();
+        let mut w = f.historical();
+        w.operation = op;
+        let mut gate = f.gate();
+        let pending = gate.begin(&f.peers[who], w.clone()).unwrap();
+        gate.update(|p| p.services[who].grants.clear());
+        assert!(gate.finish(pending, |_| panic!()).is_err());
+        assert!(gate.begin(&f.peers[who], w).is_err());
+    }
+}
+
+#[test]
+fn pause_and_retry_are_independent_grants() {
+    let f = Fixture::new();
+    let mut gate = f.gate();
+    gate.update(|p| p.services[3].can_pause = false);
+    assert!(gate.pause(&f.peers[3]).is_err());
+    assert!(gate.begin(&f.peers[3], request(Retry)).is_ok());
+    gate.update(|p| {
+        p.services[3].can_pause = true;
+        p.services[3].grants.clear();
+    });
+    assert!(gate.begin(&f.peers[3], request(Retry)).is_err());
+    gate.pause(&f.peers[3]).unwrap();
+    assert!(gate.begin(&f.peers[1], request(Read)).is_err());
 }
