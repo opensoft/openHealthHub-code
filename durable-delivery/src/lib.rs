@@ -274,7 +274,7 @@ impl Item {
         Ok(versions(required, self.event.encounter_ref)?
             == versions(prior.event.change.targets(), prior.event.encounter_ref)?)
     }
-    fn proof(&self, status: Disposition) -> Result<Proof> {
+    pub fn proof(&self, status: Disposition) -> Result<Proof> {
         let event = &self.event;
         if !event.change.permits(status) {
             return Err(Error::Invalid);

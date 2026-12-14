@@ -23,6 +23,23 @@ impl Ledger {
         {
             return Err(Error::Denied);
         }
+        // A later dispute can invalidate an acknowledged predecessor. Traverse
+        // the persisted chain under the same write guard as one-use consumption.
+        let mut child = i.clone();
+        while child.sequence > 1 {
+            let pos = self.position(&child, child.sequence - 1);
+            let slot = self
+                .get::<Key>(&mut t, "position", &pos)?
+                .ok_or(Error::Denied)?;
+            let parent = self
+                .get::<Item>(&mut t, "delivery", &slot)?
+                .ok_or(Error::Denied)?;
+            let state = self.exact(&mut t, &parent)?;
+            if state.conflict || state.state != State::Acknowledged || !child.follows(&parent)? {
+                return Err(Error::Denied);
+            }
+            child = parent;
+        }
         let key = self.tag("read", &[i.event.route.tenant_id, request]);
         if e.spent.contains(&key) || self.get::<bool>(&mut t, "consumed", &key)?.is_some() {
             return Err(Error::Denied);

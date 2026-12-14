@@ -29,7 +29,8 @@ def launch(image, command, *, name=None, **options):
     name = name or "ohh-run-" + uuid.uuid4().hex
     result = None
     try:
-        result = subprocess.run([*RUN, "--name", name, image, *command], **options)
+        pipe = ["--interactive"] if options.get("input") else []
+        result = subprocess.run([*RUN, *pipe, "--name", name, image, *command], **options)
         return result
     finally:
         # A disconnected client can leave a never-started container.

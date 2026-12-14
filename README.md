@@ -15,3 +15,11 @@ The bundle contains a trusted test route snapshot. This developer tool never aut
 The comparison runs the same visit on two different synthetic bindings. For the second it independently projects authenticated notifications and receipts, runs the Rust profile checker and checks the signed read against the projected pointers. Both receivers still use the native Python adapters. This is a reference test for a future Rust transport.
 
 The first release has no network service, Frappe administration app, deployment, real records, billing writes or live keys. Never point the tests at a bench or a shared QA site.
+
+## Phase 2 · disposable Exchange API
+
+From this code checkout run `python -I ci/delivery.py --preflight` before tests. Use `python -IB ci/exchange.py` for the self-contained HTTPS protocol cases. Use `python -IB ci/exchange.py --peers PATH --contracts ../spec/contracts` to require the independent native comparison as well. See the [004 quickstart](https://github.com/opensoft/openHealthHub-spec/blob/004-exchange-api/specs/004-exchange-api/quickstart.md) for the two bare assemblies and four component repositories.
+
+The launcher builds the Rust service and runs it in a read-only, network-isolated namespace with PostgreSQL on a local socket. It streams private objects into temporary memory only in native mode. The code workflow uses protocol fixtures and receives no private checkout credential.
+
+Each pilot provisions a single synthetic relationship and distinct mTLS leaves. Only the disposable connector process can supply verified events and native results over inherited pipes. Calls use one HTTP/1.1 request per TLS connection. An adapter overrun retires the session. Uncertain dispatch permits receipt lookup under its current lease. Absent evidence cannot authorize redelivery or release. Discard the entire namespace at exit. This pilot has no persistent service installation, recovery across trust domains or site configuration.
