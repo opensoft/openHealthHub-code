@@ -1050,3 +1050,83 @@ fn dd1_direct_intake_must_match_an_unsent_source_event() {
     assert_eq!(db.count("delivery"), 0);
     assert!(db.sweep(&mut a, Normal).is_err());
 }
+
+#[test]
+fn dd2_revoking_only_the_operator_during_a_retry_rolls_back_the_lease() {
+    for attempt in [2, 3] {
+        let actors = Actors::fresh();
+        let db = actors.db();
+        let mut a = actors.grant(event(1));
+        queued(&db, &mut a);
+        for token in 1..attempt {
+            assert_eq!(db.claim(&mut a).unwrap().token(), token);
+            db.advance(30).unwrap();
+            assert_eq!(db.reconcile(&mut a).unwrap(), State::Retrying);
+            db.advance(4).unwrap();
+        }
+
+        // The disposable runner executes one test at a time. Hold this ledger's
+        // witness write after the initial authorization and before release.
+        let mut conn = postgres::Client::connect(
+            "host=/tmp/socket dbname=postgres user=nobody connect_timeout=3",
+            postgres::NoTls,
+        )
+        .unwrap();
+        let mut lock = conn.transaction().unwrap();
+        let sql: String = lock
+            .query_one(
+                "SELECT format('LOCK TABLE %I.witness IN SHARE MODE', nspname)
+             FROM pg_namespace WHERE nspname ~ '^pilot_[0-9a-f]{32}$'
+             ORDER BY oid DESC LIMIT 1",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        lock.batch_execute(&sql).unwrap();
+
+        let mut other = event(1);
+        other.event.route.route_id = id(60);
+        let mut sibling = actors.grant(other);
+        sibling
+            .gate
+            .update(|p| p.services.retain(|s| s.role == Role::Operator));
+        let result = thread::scope(|scope| {
+            let claim = scope.spawn(|| db.claim(&mut a));
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !lock
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks
+                 WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+                    &[],
+                )
+                .unwrap()
+                .get::<_, bool>(0)
+            {
+                assert!(Instant::now() < deadline, "retry never reached the witness");
+                thread::sleep(Duration::from_millis(5));
+            }
+            sibling.gate.rotate();
+            assert!(!actors.editor.current());
+            assert!(actors.worker.current());
+            lock.commit().unwrap();
+            claim.join().unwrap()
+        });
+        assert!(
+            matches!(result, Err(Error::Denied)),
+            "issued retry lease after operator revocation"
+        );
+        assert_eq!(db.status(&a.item).unwrap(), State::Retrying);
+        assert_eq!(db.count("effect"), 0);
+        // Rebind only the operator grant. A denied attempt consumed no token.
+        a.gate.update(|p| {
+            let operator = p
+                .services
+                .iter_mut()
+                .find(|s| s.role == Role::Operator)
+                .unwrap();
+            operator.leaf = actors.approver.fingerprint();
+        });
+        a.operator = &actors.approver;
+        assert_eq!(db.claim(&mut a).unwrap().token(), attempt);
+    }
+}
