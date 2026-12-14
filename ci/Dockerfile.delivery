@@ -1,0 +1,32 @@
+FROM rust:1.93-bookworm@sha256:7c4ae649a84014c467d79319bbf17ce2632ae8b8be123ac2fb2ea5be46823f31 AS compiler
+WORKDIR /build
+RUN rustup component add rustfmt clippy
+
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS runtime
+RUN mkdir -p /etc/postgresql-common && echo 'create_main_cluster = false' > /etc/postgresql-common/createcluster.conf \
+    && apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends postgresql-15 openssl \
+    && rm -rf /var/lib/apt/lists/*
+ENV PATH="/usr/lib/postgresql/15/bin:${PATH}" HOME=/tmp
+USER 65534:65534
+WORKDIR /tmp
+
+FROM runtime AS gate
+COPY ci/preflight.py ci/retention.py /
+
+FROM compiler AS dependencies
+COPY route-authorization/Cargo.toml route-authorization/
+COPY route-authorization/src route-authorization/src
+COPY durable-delivery/Cargo.toml durable-delivery/Cargo.lock durable-delivery/
+WORKDIR /build/durable-delivery
+RUN mkdir src && touch src/lib.rs && cargo fetch --locked
+RUN --network=none cargo build --locked --offline -j 3 && cargo clean --offline -p openhealthhub-durable-delivery && rm src/lib.rs
+
+FROM dependencies AS checks
+COPY route-authorization/tests/common /build/route-authorization/tests/common
+COPY durable-delivery/src src
+COPY durable-delivery/tests tests
+RUN --network=none cargo fmt --check && cargo clippy --offline --locked --all-targets -- -D warnings
+RUN --network=none cargo test --offline --locked --test delivery --no-run && mkdir -p /suite && cp target/debug/deps/delivery-* /suite/ && find /suite -name '*.d' -delete && mv /suite/delivery-* /suite/delivery
+
+FROM gate AS suite
+COPY --from=checks /suite /suite

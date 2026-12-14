@@ -1,0 +1,19 @@
+[package]
+name = "openhealthhub-durable-delivery"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+openhealthhub-route-authorization = { path = "../route-authorization" }
+postgres = "0.19"
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+uuid = { version = "1", features = ["serde"] }
+
+[dev-dependencies]
+rcgen = { version = "0.13.2", default-features = false, features = ["ring"] }
+rustls = { version = "0.23.49", default-features = false, features = ["std", "aws_lc_rs", "prefer-post-quantum"] }
+time = "0.3"
