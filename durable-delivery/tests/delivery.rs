@@ -850,3 +850,109 @@ fn dd1_batch_conflict_never_leaks_first_destination() {
     assert_eq!(db.count("ingestion"), 0);
     assert_eq!(db.count("outbox"), 0);
 }
+
+#[test]
+fn dd4_restore_after_source_commit_before_first_send_recovers_once() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let snap = db.backup().unwrap();
+    let mut a = actors.grant(event(1));
+    assert_eq!(db.source(&mut a, AfterCommit), Err(Error::Interrupted));
+    assert_eq!(db.sweep(&mut a, BeforeCommit), Err(Error::Interrupted));
+    assert_eq!(db.count("outbox"), 0);
+
+    let next = Actors::fresh();
+    db.restore(&snap, &next.editor, &next.approver).unwrap();
+    let mut fresh = next.grant(event(1));
+    assert!(db.resume(&mut fresh, &next.approver).is_err());
+    db.compare().unwrap();
+    db.compare().unwrap();
+    assert_eq!(db.status(&fresh.item).unwrap(), State::Queued);
+    assert_eq!(db.count("effect"), 0);
+    assert!(db.claim(&mut fresh).is_err());
+    assert!(db.resume(&mut fresh, &next.editor).is_err());
+    assert!(db.resume(&mut a, &next.approver).is_err());
+    db.resume(&mut fresh, &next.approver).unwrap();
+    assert_eq!(db.recover(|i| next.grant(i)), Ok(vec![id(112)]));
+    accept(&db, &mut fresh);
+    assert_eq!(db.sweep(&mut fresh, Normal), Ok(id(112)));
+    assert_eq!(db.count("outbox"), 1);
+    assert_eq!(db.count("effect"), 1);
+}
+
+#[test]
+fn dd4_unsent_sibling_cannot_block_or_inherit_the_accepted_routes_resume() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let mut a = actors.grant(event(1));
+    queued(&db, &mut a);
+    let snap = db.backup().unwrap();
+    accept(&db, &mut a);
+    let mut other = event(1);
+    other.event.route.route_id = id(50);
+    other.event.route.destination_id = id(51);
+    other.event.route.link_id = id(52);
+    other.event.message_id = id(53);
+    other.event.delivery_id = id(54);
+    db.source(&mut actors.grant(other.clone()), Normal).unwrap();
+    let next = Actors::fresh();
+    db.restore(&snap, &next.editor, &next.approver).unwrap();
+    db.compare().unwrap();
+    let mut first = next.grant(event(1));
+    let mut second = next.grant(other);
+    db.resume(&mut first, &next.approver).unwrap();
+    assert_eq!(db.status(&first.item).unwrap(), State::Acknowledged);
+    assert!(db.claim(&mut first).is_err());
+    assert!(db.claim(&mut second).is_err());
+    assert_eq!(db.count("effect"), 1);
+    db.resume(&mut second, &next.approver).unwrap();
+    let mut ids = db.recover(|i| next.grant(i)).unwrap();
+    ids.sort();
+    assert_eq!(ids, vec![id(54), id(112)]);
+    accept(&db, &mut second);
+    assert_eq!(db.count("effect"), 2);
+}
+
+#[test]
+fn dd4_unsent_history_with_a_gap_or_dispute_rolls_back_comparison() {
+    for fault in [None, Some(false), Some(true)] {
+        let actors = Actors::fresh();
+        let db = actors.db();
+        let snap = db.backup().unwrap();
+        let mut a = actors.grant(event(if fault.is_none() { 2 } else { 1 }));
+        db.source(&mut a, Normal).unwrap();
+        let next = Actors::fresh();
+        db.restore(&snap, &next.editor, &next.approver).unwrap();
+        if let Some(orphan) = fault {
+            db.dispute(&a.item, orphan).unwrap();
+        }
+        assert_eq!(db.compare(), Err(Error::Conflict));
+        assert_eq!(db.count("outbox"), 0);
+        let mut fresh = next.grant(a.item.clone());
+        assert!(db.resume(&mut fresh, &next.approver).is_err());
+        assert!(db.claim(&mut fresh).is_err());
+    }
+}
+
+#[test]
+fn dd4_unsent_chain_stays_ordered_and_revocation_fences_its_resume() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let snap = db.backup().unwrap();
+    for n in [1, 2] {
+        db.source(&mut actors.grant(event(n)), Normal).unwrap();
+    }
+    let next = Actors::fresh();
+    db.restore(&snap, &next.editor, &next.approver).unwrap();
+    db.compare().unwrap();
+    let mut first = next.grant(event(1));
+    let mut second = next.grant(event(2));
+    db.resume(&mut first, &next.approver).unwrap();
+    assert!(db.claim(&mut second).is_err());
+    accept(&db, &mut first);
+    db.revoke(&second.item).unwrap();
+    db.compare().unwrap();
+    assert!(db.resume(&mut second, &next.approver).is_err());
+    assert!(db.claim(&mut second).is_err());
+    assert_eq!(db.count("effect"), 1);
+}
