@@ -261,13 +261,18 @@ impl Ledger {
         {
             return Err(Error::Denied);
         }
+        a.verify(Operation::Event, e.issuer, || Ok(()))?;
         let mut c = self.db()?;
         let mut t = c.transaction()?;
         self.exact(&mut t, &a.item)?;
-        a.verify(Operation::Event, e.issuer, || Ok(()))?;
         let approval = self.approval(&a.item, e.generation)?;
-        e.approvals.insert(approval);
-        Ok(())
+        // The row lock can wait. Publish only under the same trust-domain
+        // lock as rotation, without re-entering it from the callback.
+        a.gate
+            .commit_approved_event(a.publisher, a.request(Operation::Event), approver, || {
+                e.approvals.insert(approval);
+            })
+            .map_err(|_| Error::Denied)
     }
 
     /// Synthetic fault injection leaves the peer intact and removes one

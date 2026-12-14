@@ -16,7 +16,7 @@ impl<'a> Access<'a> {
         }
     }
 
-    fn request(&self, operation: Operation) -> ra::Request {
+    pub(super) fn request(&self, operation: Operation) -> ra::Request {
         ra::Request {
             operation,
             binding: self.item.event.route.clone(),
