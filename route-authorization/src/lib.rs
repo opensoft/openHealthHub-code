@@ -2,7 +2,7 @@
 //! Only the trusted harness constructs Policy. Incoming metadata never carries it.
 pub mod transport;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::Arc, time::Instant};
+use std::{cell::Cell, collections::BTreeMap, rc::Rc, sync::Arc, time::Instant};
 use transport::{Lifetime, Peer};
 use uuid::Uuid;
 
@@ -100,6 +100,8 @@ pub struct Service {
     pub tenant: Uuid,
     pub audience: Uuid,
     pub role: Role,
+    pub grants: Vec<Operation>,
+    pub can_pause: bool,
     pub generation: u64,
     pub valid_until: Instant,
 }
@@ -110,6 +112,9 @@ pub struct History {
     pub original_event: Uuid,
     pub encounter: Uuid,
     pub withdrawal: Uuid,
+    pub message: Uuid,
+    pub delivery: Uuid,
+    pub targets: Vec<Pointer>,
 }
 #[derive(Clone)]
 pub struct Publication {
@@ -118,9 +123,34 @@ pub struct Publication {
     pub encounter: Uuid,
     pub targets: Vec<Pointer>,
 }
+/// Issued only by the trusted synthetic verifier. The original relationship
+/// and work cannot be edited through a policy update. All copies share a
+/// revision fence, confined to this in-process authority's owning thread.
+#[derive(Clone)]
+pub struct Verification {
+    binding: Binding,
+    work: Work,
+    run: Lifetime,
+    revision: Rc<Cell<u64>>,
+}
+impl Verification {
+    pub fn new(peer: &Peer, binding: &Binding, work: &Work) -> Self {
+        Self {
+            binding: binding.clone(),
+            work: work.clone(),
+            run: peer.lifetime().clone(),
+            revision: Rc::new(Cell::new(0)),
+        }
+    }
+    fn matches(&self, p: &Policy) -> bool {
+        self.binding == p.binding && self.work == p.known
+    }
+}
+
 /// One test relationship and its verified work item. Never decoded from JSON.
 #[derive(Clone)]
 pub struct Policy {
+    pub verification: Verification,
     pub binding: Binding,
     pub issuer: [u8; 32],
     pub services: Vec<Service>,
@@ -153,30 +183,66 @@ pub struct Authority {
     pause_up: bool,
     paused: bool,
     generation: u64,
-    lifetime: Lifetime,
+    verified: Verification,
+    revision: u64,
+    fenced: bool,
+    clock_floor: Instant,
     denials: u64,
 }
 
 impl Authority {
     pub fn new(policy: Policy) -> Self {
         Self {
+            fenced: !policy.verification.matches(&policy),
+            verified: policy.verification.clone(),
+            revision: 0,
+            clock_floor: Instant::now(),
             policy,
             epoch: Arc::new(()),
             authority_up: true,
             pause_up: true,
             paused: false,
             generation: 1,
-            lifetime: Lifetime::new(Instant::now()),
             denials: 0,
         }
     }
     fn invalidate(&mut self) {
         self.epoch = Arc::new(());
+        if self.current() {
+            self.revision = self.revision.checked_add(1).expect("revision exhausted");
+            self.verified.revision.set(self.revision);
+        }
+    }
+    fn current(&self) -> bool {
+        self.revision == self.verified.revision.get()
+    }
+    /// Test time can advance, but never extend a grant or rewind real time.
+    pub fn advance_to(&mut self, time: Instant) {
+        self.clock_floor = self.clock_floor.max(time);
+    }
+    /// Trusted reconciliation must independently confirm the old binding
+    /// and item. It cannot unpause, reassign, renew or revive a superseded grant.
+    pub fn reconcile(&mut self, binding: &Binding, work: &Work) -> Result<(), Denied> {
+        if !self.current()
+            || !self.verified.matches(&self.policy)
+            || binding != &self.verified.binding
+            || work != &self.verified.work
+            || !self.verified.run.live(Instant::now().max(self.clock_floor))
+        {
+            return self.deny();
+        }
+        self.invalidate();
+        self.fenced = false;
+        Ok(())
     }
     /// Trusted harness controls. No request has access to this interface.
     pub fn update(&mut self, change: impl FnOnce(&mut Policy)) {
         self.invalidate();
-        change(&mut self.policy)
+        let mut next = self.policy.clone();
+        change(&mut next);
+        self.fenced |= !self.verified.matches(&next);
+        next.verification = self.verified.clone();
+        self.policy = next;
     }
     pub fn availability(&mut self, authority: bool, pause: bool) {
         self.invalidate();
@@ -197,7 +263,7 @@ impl Authority {
     }
     pub fn retire(&mut self) {
         self.restore();
-        self.lifetime.retire();
+        self.verified.run.retire();
         self.policy.historical = None;
         self.policy.publication = None;
     }
@@ -208,9 +274,15 @@ impl Authority {
         self.denials = self.denials.saturating_add(1);
         Err(Denied)
     }
-    fn service(&self, peer: &Peer, now: Instant) -> Option<Role> {
+    fn service(&self, peer: &Peer, now: Instant) -> Option<&Service> {
         let p = &self.policy;
-        if !self.authority_up || !peer.current() || peer.issuer() != p.issuer {
+        if !self.current()
+            || !self.authority_up
+            || !self.verified.run.same_run(peer.lifetime())
+            || !self.verified.run.live(now)
+            || !peer.current()
+            || peer.issuer() != p.issuer
+        {
             return None;
         }
         let mut rows = p.services.iter().filter(|s| s.leaf == peer.fingerprint());
@@ -225,6 +297,14 @@ impl Authority {
         {
             return None;
         }
+        if p.services.iter().any(|other| {
+            !std::ptr::eq(other, s)
+                && other.valid_until > now
+                && other.generation == self.generation
+                && (other.subject == s.subject || other.role == s.role)
+        }) {
+            return None;
+        }
         let correct = match s.role {
             Role::Publisher => s.subject == b.source_id,
             Role::Recipient => s.subject == b.destination_id,
@@ -232,13 +312,14 @@ impl Authority {
                 s.subject != b.source_id && s.subject != b.destination_id
             }
         };
-        correct.then_some(s.role)
+        correct.then_some(s)
     }
     pub fn pause(&mut self, peer: &Peer) -> Result<(), Denied> {
-        let now = Instant::now();
-        if !self.lifetime.live(now)
-            || !self.pause_up
-            || self.service(peer, now) != Some(Role::Operator)
+        let now = Instant::now().max(self.clock_floor);
+        if !self.pause_up
+            || !self
+                .service(peer, now)
+                .is_some_and(|s| s.role == Role::Operator && s.can_pause)
         {
             return self.deny();
         }
@@ -246,16 +327,18 @@ impl Authority {
         self.paused = true;
         Ok(())
     }
-    fn permits(&mut self, peer: &Peer, r: &Request) -> bool {
-        let now = Instant::now();
-        if !self.lifetime.live(now) || self.paused || !self.pause_up {
+    fn permits(&self, peer: &Peer, r: &Request) -> bool {
+        let now = Instant::now().max(self.clock_floor);
+        if self.fenced || self.paused || !self.pause_up {
             return false;
         }
-        let Some(role) = self.service(peer, now) else {
+        let Some(service) = self.service(peer, now) else {
             return false;
         };
         let p = &self.policy;
-        if !p.pilot
+        let role = service.role;
+        if !service.grants.contains(&r.operation)
+            || !p.pilot
             || !p.source_opt_in
             || !p.destination_opt_in
             || p.valid_until <= now
@@ -265,14 +348,8 @@ impl Authority {
             || !p.binding.valid()
             || p.binding != r.binding
             || p.known != r.work
-            || ![
-                r.work.event,
-                r.work.message,
-                r.work.delivery,
-                r.work.encounter,
-            ]
-            .into_iter()
-            .all(valid)
+            || !distinct(&[r.work.event, r.work.message, r.work.delivery])
+            || !valid(r.work.encounter)
         {
             return false;
         }
@@ -306,8 +383,10 @@ impl Authority {
                     && h.binding == r.binding
                     && h.encounter == r.work.encounter
                     && h.withdrawal == r.work.event
-                    && h.original_event != h.withdrawal
-                    && valid(h.original_event)
+                    && h.message == r.work.message
+                    && h.delivery == r.work.delivery
+                    && distinct(&[h.original_event, h.withdrawal, h.message, h.delivery])
+                    && versions(&h.targets, h.encounter).as_ref() == Some(&actual)
                     && original.event == h.original_event
                     && original.binding == r.binding
                     && original.encounter == r.work.encounter
@@ -341,6 +420,11 @@ impl Authority {
     }
 }
 
+fn distinct(ids: &[Uuid]) -> bool {
+    ids.iter()
+        .enumerate()
+        .all(|(i, id)| valid(*id) && !ids[..i].contains(id))
+}
 fn valid(id: Uuid) -> bool {
     id.get_variant() == uuid::Variant::RFC4122 && (1..=8).contains(&id.get_version_num())
 }

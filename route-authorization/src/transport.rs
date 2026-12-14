@@ -6,33 +6,79 @@ use rustls::{
 };
 use sha2::{Digest, Sha256};
 use std::{
-    io,
+    io::{self, Read, Write},
     net::{SocketAddr, TcpStream},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
 const LIMIT: Duration = Duration::from_secs(300);
 
-pub struct Lifetime(Option<Instant>);
+/// A single, irreversible lifetime per trust domain. A saved policy or a
+/// second authority can only retain this handle, never extend the deadline.
+#[derive(Clone)]
+pub struct Lifetime {
+    start: Instant,
+    retired: Arc<AtomicBool>,
+}
 impl Lifetime {
     pub fn new(start: Instant) -> Self {
-        Self(Some(start))
-    }
-    pub fn live(&mut self, now: Instant) -> bool {
-        if self
-            .0
-            .and_then(|s| now.checked_duration_since(s))
-            .is_some_and(|d| d < LIMIT)
-        {
-            true
-        } else {
-            self.retire();
-            false
+        Self {
+            start,
+            retired: Arc::new(AtomicBool::new(false)),
         }
     }
-    pub fn retire(&mut self) {
-        self.0 = None
+    pub fn live(&self, now: Instant) -> bool {
+        if now
+            .checked_duration_since(self.start)
+            .is_none_or(|d| d >= LIMIT)
+        {
+            self.retire();
+        }
+        !self.retired.load(Ordering::Acquire)
+    }
+    pub fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
+    }
+    pub(crate) fn same_run(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.retired, &other.retired)
+    }
+}
+
+/// rustls may read or write many fragments inside a single complete_io call.
+/// Recompute the remaining budget immediately before every blocking syscall.
+struct Handshake<'a> {
+    socket: TcpStream,
+    deadline: Instant,
+    run: &'a Lifetime,
+}
+
+impl Handshake<'_> {
+    fn remaining(&self) -> io::Result<Duration> {
+        let now = Instant::now();
+        if !self.run.live(now) || now >= self.deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(self.deadline - now)
+    }
+}
+impl Read for Handshake<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.socket.set_read_timeout(Some(self.remaining()?))?;
+        self.socket.read(buf)
+    }
+}
+impl Write for Handshake<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.socket.set_write_timeout(Some(self.remaining()?))?;
+        self.socket.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.set_write_timeout(Some(self.remaining()?))?;
+        self.socket.flush()
     }
 }
 
@@ -49,7 +95,7 @@ pub struct Peer {
     verifier: Arc<dyn ClientCertVerifier>,
     leaf: [u8; 32],
     ca: [u8; 32],
-    until: Instant,
+    run: Lifetime,
 }
 impl Peer {
     pub fn fingerprint(&self) -> [u8; 32] {
@@ -58,8 +104,11 @@ impl Peer {
     pub fn issuer(&self) -> [u8; 32] {
         self.ca
     }
+    pub(crate) fn lifetime(&self) -> &Lifetime {
+        &self.run
+    }
     pub fn current(&self) -> bool {
-        Instant::now() < self.until
+        self.run.live(Instant::now())
             && self
                 .verifier
                 .verify_client_cert(
@@ -75,7 +124,7 @@ pub struct Gateway {
     verifier: Arc<dyn ClientCertVerifier>,
     config: Arc<ServerConfig>,
     ca: [u8; 32],
-    until: Instant,
+    run: Lifetime,
 }
 impl Gateway {
     pub fn new(
@@ -101,28 +150,29 @@ impl Gateway {
             config: Arc::new(config),
             verifier,
             ca,
-            until: Instant::now() + LIMIT,
+            run: Lifetime::new(Instant::now()),
         })
     }
 
     /// Authenticate an isolated pilot connection. No payload handling in 002.
-    pub fn authenticate(&self, mut socket: TcpStream) -> io::Result<Peer> {
+    pub fn authenticate(&self, socket: TcpStream) -> io::Result<Peer> {
         loopback(socket.local_addr()?)?;
         loopback(socket.peer_addr()?)?;
-        let deadline = std::cmp::min(self.until, Instant::now() + Duration::from_secs(3));
+        let deadline = std::cmp::min(
+            self.run.start + LIMIT,
+            Instant::now() + Duration::from_secs(3),
+        );
         let mut conn =
             ServerConnection::new(self.config.clone()).map_err(|_| io::ErrorKind::InvalidData)?;
+        let mut io = Handshake {
+            socket,
+            deadline,
+            run: &self.run,
+        };
         while conn.is_handshaking() {
-            let left = deadline
-                .checked_duration_since(Instant::now())
-                .ok_or(io::ErrorKind::TimedOut)?;
-            socket.set_read_timeout(Some(left))?;
-            socket.set_write_timeout(Some(left))?;
-            conn.complete_io(&mut socket)?;
+            conn.complete_io(&mut io)?;
         }
-        if Instant::now() >= deadline {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
+        io.remaining()?;
         let chain = conn
             .peer_certificates()
             .ok_or(io::ErrorKind::PermissionDenied)?;
@@ -132,7 +182,7 @@ impl Gateway {
             verifier: self.verifier.clone(),
             leaf: Sha256::digest(leaf.as_ref()).into(),
             ca: self.ca,
-            until: self.until,
+            run: self.run.clone(),
         })
     }
 }

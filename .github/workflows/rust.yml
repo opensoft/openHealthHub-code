@@ -1,0 +1,42 @@
+name: Rust acceptance
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: 1.93.0
+      CARGO_BUILD_JOBS: '3'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Prepare compiler and namespace supervisor
+        run: |
+          set -euo pipefail
+          if ! command -v bwrap; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y bubblewrap
+          fi
+          rustup toolchain install 1.93.0 --profile minimal --component clippy,rustfmt
+      - name: Fetch locked dependencies before testing
+        run: |
+          set -euo pipefail
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path route-authorization/Cargo.toml
+      - name: Formatting and strict lint
+        run: |
+          set -euo pipefail
+          for manifest in Cargo.toml route-authorization/Cargo.toml; do
+            cargo fmt --manifest-path "$manifest" --check
+            cargo clippy --locked --offline --all-targets --manifest-path "$manifest" -- -D warnings
+          done
+      - name: Offline compatibility checker
+        run: cargo test --locked --offline
+      - name: Verify namespace cleanup, loopback and route authority
+        run: python3 -I route-authorization/isolated.py

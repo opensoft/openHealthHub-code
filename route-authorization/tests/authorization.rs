@@ -41,7 +41,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let lab = Lab::new();
+        Self::under(&Lab::new())
+    }
+    fn under(lab: &Lab) -> Self {
         let peers: Vec<_> = ["source", "recipient", "worker", "operator", "other"]
             .iter()
             .map(|s| lab.connect(Some(lab.leaf(&format!("{s}.test")))).unwrap())
@@ -61,11 +63,18 @@ impl Fixture {
             tenant: binding.tenant_id,
             audience: binding.route_id,
             role,
+            grants: MATRIX
+                .iter()
+                .filter(|(_, roles)| roles.contains(&i))
+                .map(|(op, _)| *op)
+                .collect(),
+            can_pause: role == Role::Operator,
             generation: 1,
             valid_until: Instant::now() + Duration::from_secs(120),
         })
         .collect();
         let policy = Policy {
+            verification: Verification::new(&peers[0], &binding, &request(Event).work),
             binding,
             issuer: lab.issuer(),
             services,
@@ -81,6 +90,10 @@ impl Fixture {
             publication: None,
         };
         Self { peers, policy }
+    }
+    fn verify(&mut self) {
+        self.policy.verification =
+            Verification::new(&self.peers[0], &self.policy.binding, &self.policy.known);
     }
     fn gate(&self) -> Authority {
         Authority::new(self.policy.clone())
@@ -114,6 +127,9 @@ impl Fixture {
             original_event: id(10),
             encounter: id(9),
             withdrawal: id(6),
+            message: id(7),
+            delivery: id(8),
+            targets: targets.clone(),
         });
         self.policy.publication = Some(Publication {
             binding: reference(),
@@ -121,6 +137,7 @@ impl Fixture {
             encounter: id(9),
             targets,
         });
+        self.verify();
         r
     }
 }
@@ -189,6 +206,7 @@ fn same_reference_different_consumers() {
         s.audience = id(91);
         s.tenant = id(92);
     }
+    b.verify();
     let mut r = request(Receipt);
     r.binding = b.policy.binding.clone();
     assert!(a.check(1, request(Receipt)) && b.check(1, r.clone()));
@@ -222,7 +240,6 @@ fn invalid_control_or_identity() {
 }
 #[test]
 fn stale_work_never_reaches_effect() {
-    let f = Fixture::new();
     let mutations: [fn(&mut Authority); 8] = [
         |g| g.update(|p| p.linked = false),
         |g| g.update(|p| p.valid_until = Instant::now()),
@@ -237,6 +254,7 @@ fn stale_work_never_reaches_effect() {
         |g| g.retire(),
     ];
     for change in mutations {
+        let f = Fixture::new();
         let mut gate = f.gate();
         let pending = gate.begin(&f.peers[1], request(Read)).unwrap();
         change(&mut gate);
@@ -244,6 +262,7 @@ fn stale_work_never_reaches_effect() {
         assert!(gate.finish(pending, |_| count += 1).is_err());
         assert_eq!(count, 0);
     }
+    let f = Fixture::new();
     let mut gate = f.gate();
     let pending = gate.begin(&f.peers[1], request(Read)).unwrap();
     assert!(f.gate().finish(pending, |_| panic!()).is_err());
@@ -260,10 +279,12 @@ fn authority_and_pause_are_independent_of_ui() {
         assert!(g.begin(&f.peers[roles[0]], request(op)).is_err());
     }
     for states in [(false, true), (true, false)] {
+        let f = Fixture::new();
         let mut g = f.gate();
         g.availability(states.0, states.1);
         assert!(g.begin(&f.peers[0], request(Event)).is_err());
     }
+    let f = Fixture::new();
     let mut gate = f.gate();
     gate.rotate();
     assert!(gate.begin(&f.peers[0], request(Event)).is_err());
@@ -287,6 +308,7 @@ fn historical_scope_is_limited_to_one_withdrawal() {
     let mut g = f.gate();
     g.pause(&f.peers[3]).unwrap();
     assert!(g.begin(&f.peers[0], w.clone()).is_err());
+    f.verify();
     f.policy.historical = None;
     assert!(!f.check(0, w));
 }
@@ -326,7 +348,7 @@ fn history_requires_complete_unique_versions_and_exact_context() {
 
 #[test]
 fn no_new_work_on_retired_or_revoked_authority() {
-    let mut f = Fixture::new();
+    let f = Fixture::new();
     let mut gate = f.gate();
     let mut req = request(Read);
     req.binding.route_id = id(99);
@@ -335,6 +357,7 @@ fn no_new_work_on_retired_or_revoked_authority() {
     assert_eq!(gate.denials(), 2);
     gate.retire();
     assert!(gate.begin(&f.peers[1], request(Read)).is_err());
+    let mut f = Fixture::new();
     f.policy.linked = false;
     for (op, roles) in MATRIX {
         assert!(!f.check(roles[0], request(op)));
@@ -350,10 +373,12 @@ fn an_eligible_retry_is_scoped_to_the_same_work() {
     let mut r = request(Retry);
     f.policy.known.change = Change::Correction;
     r.work.change = Change::Correction;
+    f.verify();
     assert!(f.check(3, r.clone()));
     r.work.message = id(42);
     assert!(!f.check(3, r));
     f.policy.known.change = Change::Final;
+    f.verify();
     let mut other = f.policy.services[0].clone();
     other.role = Role::Worker;
     f.policy.services.push(other);
@@ -363,11 +388,11 @@ fn an_eligible_retry_is_scoped_to_the_same_work() {
 #[test]
 fn grant_expiry_without_a_policy_update_blocks_completion() {
     let mut f = Fixture::new();
-    let deadline = Instant::now() + Duration::from_millis(150);
+    let deadline = Instant::now() + Duration::from_secs(30);
     f.policy.valid_until = deadline;
     let mut g = f.gate();
     let start = g.begin(&f.peers[1], request(Read)).unwrap();
-    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+    g.advance_to(deadline);
     assert!(g.finish(start, |_| panic!()).is_err());
     assert!(g.begin(&f.peers[1], request(Read)).is_err());
 }
@@ -406,5 +431,204 @@ fn disabled_history_and_ambiguous_targets_fail_closed() {
         .unwrap()
         .targets
         .push(duplicate);
+    f.verify();
     assert!(!f.check(0, w));
+}
+
+#[test]
+fn route_edits_fence_fresh_and_pending_work_even_after_reversion() {
+    let edits: [fn(&mut Policy); 3] = [
+        |p| p.binding.link_id = id(83),
+        |p| {
+            p.binding.destination_id = id(84);
+            p.services[1].subject = id(84);
+        },
+        |p| p.binding.mapping_pin = "other".into(),
+    ];
+    for edit in edits {
+        let mut changed = Fixture::new().policy;
+        edit(&mut changed);
+        for (op, who) in [(Read, 1), (Retry, 3), (Dispatch, 2)] {
+            let f = Fixture::new();
+            let mut g = f.gate();
+            let peer = &f.peers[who];
+            let attempt = g.begin(peer, request(op)).unwrap();
+            g.update(edit);
+            assert!(g.finish(attempt, |_| panic!()).is_err());
+            let mut fresh = request(op);
+            fresh.binding = changed.binding.clone();
+            assert!(g.begin(peer, fresh).is_err(), "{op:?}");
+            g.update(|p| *p = f.policy.clone());
+            assert!(g.begin(peer, request(op)).is_err());
+            assert!(g.reconcile(&changed.binding, &changed.known).is_err());
+            g.reconcile(&f.policy.binding, &f.policy.known).unwrap();
+            assert!(g.begin(peer, request(op)).is_ok());
+        }
+    }
+}
+
+#[test]
+fn withdrawal_permit_cannot_follow_new_work_or_publication_versions() {
+    let mut f = Fixture::new();
+    let w = f.historical();
+    let initial = f.policy.clone();
+    for (message, delivery) in [(17, 8), (7, 18), (17, 18), (7, 6), (10, 8), (7, 7)] {
+        f.policy = initial.clone();
+        let mut changed = w.clone();
+        changed.operation = Retry;
+        changed.work.delivery = id(delivery);
+        changed.work.message = id(message);
+        f.policy.known = changed.work.clone();
+        f.verify();
+        assert!(!f.check(3, changed));
+    }
+    let mut altered = w;
+    let Change::Withdrawal(targets) = &mut altered.work.change else {
+        unreachable!()
+    };
+    targets[0].version += 1;
+    f.policy.publication.as_mut().unwrap().targets = targets.clone();
+    f.policy.known = altered.work.clone();
+    f.verify();
+    assert!(!f.check(0, altered));
+}
+
+#[test]
+fn distinct_leaves_cannot_duplicate_role_or_actor() {
+    let mut f = Fixture::new();
+    let mut duplicate = f.policy.services[1].clone();
+    duplicate.leaf = f.peers[4].fingerprint();
+    f.policy.services.push(duplicate);
+    assert!(!f.check(1, request(Read)));
+    assert!(!f.check(4, request(Read)));
+    f.policy.services.pop();
+    f.policy.services[3].subject = f.policy.services[2].subject;
+    assert!(!f.check(2, request(Dispatch)));
+    assert!(!f.check(3, request(Retry)));
+    assert!(f.gate().pause(&f.peers[3]).is_err());
+}
+
+#[test]
+fn retirement_survives_policy_clones_and_other_authorities() {
+    let f = Fixture::new();
+    let saved = f.policy.clone();
+    let mut concurrent = f.gate();
+    let attempt = concurrent.begin(&f.peers[1], request(Read)).unwrap();
+    f.gate().retire();
+    assert!(Authority::new(saved)
+        .begin(&f.peers[1], request(Read))
+        .is_err());
+    assert!(concurrent.finish(attempt, |_| panic!()).is_err());
+    assert!(!f.peers[1].current());
+    assert!(Fixture::new().check(1, request(Read)));
+}
+
+#[test]
+fn role_and_grants_must_both_allow_each_action() {
+    let f = Fixture::new();
+    let mut g = f.gate();
+    let peer = &f.peers[1];
+    let pending = g.begin(peer, request(Read)).unwrap();
+    g.update(|p| {
+        p.services[1].grants = vec![Receipt, Event];
+        p.services[3].can_pause = false;
+    });
+    assert!(g.finish(pending, |_| panic!()).is_err());
+    for op in [Read, Status, Capabilities, Event] {
+        assert!(g.begin(peer, request(op)).is_err());
+    }
+    let receipt = g.begin(peer, request(Receipt)).unwrap();
+    g.finish(receipt, |_| ()).unwrap();
+    assert!(g.pause(&f.peers[3]).is_err());
+    assert!(!f.check(1, request(Read)), "saved policy superseded");
+}
+
+#[test]
+fn same_tenant_and_issuer_isolate_all_operations() {
+    let lab = Lab::new();
+    let a = Fixture::under(&lab);
+    let mut b = Fixture::under(&lab);
+    b.policy.binding.destination_id = id(80);
+    b.policy.binding.route_id = id(81);
+    b.policy.binding.link_id = id(82);
+    b.policy.services[1].subject = id(80);
+    for row in &mut b.policy.services {
+        row.audience = id(81);
+    }
+    b.policy.known.message = id(83);
+    b.policy.known.delivery = id(84);
+    b.verify();
+    for (op, roles) in MATRIX {
+        let ar = request(op);
+        let br = Request {
+            operation: op,
+            binding: b.policy.binding.clone(),
+            work: b.policy.known.clone(),
+        };
+        for &i in roles {
+            assert!(a.check(i, ar.clone()) && b.check(i, br.clone()));
+            assert!(!a.check(i, br.clone()) && !b.check(i, ar.clone()));
+            assert!(a.gate().begin(&b.peers[i], ar.clone()).is_err());
+            assert!(b.gate().begin(&a.peers[i], br.clone()).is_err());
+            assert!(!a.check(
+                i,
+                Request {
+                    work: br.work.clone(),
+                    ..ar.clone()
+                }
+            ));
+            assert!(!b.check(
+                i,
+                Request {
+                    work: ar.work.clone(),
+                    ..br.clone()
+                }
+            ));
+            let mut gate = b.gate();
+            gate.update(|p| p.services[i].grants.retain(|grant| *grant != op));
+            assert!(gate.begin(&b.peers[i], br.clone()).is_err());
+            assert!(a.check(i, ar.clone()));
+            b.verify();
+        }
+    }
+}
+
+#[test]
+fn collisions_are_denied_even_when_provisioned_in_the_permit() {
+    for (original, event, message, delivery) in [
+        (6, 6, 7, 8),
+        (7, 6, 7, 8),
+        (8, 6, 7, 8),
+        (10, 6, 6, 8),
+        (10, 6, 7, 6),
+        (10, 6, 7, 7),
+    ] {
+        let mut f = Fixture::new();
+        let mut w = f.historical();
+        w.work.event = id(event);
+        w.work.message = id(message);
+        w.work.delivery = id(delivery);
+        f.policy.known = w.work.clone();
+        let h = f.policy.historical.as_mut().unwrap();
+        h.original_event = id(original);
+        h.withdrawal = id(event);
+        h.message = id(message);
+        h.delivery = id(delivery);
+        f.policy.publication.as_mut().unwrap().event = id(original);
+        f.verify();
+        assert!(!f.check(0, w));
+    }
+}
+
+#[test]
+fn revoked_run_rejects_new_handshakes_and_pending_work_on_other_routes() {
+    let lab = Lab::new();
+    let a = Fixture::under(&lab);
+    let b = Fixture::under(&lab);
+    let mut gate = b.gate();
+    let attempt = gate.begin(&b.peers[0], request(Event)).unwrap();
+    a.gate().retire();
+    assert!(gate.finish(attempt, |_| panic!()).is_err());
+    assert!(lab.connect(Some(lab.leaf("new.test"))).is_none());
+    assert!(Fixture::new().check(0, request(Event)));
 }

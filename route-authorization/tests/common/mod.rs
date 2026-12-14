@@ -17,7 +17,7 @@ use time::OffsetDateTime;
 pub struct Lab {
     ca: Certificate,
     key: KeyPair,
-    gateway: Gateway,
+    pub gateway: Gateway,
 }
 
 fn params(name: &str) -> CertificateParams {
