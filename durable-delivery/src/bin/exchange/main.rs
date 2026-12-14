@@ -224,7 +224,7 @@ impl Exchange {
         if entry.proof.is_some() {
             return Ok(());
         }
-        let mut access = self.actors.access(entry.item.clone());
+        let access = self.actors.access(entry.item.clone());
         self.adapter.live("grant", id)?;
         self.control.check(self.revision)?;
         let operation = if entry.lease.is_some() {
