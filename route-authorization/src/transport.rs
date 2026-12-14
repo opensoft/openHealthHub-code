@@ -271,8 +271,25 @@ impl Gateway {
         })
     }
 
-    /// Authenticate an isolated pilot connection. No payload handling in 002.
+    /// Test issuer and leaf from the private run bootstrap. No system trust.
+    pub fn from_der(
+        root: Vec<u8>,
+        cert: Vec<u8>,
+        key: Vec<u8>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::new(
+            root.into(),
+            cert.into(),
+            rustls::pki_types::PrivatePkcs8KeyDer::from(key).into(),
+        )
+    }
+
     pub fn authenticate(&self, socket: TcpStream) -> io::Result<Peer> {
+        self.accept(socket).map(|(peer, _)| peer)
+    }
+
+    /// Keep the absolute deadline across handshake, request and response.
+    pub fn accept(&self, socket: TcpStream) -> io::Result<(Peer, impl Read + Write + '_)> {
         loopback(socket.local_addr()?)?;
         loopback(socket.peer_addr()?)?;
         let deadline = std::cmp::min(
@@ -298,12 +315,13 @@ impl Gateway {
         if !self.run.accepts(&leaf) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        Ok(Peer {
+        let peer = Peer {
             chain: chain.to_vec(),
             verifier: self.verifier.clone(),
             leaf,
             ca: self.ca,
             run: self.run.clone(),
-        })
+        };
+        Ok((peer, rustls::StreamOwned::new(conn, io)))
     }
 }
