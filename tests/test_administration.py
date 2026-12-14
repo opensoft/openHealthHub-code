@@ -557,6 +557,28 @@ class Administration(unittest.TestCase):
 
 
 class Expiry(unittest.TestCase):
+    def test_fixture_validity_includes_startup_and_ends_with_watchdog(self):
+        import subprocess
+        import time
+        from pilot import identities, ROLES
+
+        with tempfile.TemporaryDirectory(dir="/tmp") as path:
+            start = int(time.time())
+            identities(Path(path))
+
+            def verified(at):
+                result = subprocess.run(
+                    ["openssl", "verify", "-CAfile", "ca.pem", "-attime", str(at),
+                     "server.pem", *(role + ".pem" for role in ROLES)],
+                    cwd=path, timeout=5, capture_output=True)
+                return result.returncode == 0
+
+            # A new fixture must work across a two-second clock correction, with no
+            # grace in the service and no validity beyond the run budget.
+            self.assertTrue(verified(start - 2))
+            self.assertTrue(verified(start + 240))
+            self.assertFalse(verified(start + 301))
+
     def test_clock_and_teardown(self):
         import runpy
         ns = runpy.run_path("/retention.py")
