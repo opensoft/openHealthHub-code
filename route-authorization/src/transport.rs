@@ -285,11 +285,11 @@ impl Gateway {
     }
 
     pub fn authenticate(&self, socket: TcpStream) -> io::Result<Peer> {
-        self.accept(socket).map(|(peer, _)| peer)
+        self.accept(socket).map(|(peer, _, _)| peer)
     }
 
     /// Keep the absolute deadline across handshake, request and response.
-    pub fn accept(&self, socket: TcpStream) -> io::Result<(Peer, impl Read + Write + '_)> {
+    pub fn accept(&self, socket: TcpStream) -> io::Result<(Peer, impl Read + Write + '_, Instant)> {
         loopback(socket.local_addr()?)?;
         loopback(socket.peer_addr()?)?;
         let deadline = std::cmp::min(
@@ -322,6 +322,6 @@ impl Gateway {
             ca: self.ca,
             run: self.run.clone(),
         };
-        Ok((peer, rustls::StreamOwned::new(conn, io)))
+        Ok((peer, rustls::StreamOwned::new(conn, io), deadline))
     }
 }

@@ -13,8 +13,8 @@ class Native(unittest.TestCase):
         self.assertTrue(Path("/tests/native.py").is_file(), "missing live pair adapter")
         import native
         self.n = native
-        self.direct = self.enterContext(native.Pair())
-        self.hub = self.enterContext(native.Pair())
+        self.direct = self.enterContext(native.Pair(via_hub=False))
+        self.hub = self.enterContext(native.Pair(via_hub=True))
         native.independent(self.direct, self.hub)
 
     def start(self):

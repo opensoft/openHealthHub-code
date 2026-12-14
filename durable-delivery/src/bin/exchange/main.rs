@@ -1,9 +1,11 @@
 //! Disposable single-route v1 pilot. Only the adapter owns native identities and facts.
 mod policy;
 mod wire;
-use openhealthhub_durable_delivery::{Error, EventData, Fault, Item, Ledger, Notice, Proof, State};
+use openhealthhub_durable_delivery::{
+    Error, EventData, Fault, Item, Lease, Ledger, Notice, Proof, State,
+};
 use openhealthhub_route_authorization::{self as ra, transport::Peer, Operation::*};
-use policy::{ask, Actors};
+use policy::{Actors, Adapter};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, net::TcpListener};
@@ -32,11 +34,13 @@ struct Answer {
 struct Entry {
     item: Item,
     proof: Option<Proof>,
+    lease: Option<Lease>,
 }
 
 struct Exchange {
     actors: Actors,
     db: Ledger,
+    adapter: Adapter,
     // Ephemeral routing index. PostgreSQL owns the actual states and replay fences.
     entries: BTreeMap<Uuid, Entry>,
 }
@@ -50,19 +54,19 @@ fn storage(e: Error) -> u16 {
     }
 }
 
-fn live(op: &str, id: Uuid) -> Result<()> {
-    if ask::<bool>(json!({"op":op,"id":id}))? {
-        Ok(())
-    } else {
-        Err(404)
-    }
+fn format_valid(ids: &[Uuid], digest: &str) -> bool {
+    ids.iter().copied().all(valid)
+        && digest.len() == 64
+        && digest
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
 impl Exchange {
     fn handle(&mut self, peer: &Peer, r: wire::Request) -> Reply {
         let role = self.actors.identify(peer)?;
         let b = self.actors.binding();
-        live("grant", b.route_id)?;
+        self.adapter.live("grant", b.route_id)?;
         match r.path.as_str() {
             "/v1/capabilities" => {
                 self.actors
@@ -75,6 +79,7 @@ impl Exchange {
                         vec!["receipts", "facts/read", "status", "capabilities"],
                     )
                 };
+                self.adapter.live("grant", b.route_id)?;
                 Ok((
                     200,
                     json!({"profile":b.profile,"direction":direction,"operations":ops,"mapping_pin":b.mapping_pin}),
@@ -93,6 +98,7 @@ impl Exchange {
                 self.actors.check(peer, entry.item.event.work(), Status)?;
                 let state = self.db.status(&entry.item).map_err(storage)?;
                 self.actors.check(peer, entry.item.event.work(), Status)?;
+                self.adapter.live("grant", id)?;
                 Ok((200, json!({"delivery_id":id,"state":state})))
             }
         }
@@ -112,74 +118,124 @@ impl Exchange {
         {
             return Err(422);
         }
-        if self
-            .entries
-            .get(&id)
-            .is_some_and(|old| old.item.event != event)
-        {
-            return Err(409);
-        }
-        let item = ask::<Option<Item>>(json!({"op":"verify","id":id}))?.ok_or(422u16)?;
+        let item = self
+            .adapter
+            .ask::<Option<Item>>(json!({"op":"verify","id":id}))?
+            .ok_or(422u16)?;
         if item.event != event {
-            return Err(422);
+            // Untrusted edits must not poison the original. Independently verified
+            // conflicts pass through ingest, which commits the durable hold.
+            return Err(if self.entries.contains_key(&id) {
+                409
+            } else {
+                422
+            });
         }
         self.actors.check(peer, event.work(), Event)?;
         let mut access = self.actors.access(item.clone());
-        live("grant", id)?;
+        self.adapter.live("grant", id)?;
         self.db
             .ingest(&mut access, Fault::Normal)
             .map_err(storage)?;
-        let entry = self
-            .entries
-            .entry(id)
-            .or_insert(Entry { item, proof: None });
-        // A repeat cannot reapply a receiver action. A lost answer leaves the lease
-        // fenced for reconciliation, never a speculative second dispatch.
-        if self.db.status(&entry.item).map_err(storage)? == State::Queued {
-            live("grant", id)?;
-            match self.db.claim(&mut access) {
-                Ok(lease) => {
-                    let proof =
-                        ask::<Option<Proof>>(json!({"op":"dispatch","id":id}))?.ok_or(503u16)?;
-                    if entry.item.proof(proof.status).map_err(storage)? != proof {
-                        return Err(422);
-                    }
-                    live("grant", id)?;
-                    entry.proof = Some(
-                        self.db
-                            .receive(&mut access, &lease, proof.status, Fault::Normal)
-                            .map_err(storage)?,
-                    );
-                }
-                Err(Error::Held) => {}
-                Err(e) => return Err(storage(e)),
-            }
-        }
+        self.entries.entry(id).or_insert(Entry {
+            item,
+            proof: None,
+            lease: None,
+        });
+        self.dispatch(id)?;
         Ok((202, json!({"delivery_id":id})))
     }
 
-    fn receipt(&self, peer: &Peer, proof: Proof) -> Reply {
+    fn dispatch(&mut self, id: Uuid) -> Result<()> {
+        let entry = self.entries.get_mut(&id).ok_or(404u16)?;
+        if entry.proof.is_some() {
+            return Ok(());
+        }
+        let mut access = self.actors.access(entry.item.clone());
+        self.adapter.live("grant", id)?;
+        let operation = if entry.lease.is_some() {
+            // A failed reply may have followed an irreversible receiver commit.
+            // Ask for the authenticated receipt only. Never replay on uncertainty.
+            "lookup"
+        } else {
+            if self.db.status(&entry.item).map_err(storage)? != State::Queued {
+                return Ok(());
+            }
+            match self.db.claim(&mut access) {
+                Ok(lease) => entry.lease = Some(lease),
+                Err(Error::Held) => return Ok(()),
+                Err(e) => return Err(storage(e)),
+            }
+            "dispatch"
+        };
+        self.adapter.live("grant", id)?;
+        let proof = self
+            .adapter
+            .ask::<Option<Proof>>(json!({"op":operation,"id":id}))?
+            .ok_or(503u16)?;
+        if entry.item.proof(proof.status).map_err(storage)? != proof {
+            return Err(422);
+        }
+        self.adapter.live("grant", id)?;
+        let lease = entry.lease.as_ref().ok_or(503u16)?;
+        entry.proof = Some(
+            self.db
+                .receive(&mut access, lease, proof.status, Fault::Normal)
+                .map_err(storage)?,
+        );
+        entry.lease = None;
+        Ok(())
+    }
+
+    fn receipt(&mut self, peer: &Peer, proof: Proof) -> Reply {
         let id = proof.delivery_id;
+        if !format_valid(
+            &[id, proof.recipient_id, proof.route_id],
+            &proof.event_sha256,
+        ) || !matches!(
+            proof.action.as_str(),
+            "read_final_facts" | "read_corrected_facts" | "review_withdrawal"
+        ) {
+            return Err(422);
+        }
         let entry = self.entries.get(&id).ok_or(404u16)?;
         self.actors.check(peer, entry.item.event.work(), Receipt)?;
+        if entry.lease.is_some() {
+            self.dispatch(id)?;
+        }
+        let entry = self.entries.get(&id).ok_or(404u16)?;
         if entry.proof.as_ref() != Some(&proof) {
             return Err(422);
         }
-        live("grant", id)?;
-        self.db
+        self.adapter.live("grant", id)?;
+        let state = self
+            .db
             .reconcile(&mut self.actors.access(entry.item.clone()))
             .map_err(storage)?;
+        if state == State::Acknowledged {
+            let next = self.entries.values().find(|candidate| {
+                candidate.item.event.encounter_ref == entry.item.event.encounter_ref
+                    && entry.item.sequence.checked_add(1) == Some(candidate.item.sequence)
+            });
+            if let Some(successor) = next {
+                self.dispatch(successor.item.event.delivery_id)?;
+            }
+        }
         Ok((204, Value::Null))
     }
 
     fn read(&self, peer: &Peer, q: Query) -> Reply {
         let id = q.delivery_id;
+        if !format_valid(
+            &[id, q.route_id, q.request_id, q.link_id, q.encounter_ref],
+            &q.event_sha256,
+        ) || q.purpose != "billing"
+        {
+            return Err(422);
+        }
         let row = self.entries.get(&id).ok_or(404u16)?;
         let e = &row.item.event;
         let receipt = row.proof.as_ref().ok_or(404u16)?;
-        if !valid(q.request_id) || q.purpose != "billing" {
-            return Err(422);
-        }
         if q.route_id != e.route.route_id
             || q.link_id != e.route.link_id
             || q.encounter_ref != e.encounter_ref
@@ -204,7 +260,9 @@ impl Exchange {
             )
             .map_err(|_| 404u16)?;
         self.db.consume(&mut a, q.request_id).map_err(storage)?;
-        let result = ask::<Option<Answer>>(json!({"op":"read","id":id,"request_id":q.request_id}))?
+        let result = self
+            .adapter
+            .ask::<Option<Answer>>(json!({"op":"read","id":id,"request_id":q.request_id}))?
             .ok_or(404u16)?;
         if result.request_id != q.request_id
             || result.packet.is_empty()
@@ -216,7 +274,7 @@ impl Exchange {
         if self.db.status(&row.item).map_err(storage)? != State::Acknowledged {
             return Err(404);
         }
-        live("release", id)?;
+        self.adapter.live("release", id)?;
         a.gate
             .finish(attempt, |_| (200, json!(result)))
             .map_err(|_| 404)
@@ -230,12 +288,14 @@ fn run() -> Option<()> {
     let mut exchange = Exchange {
         actors,
         db,
+        adapter: Adapter(std::time::Instant::now()),
         entries: BTreeMap::new(),
     };
     for socket in listener.incoming() {
-        let Ok((peer, mut stream)) = gateway.accept(socket.ok()?) else {
+        let Ok((peer, mut stream, deadline)) = gateway.accept(socket.ok()?) else {
             continue;
         };
+        exchange.adapter = Adapter(deadline);
         let response = wire::parse(&mut stream).and_then(|r| exchange.handle(&peer, r));
         let _ = wire::reply(&mut stream, response);
     }

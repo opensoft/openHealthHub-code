@@ -6,7 +6,7 @@ from threading import RLock
 from uuid import UUID
 
 import clinical_facts_qa as qa
-from open_practice.ehr_wire import facts
+from open_practice.ehr_wire import encode, facts
 from test_exchange import EVENT, RECEIPT, READ, FACTS, LINK, MAPPING, digest, request, uid
 
 LOCK = "e53c186cb1f8990e02f30f73f8c9572ef849363ab08d3cf1ddfc8d9712d2a78d"
@@ -45,6 +45,9 @@ def require(condition):
 
 class Pair:
     """Separate publishers, practices, native signing domains and peer ledgers per pair."""
+    def __init__(self, *, via_hub):
+        self.via_hub = via_hub
+
     def __enter__(self):
         check_pins(LOCK_BYTES, MAPPING_BYTES)
         self.peer = peer = qa.Interoperability("runTest")
@@ -58,6 +61,8 @@ class Pair:
                                 link_id=peer.server.link, purpose="billing", profile=MAP["profile"],
                                 facts_pin=FACTS, link_pin=LINK, mapping_pin=MAPPING)
             self.items, self.packets, self.refs, self.acks = {}, {}, {}, {}
+            self.signed_acks = {}
+            self.snapshot = None
             self.current = peer.condition
             self.latest = self.pilot = self.pending = self.revision = None
             self.review_lock = RLock()
@@ -122,11 +127,17 @@ class Pair:
         return item
 
     def dispatch(self, key):
-        e = self.verify(key)["event"]
+        self.verify(key)
         self.dispatches += 1
         packet = self.packets[key]
         signed = self.peer.post(packet)
         require(self.peer.post(packet) == signed)
+        self.signed_acks[key] = signed
+        return self.lookup(key)
+
+    def lookup(self, key):
+        e = self.verify(key)["event"]
+        signed = self.signed_acks[key]
         native = self.peer.server.unpack("receipt/"+e["message_id"], signed)
         status = "retry" if native.get("retry") else "reconcile" if native.get("reconcile") else "accepted"
         result = dict(route_id=e["route_id"], delivery_id=key, recipient_id=e["destination_id"],
@@ -136,9 +147,10 @@ class Pair:
 
     def send(self, kind):
         with self.review_lock:
+            require(self.via_hub == (self.pilot is not None))
             event = self.publish(kind)
             key = event["delivery_id"]
-            if self.pilot:
+            if self.via_hub:
                 for _ in range(2):
                     require(self.pilot.api("publisher", EVENT, event) == (202, {"delivery_id": key}))
                 for _ in range(2):
@@ -147,10 +159,25 @@ class Pair:
                 self.dispatch(key)
             return event
 
+    def source_current(self):
+        # Re-resolve the source on every release check. Only the fingerprint of
+        # the in-flight signed answer lives until this receiver transaction ends.
+        if not self.peer.chart.source:
+            return False
+        record = self.peer.chart.source(self.peer.server.scope, qa.ENC)
+        if not isinstance(record, qa.SignedEncounter):
+            return False
+        payload = record.payload
+        facts(payload, qa.ENC)
+        return (self.snapshot == sha256(encode(payload)).digest()
+                and all((c["id"], c["version"]) in record.confirmed_diagnoses
+                        for c in payload.get("conditions", [])))
+
     def current_read(self, key):
         return (self.pending is not None and self.latest == key == self.pending[0]
                 and self.revision == self.pending[1] and self.peer.access == "active"
-                and self.items[key]["event"]["change"]["type"] != "withdrawal")
+                and self.items[key]["event"]["change"]["type"] != "withdrawal"
+                and (self.snapshot is None or self.source_current()))
 
     def call(self, op, id, request_id=None):
         if op == "grant":
@@ -159,8 +186,10 @@ class Pair:
             return self.verify(id)
         if op == "dispatch":
             return self.dispatch(id)
+        if op == "lookup":
+            return self.lookup(id)
         if op == "release":
-            return self.current_read(id)
+            return self.snapshot is not None and self.current_read(id)
         require(op == "read" and self.current_read(id))
         _, _, nonce, packet = self.pending
         require(request_id == str(UUID(hex=nonce)))
@@ -171,6 +200,7 @@ class Pair:
         client.validate(answer)
         require(answer["message_type"] == "facts.result")
         points = facts(answer["payload"], qa.ENC)
+        self.snapshot = sha256(encode(answer["payload"])).digest()
         event = self.items[id]["event"]
         expected = [self.pointer(self.peer.encounter), *event["change"]["targets"]]
         require([self.pointer(p) for p in points] == expected and self.current_read(id))
@@ -180,14 +210,19 @@ class Pair:
         return dict(request_id=request_id, packet=reply.hex())
 
     def visit(self, event):
-        if not self.pilot:
+        require(self.via_hub == (self.pilot is not None))
+        if not self.via_hub:
             return self.peer.visit()
         with self.review_lock:
             expected = self.revision
             key = event["delivery_id"]
 
             def authorize():
-                return self.peer.access if self.revision == expected and self.latest == key else "denied"
+                if self.revision != expected or self.latest != key:
+                    return "denied"
+                if self.snapshot is not None and not self.source_current():
+                    return "denied"
+                return self.peer.access
 
             def exchange(packet):
                 q = self.peer.server.unpack("read", packet)
@@ -208,4 +243,4 @@ class Pair:
                 self.revision = result.revision
                 return result
             finally:
-                self.pending = None
+                self.pending = self.snapshot = None

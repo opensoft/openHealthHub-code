@@ -39,9 +39,34 @@ fn output(q: &Value) -> Result<()> {
         .map_err(|_| 503u16)
 }
 
-pub fn ask<T: DeserializeOwned>(q: Value) -> Result<T> {
-    output(&q)?;
-    input()
+/// A late response must never be interpreted as the next authorization.
+/// Retire this disposable session if the private channel stops responding.
+#[derive(Clone, Copy)]
+pub struct Adapter(pub Instant);
+impl Adapter {
+    pub fn ask<T: DeserializeOwned + Send + 'static>(&self, q: Value) -> Result<T> {
+        if Instant::now() >= self.0 {
+            return Err(503);
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let until = self.0;
+        std::thread::spawn(move || {
+            if Instant::now() < until {
+                let _ = tx.send(output(&q).and_then(|_| input::<T>()));
+            }
+        });
+        match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(result) if Instant::now() < until => result,
+            _ => std::process::exit(1),
+        }
+    }
+    pub fn live(&self, op: &str, id: Uuid) -> Result<()> {
+        if self.ask::<bool>(serde_json::json!({"op":op,"id":id}))? {
+            Ok(())
+        } else {
+            Err(404)
+        }
+    }
 }
 
 #[derive(Deserialize)]

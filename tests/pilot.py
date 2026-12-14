@@ -95,7 +95,10 @@ class Pilot:
                 result = self.adapter.call(**json.loads(row))
             except Exception:
                 result = None
-            self.write(result)
+            try:
+                self.write(result)
+            except (BrokenPipeError, ValueError):
+                return
 
     def socket(self, role):
         host = loopback("127.0.0.1")
@@ -123,7 +126,12 @@ class Pilot:
         if self.thread:
             self.thread.join(timeout=5)
         if self.proc:
-            self.proc.stdin.close()
+            # A retired adapter may have left a buffered reply for the dead child.
+            try:
+                self.proc.stdin.close()
+            except BrokenPipeError:
+                if self.proc.poll() is None:
+                    raise
             self.proc.stdout.close()
         self.temp.cleanup()
 

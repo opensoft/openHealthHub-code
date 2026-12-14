@@ -36,7 +36,6 @@ def run(name):
 
 
 def main():
-    ok = run("test_exchange")
     if sys.argv[1:] == ["native"]:
         with TemporaryDirectory(dir="/tmp") as tmp:
             root = Path(tmp)
@@ -55,8 +54,11 @@ def main():
             sys.path.extend(map(str, (root, root/"src", root/"deploy/practicelab")))
             import native
             native.configure(root / "contracts")
+            ok = run("test_exchange")
             ok = run("test_native") and ok
-    elif sys.argv[1:] != ["protocol"]:
+    elif sys.argv[1:] == ["protocol"]:
+        ok = run("test_exchange")
+    else:
         raise SystemExit("unknown qualification mode")
     if not ok:
         raise SystemExit(1)
