@@ -90,7 +90,12 @@ class Front(http.server.BaseHTTPRequestHandler):
         with contextlib.closing(http.client.HTTPConnection("127.0.0.1", 9080, timeout=15)) as client:
             client.request(self.command, self.path, body=body, headers=headers)
             response = client.getresponse()
-            data = response.read(2_000_001)
+            try:
+                data = consent.read_body(response)
+            except (assess.Refused, OSError, http.client.HTTPException):
+                # Do not turn an incomplete upstream response into a complete one.
+                self.close_connection = True
+                return
             self.send_response(response.status)
             for key, value in response.getheaders():
                 if key.lower() in ("set-cookie", "location", "content-type"):
@@ -100,7 +105,24 @@ class Front(http.server.BaseHTTPRequestHandler):
             self.wfile.write(data)
 
 
+def failure_reason(error):
+    if isinstance(error, assess.Refused):
+        if str(error) in ("reference", "binding"):
+            return "ambiguous"
+        if str(error) != "transport":
+            return "missing-control"
+    return "transport"
+
+
 def exercise(trust, people, paths):
+    try:
+        return authorized_histories(trust, people, paths)
+    except (assess.Refused, OSError, http.client.HTTPException, sp.TimeoutExpired) as error:
+        # No identity or measurements may survive a failed initial read.
+        return {"stopped": "initial", "reason": failure_reason(error)}
+
+
+def authorized_histories(trust, people, paths):
     send = consent.transport(trust, paths)
     status, body, _ = send("GET", consent.FHIR + "metadata")
     consent.require(status == 200 and consent.decode(body).get("resourceType") == "CapabilityStatement",
@@ -178,11 +200,11 @@ def controls(readers, controller, client):
         other.read("Patient", other.token.subject)
         observed.update(permission_ms=elapsed, decision=decision, unaffected=True)
     except (assess.Refused, OSError, http.client.HTTPException, sp.TimeoutExpired) as exc:
-        if isinstance(exc, assess.Refused) and str(exc) in ("reference", "binding"):
+        reason = failure_reason(exc)
+        if reason == "ambiguous":
             # Earlier observations cannot establish identity after a contradiction.
-            return {"stopped": "identity", "reason": "ambiguous"}
-        failed = isinstance(exc, assess.Refused) and str(exc) != "transport"
-        observed.update(stopped=stage, reason="missing-control" if failed else "transport")
+            return {"stopped": "identity", "reason": reason}
+        observed.update(stopped=stage, reason=reason)
     return observed
 
 

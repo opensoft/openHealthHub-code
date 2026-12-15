@@ -267,6 +267,15 @@ class Reader:
         return assess.observe(self.binding, self.current, get, kind, key)
 
 
+def read_body(response):
+    """A bounded HTTPResponse.read may return a short body without an exception."""
+    declared = response.length  # http.client decrements the remaining length on read.
+    raw = response.read(2_000_001)
+    require(len(raw) <= 2_000_000, "oversize")
+    require(declared is None or len(raw) == declared, "transport")
+    return raw
+
+
 def transport(trust, paths, *, interactive=False):
     # Cookie custody is per synthetic browser. Resource reads use a separate, cookieless client.
     jar = CookieJar() if interactive else None
@@ -295,10 +304,9 @@ def transport(trust, paths, *, interactive=False):
         try:
             client.request(method, path, body=body, headers=dict(request.header_items()))
             response = client.getresponse()
+            raw = read_body(response)
             if jar is not None:
                 jar.extract_cookies(response, request)
-            raw = response.read(2_000_001)
-            require(len(raw) <= 2_000_000, "oversize")
             return response.status, raw, response.getheader("Location", "")
         finally:
             client.close()

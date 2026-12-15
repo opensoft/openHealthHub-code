@@ -118,6 +118,12 @@ def result_summary(status):
         raise RuntimeError("unexpected-instance-output")
     legacy = set(status) == {*expected, "link_ms"}
     stopped = status.get("stopped")
+    if stopped == "initial":
+        reason = status.get("reason")
+        if reason not in ("ambiguous", "transport", "missing-control"):
+            raise RuntimeError("unexpected-instance-output")
+        validate(status, dict(installed=True, stopped="initial", reason=reason), set())
+        return interrupted(reason)
     if stopped == "identity":
         validate(status, dict(expected, stopped="identity", reason="ambiguous"), set())
         return interrupted("ambiguous")

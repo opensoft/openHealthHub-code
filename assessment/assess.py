@@ -65,7 +65,7 @@ def belongs(row, kind, key, patient, parent):
     return kind == "Encounter" or reference(row.get("encounter"), "Encounter/" + parent)
 
 
-def observe(binding, current, get, kind, key, parent=None):
+def observe(binding, current, get, kind, key, parent=None, *, encounter=None):
     """GET a single known resource. The caller supplies a TLS-bound nonredirecting reader."""
     try:
         check(binding, current)
@@ -77,11 +77,11 @@ def observe(binding, current, get, kind, key, parent=None):
         if kind == "Provenance":
             # Do not trust a caller-supplied string as evidence of target ownership.
             resource, identifier, _, revision = parent.split("/")
+            if resource == "Condition" and not valid(encounter):
+                raise Refused("reference")
             target = get(AUDIENCE + "/" + resource + "/" + identifier)
             check(binding, current)
-            if (not isinstance(target, dict) or target.get("resourceType") != resource
-                    or target.get("id") != identifier
-                    or not reference(target.get("subject"), "Patient/" + binding.subject)
+            if (not belongs(target, resource, identifier, binding.subject, encounter)
                     or not isinstance(target.get("meta"), dict)
                     or target["meta"].get("versionId") != revision):
                 raise Refused("reference")
