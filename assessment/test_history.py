@@ -35,6 +35,16 @@ class Boundary(unittest.TestCase):
             assess.observe(self.reader.binding, self.reader.current, Mock(), "Provenance",
                            "Condition-PSK-i", "Condition/i")
 
+    def test_unavailable_provenance_is_no_target(self):
+        denial = {"validationErrors": {"patient": "Patient-scoped access to this resource is not permitted."}}
+        for status, body in ((400, denial), (400, {}), (200, None), (500, denial)):
+            self.send.side_effect = [(200, json.dumps(self.condition), ""), (status, json.dumps(body), "")]
+            if status == 400 and body == denial:
+                self.assertEqual(self.reader.probe(), (self.condition, None))
+            else:
+                with self.assertRaises(assess.Refused):
+                    self.reader.probe()
+
     def test_no_misattribution(self):
         for change in (dict(id="j"), dict(subject={"reference": "Patient/b"}),
                        dict(encounter={"reference": "Encounter/f"})):
@@ -76,20 +86,33 @@ class Boundary(unittest.TestCase):
 class Comparisons(unittest.TestCase):
     def setUp(self):
         self.h = importlib.import_module("history")
-        initial = self.h.Sample("finished", "1", "confirmed", "1", "R05.9", "organization")
-        corrected = replace(initial, code="R51.9")
+        initial = self.h.Sample("finished", "1", "confirmed", "1", "A", "organization")
+        corrected = replace(initial, code="B")
         self.sequence = [initial]*3 + [corrected]*2 + [replace(corrected, verification="entered-in-error")]
         self.control = [initial]*6
+
+    def test_synthetic_title_is_a_control_not_a_coding(self):
+        self.assertEqual(self.h.marker({"code": {"text": "Synthetic observation A"}}), "A")
+        self.assertEqual(self.h.marker({"code": {"text": "Synthetic observation B"}}), "B")
+        for value in ({"text": "other"}, {}, {"text": "Synthetic observation A", "coding": [{}]}):
+            with self.assertRaises(assess.Refused):
+                self.h.marker({"code": value})
 
     def test_nondistinguishing_signals(self):
         self.assertEqual(self.h.compare(self.sequence, self.control), dict.fromkeys(
             ("finality", "confirmation", "provenance", "correction", "withdrawal"), "constant"))
 
+    def test_absent_target_does_not_prove_generic_authorship(self):
+        result = self.h.compare([replace(row, actor=None) for row in self.sequence],
+                                [replace(row, actor=None) for row in self.control])
+        self.assertEqual(result["provenance"], "unavailable")
+        self.assertEqual(result["correction"], "constant")
+
     def test_incomplete_comparison_cannot_qualify(self):
         cases = [(self.sequence[:-1], self.control),
                  (self.sequence, self.control[:-1]+[self.sequence[-1]])]
         for i, change in ((1, dict(status="in-progress")), (2, dict(verification="unknown")),
-                          (3, dict(code="R05.9")), (4, dict(version="2")),
+                          (3, dict(code="A")), (4, dict(version="2")),
                           (5, dict(verification="inactive")), (0, dict(actor="unknown"))):
             trial = list(self.sequence)
             trial[i] = replace(trial[i], **change)
@@ -108,6 +131,10 @@ class Receipt(unittest.TestCase):
                        permission_ms=8, decision="denied", assertions=2, targets=2, unaffected=True,
                        compared=dict.fromkeys(assess.CAPABILITIES[1:6], "constant"))
         self.assertTrue(source.result_summary(summary)["report"]["complete"])
+        rejected = dict(summary, targets=0, compared={**summary["compared"], "provenance": "unavailable"})
+        partial = source.result_summary(rejected)["report"]
+        self.assertFalse(partial["complete"])
+        self.assertEqual(partial["results"]["provenance"], ("unproven", "missing-control"))
         for key in summary:
             with self.assertRaises(RuntimeError):
                 source.result_summary({k: v for k, v in summary.items() if k != key})
