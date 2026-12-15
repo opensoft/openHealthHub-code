@@ -26,11 +26,11 @@ class InstalledScreen(unittest.TestCase):
             raise AssertionError("browser refusal")
         return reply
 
-    def login(self, actor, width=1280, slot=None):
+    def login(self, actor, width=1280, slot=None, share=None):
         role = ("editor", "approver", "operator", "auditor", "editor")[actor]
         user = f"user{actor}@example.invalid"
         data = self.ui("login", user=user, password=self.c.credentials[user],
-                       slot=actor if slot is None else slot, width=width)
+                       slot=actor if slot is None else slot, width=width, share=share)
         self.assertEqual(data["role"], role)
         return data
 
@@ -80,6 +80,33 @@ class InstalledScreen(unittest.TestCase):
         self.screen("refused", 0)
         self.assertEqual(self.c.forwarded, 0)
 
+    def denied(self, actor, **body):
+        calls = self.c.forwarded
+        self.screen("denials", actor, body=body)
+        self.assertEqual(self.c.forwarded, calls + 1)
+
+    def test_full_width(self):
+        self.login(0)
+        self.assertEqual(self.screen("review", 0), self.observe())
+        draft = self.screen("draft", 0)
+        self.assertEqual(draft, self.observe())
+        both = self.grant(draft)
+        self.login(1)
+        self.assertEqual(self.screen("review", 1), both)
+        self.assertEqual(self.screen("publish", 1), self.observe())
+        self.login(2)
+        self.assertEqual(self.screen("review", 2), self.observe())
+        self.assertEqual(self.screen("pause", 2), self.observe())
+        self.assertEqual(self.screen("review", 1), self.observe())
+        self.assertEqual(self.screen("resume", 1), self.observe())
+        event = self.c.queued()
+        self.assertEqual(self.screen("review", 2), self.observe())
+        self.assertEqual(self.screen("retry", 2, key=event["delivery_id"]), "accepted")
+        self.assertEqual(self.p.api("recipient", RECEIPT, proof(event))[0], 204)
+        self.assertEqual(self.b.dispatches, 1)
+        self.login(3)
+        self.audit_snapshot()
+
     def test_approval(self):
         self.login(0, 360)
         self.assertEqual(self.screen("review", 0), self.observe())
@@ -91,6 +118,8 @@ class InstalledScreen(unittest.TestCase):
         self.screen("disabled", 1, target="publish")
         both = self.grant(draft)
         self.assertEqual(self.screen("review", 1), both)
+        self.denied(0, operation="publish", **approval(both))
+        self.assertEqual(self.observe(), both)
         calls = self.c.forwarded
         self.screen("cancel", 1, target="publish")
         self.assertEqual(self.c.forwarded, calls)
@@ -145,6 +174,8 @@ class InstalledScreen(unittest.TestCase):
         self.assertEqual(retry(change["delivery_id"]), denied)
         self.assertEqual(self.p.api("publisher", STATUS + change["delivery_id"])[1]["state"], "held")
         self.assertEqual(self.b.dispatches, 2)
+        for value in (key, foreign, change["delivery_id"]):
+            self.c.site("inspect", digest=value)
 
     def test_exhausted(self):
         self.p.approve_fixture()
@@ -222,19 +253,34 @@ class InstalledScreen(unittest.TestCase):
         self.screen("signout", 4)
         self.assertEqual(self.screen("review", 0), first)
 
+        self.login(4, slot=6, share=0)
+        self.screen("retired", 0)
+        self.assertEqual(self.screen("review", 6), other)
+        self.screen("signout", 6)
+        self.login(0)
+        self.assertEqual(self.screen("review", 0), first)
+        self.screen("history", 0)
+
+    def audit_snapshot(self):
+        rows = self.screen("audit", 3)
+        self.assertTrue(rows)
+        # The service records the read itself immediately after taking its snapshot.
+        after = command(self.p, "auditor", "audit")[1]
+        self.assertEqual(rows, after[:-1])
+        self.assertEqual((after[-1]["role"], after[-1]["operation"], after[-1]["outcome"]),
+                         ("auditor", "audit", "allowed"))
+        self.assertTrue(all(set(r) == FIELDS for r in rows))
+
     def test_audit(self):
         self.login(3, 360)
         self.assertEqual(self.screen("audit", 3), [])
         self.login(0)
         self.screen("review", 0)
         draft = self.screen("draft", 0)
-        self.screen("denials", 0)
-        self.screen("denials", 3)
+        self.denied(0, operation="audit")
+        self.denied(3, operation="draft", revision=draft["revision"])
         self.assertEqual(self.observe(), draft)
-        rows = self.screen("audit", 3)
-        self.assertTrue(rows)
-        self.assertEqual(rows, command(self.p, "auditor", "audit")[1])
-        self.assertTrue(all(set(r) == FIELDS for r in rows))
+        self.audit_snapshot()
         self.screen("safety", 3)
         self.c.site("inspect", digest=draft["digest"])
 

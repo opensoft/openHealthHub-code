@@ -42,12 +42,31 @@ class Launcher(unittest.TestCase):
         self.assertIn("login", [n.arg for n in funcs["reset"].args.args])
         self.assertIn("cases", [n.arg for n in funcs["main"].args.args])
 
+    def test_repeat_inspection_after_retry(self):
+        import sqlite3
+        import inspection
+        from types import SimpleNamespace
+
+        cache = {}
+        fake = SimpleNamespace(Redis=lambda **kw: SimpleNamespace(
+            set=cache.__setitem__, delete=cache.pop))
+        with sqlite3.connect(":memory:") as db:
+            def sql(query, params=()):
+                if query.startswith("SELECT") and "inspection_control" not in query:
+                    return []
+                query = query.replace("DROP TEMPORARY TABLE", "DROP TABLE")
+                return db.execute(query.replace("%s", "?"), params)
+            with patch.dict(sys.modules, redis=fake), patch.object(inspection, "cached",
+                    lambda client: cache.values()), patch.object(Path, "rglob", return_value=[]):
+                for _ in range(2):
+                    inspection.inspect(SimpleNamespace(sql=sql), "synthetic", [b"forbidden"])
+
     def test_named_installed_checks(self):
         import ast
         src = ast.parse((HERE / "screen_cases.py").read_text())
         names = {n.name for n in ast.walk(src) if isinstance(n, ast.FunctionDef) and n.name.startswith("test_")}
         self.assertEqual(names, self.launch.CASES)
-        self.assertEqual(len(names), 10)
+        self.assertEqual(len(names), 11)
 
     def test_observe_retired_process_without_hiding_live_failure(self):
         import subprocess
@@ -62,6 +81,71 @@ class Launcher(unittest.TestCase):
                 (proc / "status").write_text("State:\t" + state + "\n")
                 result = subprocess.run([sys.executable, "-IB", "-c", source], capture_output=True)
                 self.assertEqual(result.returncode, code, result.stderr)
+
+    def test_stalled_writer_partial_and_coalesced_greeting(self):
+        import os
+        import time
+        from types import SimpleNamespace
+        r, w = os.pipe()
+        with os.fdopen(r, "rb", buffering=0) as source, os.fdopen(w, "wb", buffering=0) as sink:
+            client = SimpleNamespace(stdin=sink, stdout=source)
+            self.assertTrue(hasattr(self.launch, "handshake"), "missing bounded handshake")
+            sink.write(b'Loopback verified, no external routes, independent watchdog active.\n'
+                       b'Fresh trust rejects prior signature. Teardown, 24h and day-30 boundaries verified.\n'
+                       b'"sandbox"\n')
+            self.launch.handshake(client, 1)
+            sink.write(b'Loopback')
+            start = time.monotonic()
+            with self.assertRaises(RuntimeError):
+                self.launch.handshake(client, .05)
+            with self.assertRaises(RuntimeError):
+                self.launch.write_input(client, bytes(3_100_000), .05)
+            self.assertLess(time.monotonic() - start, 2)
+
+    def test_fixed_browser_sources_only(self):
+        import tempfile
+        self.assertTrue(hasattr(self.launch, "browser_files"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("screen_cases.py", "browser.js"):
+                (root / name).write_bytes(b"regular")
+            with patch.object(self.launch, "HERE", root):
+                self.assertEqual(self.launch.browser_files(), (b"regular", b"regular"))
+                for name in ("screen_cases.py", "browser.js"):
+                    file = root / name
+                    file.rename(root / "external")
+                    file.symlink_to(root / "external")
+                    with self.assertRaises(ValueError):
+                        self.launch.browser_files()
+                    file.unlink()
+                    (root / "external").rename(file)
+
+    def test_oversized_source_rejected_without_whole_read(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(self.launch, "CACHE", Path(tmp)), patch.object(
+                    Path, "read_bytes", side_effect=AssertionError("unbounded read")):
+                for key, limit in (("driver", 3070084), ("policy", 12997)):
+                    with (Path(tmp) / key).open("wb") as handle:
+                        handle.truncate(limit + 1)
+                    with self.assertRaises(ValueError):
+                        self.launch.source(key, key)
+
+    def test_interactions_have_isolated_runner(self):
+        self.assertTrue(hasattr(self.launch, "interactions"))
+        from subprocess import CalledProcessError
+        with patch.object(self.launch.sp, "run", side_effect=CalledProcessError(1, "fixture")) as execute:
+            with self.assertRaises(CalledProcessError):
+                self.launch.interactions(b"driver", Path("/tmp/profile"))
+            args = execute.call_args
+            self.assertIn("--network=none", args.args[0])
+            self.assertTrue(args.kwargs["check"])
+            for name in (b"test_interaction.js", b"screen.css", b"screen.js", b"screen.html"):
+                self.assertIn(name, args.kwargs["input"])
+
+    def test_relay_budget(self):
+        from test_quality import Quality
+        Quality().check_budget(HERE / "screen_run.py", "relay")
 
     def test_private_browser_settings(self):
         args = self.launch.browser_args("abc", Path("/tmp/policy"))
