@@ -216,7 +216,8 @@ class ObserverCheck:
 
     def __init__(self, root):
         self.fixture = str(root / "fixture.php")
-        self.private = (root / "data", root / "db.sock", root / "openemr-8.6.0")
+        self.private = (root / "data", root / "db.sock", root / "openemr-8.6.0",
+                        root / "controller", root / "records")
         self.front = self.backend = self.steps = 0
         self.unexpected = False
         self.active = True
