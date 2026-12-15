@@ -74,6 +74,38 @@ class Entry(unittest.TestCase):
                 run.cleanup([("web", None), ("hub", None)])
         self.assertEqual(checked.call_count, 2)
 
+    def test_stuck_client_does_not_skip_other_runtime(self):
+        from unittest.mock import Mock, call
+        run = self.launcher()
+        client = Mock()
+        client.wait.side_effect = [run.sp.TimeoutExpired("docker", 12), 0]
+        with patch.object(run, "removed") as checked:
+            with self.assertRaises(RuntimeError):
+                run.cleanup([("web", client), ("hub", None)])
+        client.kill.assert_called_once_with()
+        self.assertEqual(client.wait.call_args_list, [call(timeout=12), call(timeout=5)])
+        self.assertEqual(checked.call_args_list, [call("web"), call("hub")])
+
+    def test_forced_removal_requires_verified_owner(self):
+        from unittest.mock import Mock, call
+        run = self.launcher()
+        for identity in ("", "a"*64, "b"*64 + "\n" + "c"*64):
+            with self.subTest(identity=identity), \
+                    patch.object(run, "removed", side_effect=[RuntimeError(), None]) as checked, \
+                    patch.object(run, "listed", return_value=True), \
+                    patch.object(run, "output", return_value=identity) as command:
+                if identity == "a"*64:
+                    with self.assertRaises(RuntimeError):
+                        run.cleanup([("web", Mock())])
+                else:
+                    run.cleanup([("web", Mock())])
+                expected = [call("docker", "ps", "-aq", "--no-trunc", "--filter",
+                                 "name=^/web$", "--filter", "label=ohh.007=web")]
+                if identity == "a"*64:
+                    expected.append(call("docker", "rm", "-f", identity))
+                self.assertEqual(command.call_args_list, expected)
+                self.assertEqual(checked.call_args_list, [call("web"), call("web")])
+
     def test_credential_separation(self):
         run = self.launcher()
         self.assertTrue(hasattr(run, "passwords"), "all actors share one password")
