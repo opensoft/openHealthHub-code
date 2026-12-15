@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import re
 import selectors
+import os
+import secrets
 import subprocess as sp
 import sys
 import time
@@ -27,7 +29,7 @@ for part in ("sites", "logs"):
 # Only fixed, reviewed sources. No mounts, Git metadata, site or operator inputs.
 CLIENT = [APP / name for name in ("__init__.py", "api.py", "broker.py", "hooks.py",
           "modules.txt", "exchange_admin/__init__.py", "session.py")]
-FILES = [HERE / n for n in ("scenarios.py", "controller.py", "site.py")] + CLIENT
+FILES = [HERE / n for n in ("scenarios.py", "controller.py", "site.py", "inspection.py")] + CLIENT
 BOOT = """
 import sys, os, json, base64, runpy
 from pathlib import Path
@@ -94,34 +96,115 @@ def preflight():
         removed(name)
 
 
-def receive(proc, limit=90):
+CASES = {
+    "test_ambiguous_and_unauthenticated",
+    "test_approval",
+    "test_audit",
+    "test_binding_loss",
+    "test_disabled",
+    "test_exhausted",
+    "test_expiry",
+    "test_logins_are_independent",
+    "test_logout",
+    "test_outage",
+    "test_retired",
+    "test_retry",
+    "test_review",
+    "test_revoked",
+    "test_two_tenants",
+    "test_uncertain",
+}
+
+
+def complete(names):
+    return len(names) == len(CASES) and set(names) == CASES
+
+
+def passwords(users):
+    return {user: secrets.token_urlsafe(24) + "a1!" for user in users}
+
+
+def wait(stream, event, deadline):
     with selectors.DefaultSelector() as selector:
-        selector.register(proc.stdout, selectors.EVENT_READ)
-        if not selector.select(limit):
+        selector.register(stream, event)
+        if not selector.select(max(0, deadline-time.monotonic())):
             raise RuntimeError("runtime deadline")
-    line = proc.stdout.readline(65536)
-    if not line:
-        raise RuntimeError("runtime stopped")
-    return json.loads(line)
+
+
+def receive(proc, limit=150):
+    deadline = time.monotonic() + limit
+    frame = bytearray()
+    while len(frame) < 65536:
+        wait(proc.stdout, selectors.EVENT_READ, deadline)
+        data = os.read(proc.stdout.fileno(), 65536-len(frame))
+        if not data:
+            raise RuntimeError("runtime stopped")
+        frame.extend(data)
+        if frame.endswith(b"\n"):
+            return json.loads(frame)
+    raise RuntimeError("oversized receipt")
 
 
 def send(proc, data):
-    proc.stdin.write(json.dumps(data).encode() + b"\n")
-    proc.stdin.flush()
+    payload = memoryview(json.dumps(data).encode() + b"\n")
+    deadline = time.monotonic()+15
+    fd = proc.stdin.fileno()
+    os.set_blocking(fd, False)
+    while payload:
+        wait(proc.stdin, selectors.EVENT_WRITE, deadline)
+        try:
+            count = os.write(fd, payload)
+        except BlockingIOError:
+            continue
+        if count <= 0:
+            raise RuntimeError("control pipe")
+        payload = payload[count:]
+
+
+def cleanup(pairs):
+    errors = []
+    for name, proc in pairs:
+        try:
+            if proc:
+                proc.stdin.close()
+                try:
+                    proc.wait(timeout=12)
+                except sp.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                    errors.append("stuck client")
+        except (OSError, sp.SubprocessError):
+            errors.append("client")
+        try:
+            if proc and listed(name):
+                ids = output("docker", "ps", "-aq", "--no-trunc", "--filter",
+                             "name=^/" + name + "$", "--filter", "label=ohh.007=" + name)
+                if re.fullmatch("[0-9a-f]{64}", ids):
+                    output("docker", "rm", "-f", ids)
+                    errors.append("forced cleanup")
+            removed(name)
+        except (RuntimeError, OSError, sp.SubprocessError):
+            errors.append("removal")
+    if errors:
+        raise RuntimeError("incomplete paired cleanup")
 
 
 def launch(args, image, name, interpreter, files, script):
-    proc = sp.Popen([*args, "--name", name, "-i", image, "timeout", "-s", "KILL", "600",
+    proc = sp.Popen([*args, "--name", name, "--label", "ohh.007="+name, "-i", image, "timeout", "-s", "KILL", "600",
                      interpreter, "-IBu", "-c", BOOT, script], stdin=sp.PIPE,
                     stdout=sp.PIPE, stderr=sp.DEVNULL, bufsize=0)
-    send(proc, files)
-    return proc
+    try:
+        send(proc, files)
+        return proc
+    except BaseException:
+        cleanup([(name, proc)])
+        raise
 
 
 def main():
     if sys.argv[1:]:
         raise SystemExit("no external inputs")
-    files = upload([p for p in CLIENT if p.exists()] + [HERE / "site.py"])
+    files = upload(CLIENT + [HERE / "site.py", HERE / "inspection.py"])
     files["retention.py"] = base64.b64encode(gate().encode()).decode()
     tests = upload([HERE / "controller.py", HERE / "scenarios.py"])
     sys.path.insert(0, str(ROOT / "ci"))
@@ -153,29 +236,22 @@ def main():
             if "results" in request:
                 result = request["results"]
                 break
+            if request.get("action") == "reset":
+                request["passwords"] = passwords(request["users"])
             send(app, request)
             reply = receive(app)
             if reply != "ok":
                 diagnostic(reply)
                 raise RuntimeError("site control")
-            send(hub, "ok")
+            send(hub, request.get("passwords", "ok"))
     finally:
-        for proc in (app, hub):
-            if proc:
-                proc.stdin.close()
-                try:
-                    proc.wait(timeout=12)
-                except sp.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
-        removed(web)
-        removed(name)
+        cleanup([(web, app), (name, hub)])
     if not result or not app or app.returncode or hub.returncode:
         raise RuntimeError("incomplete run")
     for failure in result["failed"]:
         diagnostic(failure)
     print("Installed cases", int(result["count"]), "failed", len(result["failed"]), flush=True)
-    if result["failed"] or result["count"] < 13:
+    if result["failed"] or result["count"] != len(CASES) or not complete(result["passed"]):
         raise SystemExit(1)
 
 

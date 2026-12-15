@@ -7,6 +7,7 @@ from pathlib import Path
 import secrets
 import subprocess as sp
 import sys
+import time
 from threading import Thread
 import unittest
 from unittest.mock import patch
@@ -42,6 +43,9 @@ class Bridge(BaseHTTPRequestHandler):
         ctrl.forwarded += 1
         result = pilot.api(role, self.path, body)
         fault, ctrl.fault = ctrl.fault, None
+        if fault == "delay":
+            time.sleep(5)
+            return
         if fault == "lost":
             return
         data = json.dumps([200, {"unsafe": True}] if fault == "invalid" else result).encode()
@@ -66,7 +70,10 @@ class Controller:
 
     def site(self, action, **data):
         emit(dict(action=action, **data))
-        if json.loads(sys.stdin.readline()) != "ok":
+        reply = json.loads(sys.stdin.readline())
+        if action == "reset":
+            self.credentials = reply
+        elif reply != "ok":
             raise RuntimeError("fixture")
 
     def reset(self):
@@ -87,12 +94,12 @@ class Controller:
             users[login] = dict(user=login, key=key, port=self.server.server_port,
                                 tenant_id=pilot.adapter.binding["tenant_id"],
                                 route_id=pilot.adapter.binding["route_id"])
-        password = secrets.token_urlsafe(24) + "a1!"
-        self.site("reset", users=users, password=password)
-        return self.p, other, [Browser(user, password) for user in users]
+        self.site("reset", users=users)
+        return self.p, other, [Browser(user, self.credentials[user]) for user in users]
 
-    def queued(self):
-        b = self.p.adapter
+    def queued(self, pilot=None):
+        pilot = pilot or self.p
+        b = pilot.adapter
         event = b.event()
         original = b.call
         grants = []
@@ -105,9 +112,9 @@ class Controller:
             return original(**args)
 
         with patch.object(b, "call", verify):
-            if self.p.api("publisher", EVENT, event)[0] != 404:
+            if pilot.api("publisher", EVENT, event)[0] != 404:
                 raise RuntimeError("queue")
-        if self.p.api("publisher", STATUS + event["delivery_id"])[1]["state"] != "queued":
+        if pilot.api("publisher", STATUS + event["delivery_id"])[1]["state"] != "queued":
             raise RuntimeError("queue")
         return event
 
@@ -125,6 +132,10 @@ def main():
         return
 
     class Results(unittest.TestResult):
+        def addSuccess(self, test):
+            self.passed.append(test._testMethodName)
+            super().addSuccess(test)
+
         def _exc_info_to_string(self, err, test):
             frames = []
             tb = err[2]
@@ -138,8 +149,9 @@ def main():
     Installed.controller = Controller()
     try:
         result = Results()
+        result.passed = []
         unittest.defaultTestLoader.loadTestsFromTestCase(Installed).run(result)
-        emit({"results": {"count": result.testsRun,
+        emit({"results": {"count": result.testsRun, "passed": result.passed,
                           "failed": [s for _, s in result.errors + result.failures + result.skipped]}})
     finally:
         Installed.controller.close()

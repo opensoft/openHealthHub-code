@@ -1,6 +1,6 @@
 """Disposable site fixture. Only the trusted launcher can operate the control pipe."""
-import contextlib
-import io
+from concurrent.futures import ThreadPoolExecutor
+import threading
 import json
 import os
 from pathlib import Path
@@ -105,15 +105,22 @@ def serve():
     frappe.app._site = SITE
     from frappe.app import application
     config = json.loads(sys.stdin.readline())
-    if (HERE / "exchange_admin/session.py").exists():
-        from exchange_admin.session import protect
-        application = protect(application, config)
+    from exchange_admin.session import protect, SUBMIT
+    protected = protect(application, config)
+
+    def observe(env, start):
+        if env.get("PATH_INFO") == SUBMIT:
+            with Path("/tmp/workers").open("a") as f:
+                f.write(threading.current_thread().name + "\n")
+        return protected(env, start)
 
     class Silent(WSGIRequestHandler):
         def log(self, *args):
             pass
 
-    server = make_server("127.0.0.1", 8080, application, threaded=True, request_handler=Silent)
+    server = make_server("127.0.0.1", 8080, observe, threaded=True, request_handler=Silent)
+    pool = ThreadPoolExecutor(max_workers=2)
+    server.process_request = lambda *args: pool.submit(server.process_request_thread, *args)
     reply("ready")
     server.serve_forever()
 
@@ -134,29 +141,33 @@ def control():
                 server.wait(timeout=5)
                 server = None
         if action == "reset":
+            Path("/tmp/workers").write_text("")
             config = command["users"]
+            markers = [b"synthetic-rejected-argument", b'"operation":', b'"delivery_id":']
+            markers.extend(value["key"].encode() for value in config.values())
+            markers.extend(password.encode() for password in command["passwords"].values())
             for user in config:
                 frappe.db.set_value("User", user, "enabled", 1)
-                update_password(user, command["password"])
+                update_password(user, command["passwords"][user])
             frappe.db.sql("DELETE FROM tabSessions")
             frappe.db.commit()
-            frappe.cache.delete_keys("session")
+            frappe.cache.delete_key("session")
             frappe.clear_cache()
         elif action == "disable":
             frappe.db.set_value("User", editor, "enabled", 0)
             frappe.db.commit()
         elif action == "expire":
-            sid = frappe.db.get_value("Sessions", {"user":editor}, "sid")
-            check(sid)
+            sid = frappe.db.sql("SELECT sid FROM tabSessions WHERE user=%s", (editor,))[0][0]
             frappe.cache.hdel("session", sid)
             frappe.db.sql("UPDATE tabSessions SET lastupdate='2001-01-01' WHERE sid=%s", sid)
             frappe.db.commit()
+        elif action == "workers":
+            from inspection import workers
+            workers(Path("/tmp/workers").read_text().splitlines())
         elif action == "inspect":
+            from inspection import inspect
             check(not frappe.db.count("Error Log"))
-            for root in (Path("../logs"), Path(SITE)):
-                for p in root.rglob("*"):
-                    if p.is_file():
-                        check(b"synthetic-rejected-argument" not in p.read_bytes())
+            inspect(frappe.db, SITE, markers + [command["digest"].encode()])
         elif action not in ("stop", "start", *faults):
             raise ValueError("unsupported control")
         if action in ("reset", "start", *faults):
@@ -190,7 +201,7 @@ def main():
         while tb:
             frames.append(Path(tb.tb_frame.f_code.co_filename).name + "@" + str(tb.tb_lineno))
             tb = tb.tb_next
-        reply(" ".join([type(error).__name__, *frames[-9:]]))
+        reply(" ".join([type(error).__name__, *frames[:3], *frames[-5:]]))
         raise SystemExit(1)
 
 
