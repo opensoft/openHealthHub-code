@@ -60,7 +60,12 @@ def submit(operation, revision=None, digest=None, delivery_id=None):
     """Return no details on missing authority, refused operations or service errors."""
     try:
         user = frappe.session.user
-        broker = getattr(frappe.local, "exchange_control", None)
+        if getattr(frappe, "request", None) is not None:
+            from .session import channel
+            fields = {"operation": operation, "revision": revision, "digest": digest, "delivery_id": delivery_id}
+            broker = channel(frappe, {k: v for k, v in fields.items() if v is not None})
+        else:
+            broker = getattr(frappe.local, "exchange_control", None)
         if not user or user == "Guest" or broker is None or broker.user != user or operation not in ACTIONS:
             return None
         args = {"operation": operation}

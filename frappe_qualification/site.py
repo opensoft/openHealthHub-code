@@ -127,7 +127,8 @@ def control():
     for line in sys.stdin:
         command = json.loads(line)
         action = command["action"]
-        if action in ("reset", "stop"):
+        faults = ("missing", "wrong_user", "wrong_tenant", "wrong_route", "wrong_run", "restore")
+        if action in ("reset", "stop", *faults):
             if server:
                 server.terminate()
                 server.wait(timeout=5)
@@ -156,12 +157,19 @@ def control():
                 for p in root.rglob("*"):
                     if p.is_file():
                         check(b"synthetic-rejected-argument" not in p.read_bytes())
-        elif action not in ("stop", "start"):
+        elif action not in ("stop", "start", *faults):
             raise ValueError("unsupported control")
-        if action in ("reset", "start"):
+        if action in ("reset", "start", *faults):
+            current = {name: dict(record) for name, record in config.items()}
+            if action == "missing":
+                current.pop(editor)
+            elif action.startswith("wrong_"):
+                field = {"wrong_user":"user", "wrong_tenant":"tenant_id",
+                         "wrong_route":"route_id", "wrong_run":"key"}[action]
+                current[editor][field] = "mismatch"
             server = sp.Popen([PYTHON, "-IBu", str(__file__), "serve"],
                               stdin=sp.PIPE, stdout=sp.PIPE)
-            server.stdin.write(json.dumps(config).encode()+b"\n")
+            server.stdin.write(json.dumps({"approved": config, "current": current}).encode()+b"\n")
             server.stdin.close()
             check(json.loads(server.stdout.readline()) == "ready")
         reply("ok")
