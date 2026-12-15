@@ -60,6 +60,7 @@ def main():
         ok = run("test_exchange")
     else:
         raise SystemExit("unknown qualification mode")
+    ok = run("test_administration") and ok
     if not ok:
         raise SystemExit(1)
 

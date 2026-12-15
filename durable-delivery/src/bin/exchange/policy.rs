@@ -26,7 +26,7 @@ fn input<T: DeserializeOwned>() -> Result<T> {
         .read_until(b'\n', &mut line)
         .map_err(|_| 503u16)?;
     if line.last() != Some(&b'\n') {
-        return Err(503);
+        std::process::exit(1);
     }
     serde_json::from_slice(&line).map_err(|_| 503u16)
 }
@@ -44,15 +44,30 @@ fn output(q: &Value) -> Result<()> {
 #[derive(Clone, Copy)]
 pub struct Adapter(pub Instant);
 impl Adapter {
+    // Publish a small reference request while the caller holds its revision guard.
+    // Never keep the guard while waiting for an untrusted adapter reply.
+    pub fn send(&self, q: Value) -> Result<()> {
+        self.bounded(move || output(&q))
+    }
+    pub fn answer<T: DeserializeOwned + Send + 'static>(&self) -> Result<T> {
+        self.bounded(input::<T>)
+    }
     pub fn ask<T: DeserializeOwned + Send + 'static>(&self, q: Value) -> Result<T> {
+        self.send(q)?;
+        self.answer()
+    }
+    fn bounded<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         if Instant::now() >= self.0 {
-            return Err(503);
+            std::process::exit(1);
         }
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let until = self.0;
         std::thread::spawn(move || {
             if Instant::now() < until {
-                let _ = tx.send(output(&q).and_then(|_| input::<T>()));
+                let _ = tx.send(work());
             }
         });
         match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
@@ -73,20 +88,22 @@ impl Adapter {
 #[serde(deny_unknown_fields)]
 struct Boot {
     binding: ra::Binding,
-    leaves: [[u8; 32]; 5],
+    leaves: [[u8; 32]; 7],
     actors: [Uuid; 3],
     probe: [Uuid; 4],
+    operator_lifetime: u64,
 }
 
 pub struct Actors {
     pub peers: Vec<Peer>,
     config: Boot,
     expires: Instant,
+    operator_until: Instant,
 }
 
-pub fn bootstrap(listener: &TcpListener) -> Option<(Gateway, Actors)> {
+pub fn bootstrap(listener: &TcpListener, management: &TcpListener) -> Option<(Gateway, Actors)> {
     let config: Boot = input().ok()?;
-    if config.leaves.iter().collect::<BTreeSet<_>>().len() != 5 {
+    if config.leaves.iter().collect::<BTreeSet<_>>().len() != 7 {
         return None;
     }
     let gateway = Gateway::from_der(
@@ -96,7 +113,7 @@ pub fn bootstrap(listener: &TcpListener) -> Option<(Gateway, Actors)> {
     )
     .ok()?;
     let expires = Instant::now() + Duration::from_secs(240);
-    output(&serde_json::json!({"port":listener.local_addr().ok()?.port()})).ok()?;
+    output(&serde_json::json!({"port":listener.local_addr().ok()?.port(),"control_port":management.local_addr().ok()?.port()})).ok()?;
     let mut peers = Vec::new();
     for expected in config.leaves {
         let peer = gateway.authenticate(listener.accept().ok()?.0).ok()?;
@@ -109,6 +126,8 @@ pub fn bootstrap(listener: &TcpListener) -> Option<(Gateway, Actors)> {
         gateway,
         Actors {
             peers,
+            operator_until: expires
+                .min(Instant::now() + Duration::from_secs(config.operator_lifetime.min(240))),
             config,
             expires,
         },
@@ -116,11 +135,18 @@ pub fn bootstrap(listener: &TcpListener) -> Option<(Gateway, Actors)> {
 }
 
 impl Actors {
+    pub fn live(&self) -> bool {
+        Instant::now() < self.expires && self.peers.iter().all(Peer::current)
+    }
     pub fn identify(&self, peer: &Peer) -> Result<usize> {
+        if !peer.current() || Instant::now() >= self.expires {
+            return Err(401);
+        }
         self.config
             .leaves
             .iter()
             .position(|f| *f == peer.fingerprint())
+            .filter(|&i| i != 3 || Instant::now() < self.operator_until)
             .ok_or(401)
     }
     pub fn binding(&self) -> &ra::Binding {
@@ -162,7 +188,11 @@ impl Actors {
             grants,
             tenant: b.tenant_id,
             audience: b.route_id,
-            valid_until: self.expires,
+            valid_until: if role == Role::Operator {
+                self.operator_until
+            } else {
+                self.expires
+            },
             can_pause: role == Role::Operator,
             generation: 1,
         })

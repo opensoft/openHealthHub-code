@@ -100,7 +100,24 @@ pub struct Item {
     pub event: EventData,
 }
 
+/// An optional extra commit condition for the running single-route service.
+/// Acquire it after row waits and before the existing authority release.
+pub trait CommitFence: Sync {
+    fn acquire(&self, revision: u64) -> Result<Box<dyn CommitGuard + '_>>;
+}
+pub trait CommitGuard {}
+
 impl<'a> Access<'a> {
+    pub fn managed(mut self, owner: &'a dyn CommitFence, revision: u64) -> Self {
+        self.fence = Some((owner, revision));
+        self
+    }
+
+    fn guard(&self) -> Result<Option<Box<dyn CommitGuard + 'a>>> {
+        self.fence
+            .map(|(owner, revision)| owner.acquire(revision))
+            .transpose()
+    }
     /// Trusted harness handoff, after source verification. Bind the entire
     /// canonical notice and journal sequence, not just the 002 work IDs.
     pub fn verified(
@@ -114,6 +131,7 @@ impl<'a> Access<'a> {
         Self {
             gate,
             verified: item.clone(),
+            fence: None,
             item,
             publisher,
             worker,
@@ -124,6 +142,7 @@ impl<'a> Access<'a> {
 }
 pub struct Access<'a> {
     verified: Item,
+    fence: Option<(&'a dyn CommitFence, u64)>,
     pub gate: ra::Authority,
     pub item: Item,
     pub publisher: &'a Peer,

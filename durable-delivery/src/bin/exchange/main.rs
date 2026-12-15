@@ -1,5 +1,8 @@
 //! Disposable single-route v1 pilot. Only the adapter owns native identities and facts.
+mod control;
 mod policy;
+use control::Control;
+use std::sync::Arc;
 mod wire;
 use openhealthhub_durable_delivery::{
     Error, EventData, Fault, Item, Lease, Ledger, Notice, Proof, State,
@@ -31,6 +34,19 @@ struct Answer {
     packet: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Absence {
+    absent: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Evidence {
+    Receipt(Proof),
+    Absent(Absence),
+}
+
 struct Entry {
     item: Item,
     proof: Option<Proof>,
@@ -38,7 +54,9 @@ struct Entry {
 }
 
 struct Exchange {
-    actors: Actors,
+    actors: Arc<Actors>,
+    control: Arc<Control>,
+    revision: u64,
     db: Ledger,
     adapter: Adapter,
     // Ephemeral routing index. PostgreSQL owns the actual states and replay fences.
@@ -65,6 +83,22 @@ fn format_valid(ids: &[Uuid], digest: &str) -> bool {
 impl Exchange {
     fn handle(&mut self, peer: &Peer, r: wire::Request) -> Reply {
         let role = self.actors.identify(peer)?;
+        if r.path == control::RETRY {
+            let id = self.control.retry(peer, &r.body, self.revision)?;
+            let entry = self.entries.get(&id).ok_or(404u16)?;
+            if entry.proof.is_some() {
+                return Err(404);
+            }
+            self.actors.check(peer, entry.item.event.work(), Retry)?;
+            if entry.lease.is_some() {
+                return self.retry_lookup(id);
+            }
+            self.dispatch(id, Some(peer))?;
+            if self.entries.get(&id).is_none_or(|row| row.proof.is_none()) {
+                return Err(404);
+            }
+            return Ok((200, Value::Null));
+        }
         let b = self.actors.binding();
         self.adapter.live("grant", b.route_id)?;
         match r.path.as_str() {
@@ -132,7 +166,10 @@ impl Exchange {
             });
         }
         self.actors.check(peer, event.work(), Event)?;
-        let mut access = self.actors.access(item.clone());
+        let mut access = self
+            .actors
+            .access(item.clone())
+            .managed(&*self.control, self.revision);
         self.adapter.live("grant", id)?;
         self.db
             .ingest(&mut access, Fault::Normal)
@@ -142,41 +179,103 @@ impl Exchange {
             proof: None,
             lease: None,
         });
-        self.dispatch(id)?;
+        self.dispatch(id, None)?;
         Ok((202, json!({"delivery_id":id})))
     }
 
-    fn dispatch(&mut self, id: Uuid) -> Result<()> {
+    // Only the private receiver channel can establish absence or confirm an
+    // expired lease's receipt. The operator cannot supply evidence or a result.
+    fn retry_lookup(&mut self, id: Uuid) -> Reply {
+        let entry = self.entries.get_mut(&id).ok_or(404u16)?;
+        let lease = entry.lease.as_ref().ok_or(404u16)?;
+        self.adapter.live("grant", id)?;
+        let guard = self.control.fence(self.revision)?;
+        self.adapter.send(json!({"op":"lookup","id":id}))?;
+        drop(guard);
+        let evidence = self.adapter.answer::<Option<Evidence>>()?.ok_or(404u16)?;
+        self.adapter.live("grant", id)?;
+        let mut access = self
+            .actors
+            .access(entry.item.clone())
+            .managed(&*self.control, self.revision);
+        match evidence {
+            Evidence::Receipt(p) => {
+                self.db
+                    .confirm_lookup(&mut access, lease, &p)
+                    .map_err(storage)?;
+                entry.proof = Some(p);
+                entry.lease = None;
+                Ok((200, Value::Null))
+            }
+            Evidence::Absent(absence) if absence.absent == id => {
+                let state = self.db.reconcile(&mut access).map_err(storage)?;
+                if matches!(state, State::Retrying | State::Held) {
+                    entry.lease = None;
+                }
+                // The request has not dispatched anything. Never skip backoff.
+                Err(404)
+            }
+            _ => Err(404),
+        }
+    }
+
+    fn dispatch(&mut self, id: Uuid, initiating_retry: Option<&Peer>) -> Result<()> {
         let entry = self.entries.get_mut(&id).ok_or(404u16)?;
         if entry.proof.is_some() {
             return Ok(());
         }
-        let mut access = self.actors.access(entry.item.clone());
+        let access = self.actors.access(entry.item.clone());
         self.adapter.live("grant", id)?;
+        self.control.check(self.revision)?;
         let operation = if entry.lease.is_some() {
             // A failed reply may have followed an irreversible receiver commit.
             // Ask for the authenticated receipt only. Never replay on uncertainty.
             "lookup"
         } else {
-            if self.db.status(&entry.item).map_err(storage)? != State::Queued {
+            if !matches!(
+                self.db.status(&entry.item).map_err(storage)?,
+                State::Queued | State::Retrying
+            ) {
                 return Ok(());
-            }
-            match self.db.claim(&mut access) {
-                Ok(lease) => entry.lease = Some(lease),
-                Err(Error::Held) => return Ok(()),
-                Err(e) => return Err(storage(e)),
             }
             "dispatch"
         };
         self.adapter.live("grant", id)?;
-        let proof = self
-            .adapter
-            .ask::<Option<Proof>>(json!({"op":operation,"id":id}))?
-            .ok_or(503u16)?;
+        if operation == "dispatch" {
+            // PostgreSQL may wait for a connection or a lease row. Take the
+            // management fence at commit, after those waits, so a direct pause
+            // or revocation can proceed while the claim is blocked.
+            let mut claim_access = self
+                .actors
+                .access(entry.item.clone())
+                .managed(&*self.control, self.revision);
+            let claim = if initiating_retry.is_some() {
+                self.db.claim_for_retry(&mut claim_access)
+            } else {
+                self.db.claim(&mut claim_access)
+            };
+            match claim {
+                Ok(lease) => entry.lease = Some(lease),
+                Err(Error::Held) => return Ok(()),
+                Err(e) => return Err(storage(e)),
+            }
+        }
+        let guard = self.control.fence(self.revision)?;
+        if let Some(peer) = initiating_retry {
+            // The operator may expire after the database claim. Check the
+            // exact initiating identity again under the send fence.
+            if self.actors.identify(peer)? != 3 {
+                return Err(404);
+            }
+        }
+        self.adapter.send(json!({"op":operation,"id":id}))?;
+        drop(guard);
+        let proof = self.adapter.answer::<Option<Proof>>()?.ok_or(503u16)?;
         if entry.item.proof(proof.status).map_err(storage)? != proof {
             return Err(422);
         }
         self.adapter.live("grant", id)?;
+        let mut access = access.managed(&*self.control, self.revision);
         let lease = entry.lease.as_ref().ok_or(503u16)?;
         entry.proof = Some(
             self.db
@@ -201,7 +300,7 @@ impl Exchange {
         let entry = self.entries.get(&id).ok_or(404u16)?;
         self.actors.check(peer, entry.item.event.work(), Receipt)?;
         if entry.lease.is_some() {
-            self.dispatch(id)?;
+            self.dispatch(id, None)?;
         }
         let entry = self.entries.get(&id).ok_or(404u16)?;
         if entry.proof.as_ref() != Some(&proof) {
@@ -210,7 +309,12 @@ impl Exchange {
         self.adapter.live("grant", id)?;
         let state = self
             .db
-            .reconcile(&mut self.actors.access(entry.item.clone()))
+            .reconcile(
+                &mut self
+                    .actors
+                    .access(entry.item.clone())
+                    .managed(&*self.control, self.revision),
+            )
             .map_err(storage)?;
         if state == State::Acknowledged {
             let next = self.entries.values().find(|candidate| {
@@ -218,7 +322,7 @@ impl Exchange {
                     && entry.item.sequence.checked_add(1) == Some(candidate.item.sequence)
             });
             if let Some(successor) = next {
-                self.dispatch(successor.item.event.delivery_id)?;
+                self.dispatch(successor.item.event.delivery_id, None)?;
             }
         }
         Ok((204, Value::Null))
@@ -259,11 +363,13 @@ impl Exchange {
                 },
             )
             .map_err(|_| 404u16)?;
+        let mut a = a.managed(&*self.control, self.revision);
         self.db.consume(&mut a, q.request_id).map_err(storage)?;
-        let result = self
-            .adapter
-            .ask::<Option<Answer>>(json!({"op":"read","id":id,"request_id":q.request_id}))?
-            .ok_or(404u16)?;
+        let guard = self.control.fence(self.revision)?;
+        self.adapter
+            .send(json!({"op":"read","id":id,"request_id":q.request_id}))?;
+        drop(guard);
+        let result = self.adapter.answer::<Option<Answer>>()?.ok_or(404u16)?;
         if result.request_id != q.request_id
             || result.packet.is_empty()
             || result.packet.len() % 2 != 0
@@ -283,10 +389,22 @@ impl Exchange {
 
 fn run() -> Option<()> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
-    let (gateway, actors) = policy::bootstrap(&listener)?;
+    let management = TcpListener::bind(("127.0.0.1", 0)).ok()?;
+    let (gateway, actors) = policy::bootstrap(&listener, &management)?;
+    actors
+        .check(&actors.peers[0], actors.discovery(), Capabilities)
+        .ok()?;
+    let actors = Arc::new(actors);
+    let gateway = Arc::new(gateway);
+    let control = Arc::new(Control::new(actors.clone())?);
+    let server = control.clone();
+    let tls = gateway.clone();
     let db = Ledger::create(&actors.peers[3], &actors.peers[4]).ok()?;
+    std::thread::spawn(move || server.serve(management, tls));
     let mut exchange = Exchange {
         actors,
+        control: control.clone(),
+        revision: 0,
         db,
         adapter: Adapter(std::time::Instant::now()),
         entries: BTreeMap::new(),
@@ -296,8 +414,16 @@ fn run() -> Option<()> {
             continue;
         };
         exchange.adapter = Adapter(deadline);
-        let response = wire::parse(&mut stream).and_then(|r| exchange.handle(&peer, r));
-        let _ = wire::reply(&mut stream, response);
+        let ticket = control.begin().ok();
+        let request = wire::parse(&mut stream);
+        let retry = request.as_ref().is_ok_and(|r| r.path == control::RETRY);
+        let response = request.and_then(|r| {
+            exchange.actors.identify(&peer)?;
+            exchange.revision = ticket.ok_or(404u16)?;
+            control.check(exchange.revision)?;
+            exchange.handle(&peer, r)
+        });
+        control.release(&peer, ticket, retry, response, &mut stream);
     }
     Some(())
 }

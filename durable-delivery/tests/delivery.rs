@@ -1190,3 +1190,55 @@ fn dd4_resume_cannot_publish_if_either_signer_is_revoked_while_waiting() {
         assert_eq!(db.status(&a.item).unwrap(), State::Queued);
     }
 }
+
+#[test]
+fn adm3_restore_decisions_are_redacted_and_outside_the_snapshot() {
+    let actors = Actors::fresh();
+    let db = actors.db();
+    let mut a = actors.grant(event(1));
+    db.ingest(&mut a, Normal).unwrap();
+    let backup = db.backup().unwrap();
+    assert!(db
+        .restore(&backup, &actors.editor, &actors.approver)
+        .is_err());
+    let next = Actors::fresh();
+    db.restore(&backup, &next.editor, &next.approver).unwrap();
+    let trail = db.recovery_audit().unwrap();
+    assert_eq!(trail.len(), 2);
+    for (row, expected) in trail.iter().zip(["denied", "allowed"]) {
+        assert_eq!(row["operation"], "restore");
+        assert_eq!(row["outcome"], expected);
+        assert_eq!(row["role"], "recovery");
+        assert_eq!(row.as_object().unwrap().len(), 7);
+        for field in [
+            "time",
+            "run",
+            "role",
+            "revision",
+            "operation",
+            "outcome",
+            "counts",
+        ] {
+            assert!(row.get(field).is_some());
+        }
+    }
+}
+
+#[test]
+fn adm3_unrecordable_restore_retires_authority() {
+    let old = Actors::fresh();
+    let db = old.db();
+    let mut a = old.grant(event(1));
+    queued(&db, &mut a);
+    let backup = db.backup().unwrap();
+    for _ in 0..63 {
+        assert!(db.restore(&backup, &old.editor, &old.approver).is_err());
+    }
+    let next = Actors::fresh();
+    db.restore(&backup, &next.editor, &next.approver).unwrap();
+    let mut b = next.grant(event(1));
+    assert!(db.restore(&backup, &next.editor, &next.approver).is_err());
+    assert!(db.compare().is_err());
+    assert!(db.resume(&mut b, &next.approver).is_err());
+    assert!(db.claim(&mut b).is_err());
+}
