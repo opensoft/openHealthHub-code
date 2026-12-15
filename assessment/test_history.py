@@ -305,7 +305,8 @@ class Receipt(unittest.TestCase):
             comparison = dict.fromkeys(assess.CAPABILITIES[1:6], "constant")
             with patch.object(instance.history, "exercise", return_value=(comparison, 36),
                               side_effect=assess.Refused("control-history") if stage == "history" else None), \
-                    patch.object(consent.Reader, "measure_link_loss", return_value=1):
+                    patch.object(consent.Reader, "measure_link_loss", return_value=1), \
+                    patch.object(instance.time, "monotonic_ns", side_effect=(0, 2_000_000, 5_000_000)):
                 worker = instance.controls([first, second], Mock(), "client")
             result = source.result_summary({**summary, **worker})
             self.assertNotIn("discard", str(result))
@@ -316,7 +317,7 @@ class Receipt(unittest.TestCase):
             self.assertNotIn("permission", report["milliseconds"])
             if stage == "permission":
                 self.assertEqual(report["results"]["permission"][1], "transport")
-                self.assertEqual(report["milliseconds"], {"link": 1, "baseline": 0})
+                self.assertEqual(report["milliseconds"], {"link": 1, "baseline": 2})
                 self.assertEqual(report["results"]["finality"], ("unsupported", "constant"))
 
     def test_three_clocks(self):

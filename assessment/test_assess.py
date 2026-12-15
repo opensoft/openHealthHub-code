@@ -72,26 +72,45 @@ class Observer(unittest.TestCase):
                 self.a.observe(self.bound, lambda: self.bound, self.get, "Condition", "fact", "visit")
             self.get.return_value[key] = {"reference": "Patient/a" if key == "subject" else "Encounter/visit"}
 
+    def test_provenance_requires_expected_encounter(self):
+        target = dict(self.get.return_value, meta={"versionId": "2"})
+        ref = "Condition/fact/_history/2"
+        record = {"resourceType": "Provenance", "id": "p", "target": [{"reference": ref}]}
+        self.get.side_effect = [target, record]
+        with self.assertRaisesRegex(self.a.Refused, "^reference$"):
+            self.a.observe(self.bound, lambda: self.bound, self.get, "Provenance", "p", ref)
+        self.get.assert_not_called()
+
     def test_ambiguous_provenance(self):
-        target = {"resourceType": "Condition", "id": "fact", "subject": {"reference": "Patient/a"},
-                  "meta": {"versionId": "2"}}
+        target = dict(self.get.return_value, meta={"versionId": "2"})
         ref = "Condition/fact/_history/2"
         record = {"resourceType": "Provenance", "id": "p", "target": [{"reference": ref}]}
         self.get.side_effect = [target, record]
         self.assertEqual(self.a.observe(self.bound, lambda: self.bound, self.get,
-                                        "Provenance", "p", ref), record)
+                                        "Provenance", "p", ref, encounter="visit"), record)
         self.get.reset_mock()
         self.get.side_effect = [target, dict(record, target=record["target"] * 2)]
         with self.assertRaises(self.a.Refused):
-            self.a.observe(self.bound, lambda: self.bound, self.get, "Provenance", "p", ref)
+            self.a.observe(self.bound, lambda: self.bound, self.get, "Provenance", "p", ref,
+                           encounter="visit")
         self.assertEqual(self.get.call_count, 2)
 
     def test_provenance_requires_verified_patient_target(self):
-        self.get.return_value = {"resourceType": "Provenance", "id": "p",
-                                 "target": [{"reference": "Condition/fact/_history/2"}]}
-        with self.assertRaises(self.a.Refused):
-            self.a.observe(self.bound, lambda: self.bound, self.get, "Provenance", "p",
-                           "Condition/fact/_history/2")
+        ref = "Condition/fact/_history/2"
+        target = dict(self.get.return_value, meta={"versionId": "2"})
+        wrong = ({"resourceType": "Provenance"}, {"subject": {"reference": "Patient/b"}},
+                 {"meta": {"versionId": "1"}}, {"encounter": {"reference": "Encounter/other"}},
+                 {"encounter": None})
+        for change in wrong:
+            with self.subTest(change=change):
+                row = dict(target, **change)
+                if row["encounter"] is None:
+                    del row["encounter"]
+                read = Mock(return_value=row)
+                with self.assertRaisesRegex(self.a.Refused, "^reference$"):
+                    self.a.observe(self.bound, lambda: self.bound, read, "Provenance", "p", ref,
+                                   encounter="visit")
+                read.assert_called_once_with(AUDIENCE + "/Condition/fact")
 
     def test_uncertain_grant(self):
         with self.assertRaisesRegex(self.a.Refused, "^binding$"):
@@ -205,15 +224,22 @@ class Reporting(unittest.TestCase):
             self.a.report({}, {"link": "private"}, False)
 
     def test_no_completion_from_generic_results(self):
-        rows = {k: ("supported", "distinct") for k in self.a.CAPABILITIES}
-        self.assertFalse(self.a.report(rows, {"link": 1, "permission": 2}, True)["complete"])
+        rows, clocks = self.complete_controls()
+        for capability in self.a.CAPABILITIES[1:6]:
+            with self.subTest(capability=capability):
+                generic = {**rows, capability: ("supported", "distinct")}
+                self.assertFalse(self.a.report(generic, clocks, True)["complete"])
 
-    def test_cleanup_blocks_completion(self):
+    def complete_controls(self):
         results = dict.fromkeys(self.a.CAPABILITIES[1:6], ("unsupported", "constant"))
         results.update(identity=("supported", "distinct"), permission=("supported", "denied"),
                        link=("supported", "denied"))
         clocks = {"link": 1, "permission": 2, "baseline": 3}
         self.assertTrue(self.a.report(results, clocks, True)["complete"])
+        return results, clocks
+
+    def test_cleanup_blocks_completion(self):
+        results, clocks = self.complete_controls()
         self.assertFalse(self.a.report(results, clocks, False)["complete"])
 
     def test_interruption(self):
