@@ -50,10 +50,10 @@ class ReleaseBoundary(unittest.TestCase):
 class AssessmentControls(unittest.TestCase):
     def test_preflight_binds_each_probe_and_cleanup_at_creation(self):
         pending = []
-        with patch.object(source, "guarded", side_effect=lambda *pair: pending.append(pair)):
-            source.preflight()
-        self.assertEqual(len(pending), 2)
         with patch.object(source, "probe_image") as probe, patch.object(source, "removed") as remove:
+            with patch.object(source, "guarded", side_effect=lambda *pair: pending.append(pair)):
+                source.preflight()
+            self.assertEqual(len(pending), 2)
             for launch, cleanup in reversed(pending):
                 launch()
                 cleanup()
