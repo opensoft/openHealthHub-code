@@ -40,10 +40,30 @@ class Boundary(unittest.TestCase):
         for status, body in ((400, denial), (400, {}), (200, None), (500, denial)):
             self.send.side_effect = [(200, json.dumps(self.condition), ""), (status, json.dumps(body), "")]
             if status == 400 and body == denial:
-                self.assertEqual(self.reader.probe(), (self.condition, None))
+                self.assertEqual(self.reader.probe(), (self.condition, consent.Provenance.SCOPE_DENIED))
             else:
                 with self.assertRaises(assess.Refused):
                     self.reader.probe()
+
+    def test_mismatches_checked_locally_for_each_authorized_pair(self):
+        from unittest.mock import patch
+        import history
+        other = consent.Reader(consent.Grant("b", "second", time.monotonic() + 60),
+                               Mock(), encounter="f", assertion="j")
+        visit = dict(resourceType="Encounter", id="e", subject={"reference": "Patient/a"})
+        args = (self.reader, other, visit, self.condition)
+        self.assertEqual(history.reject_mismatches(*args), 3)
+        self.send.assert_not_called()
+        other.transport.assert_not_called()
+        for i in range(3):
+            outcomes = [False] * 3
+            outcomes[i] = True
+            with patch.object(assess, "belongs", side_effect=outcomes):
+                with self.assertRaisesRegex(assess.Refused, "reference"):
+                    history.reject_mismatches(*args)
+        other.end()
+        with self.assertRaisesRegex(assess.Refused, "binding"):
+            history.reject_mismatches(*args)
 
     def test_no_misattribution(self):
         for change in (dict(id="j"), dict(subject={"reference": "Patient/b"}),
@@ -141,17 +161,31 @@ class Comparisons(unittest.TestCase):
         self.assertEqual(result["provenance"], "unavailable")
         self.assertEqual(result["correction"], "constant")
 
+    def test_repeated_patient_refusal_requires_every_observation(self):
+        refused = consent.Provenance.SCOPE_DENIED
+        trial = [replace(row, actor=refused) for row in self.sequence]
+        control = [replace(row, actor=refused) for row in self.control]
+        self.assertEqual(self.h.compare(trial, control)["provenance"], "patient-scope-denied")
+        for rows in (trial, control):
+            for i, sample in enumerate(rows):
+                rows[i] = replace(sample, actor=None)
+                with self.assertRaises(assess.Refused):
+                    self.h.compare(trial, control)
+                rows[i] = sample
+
     def test_source_order_and_unchanged_reader(self):
         from unittest.mock import patch
         readers, events = [Mock(), Mock()], []
         samples = iter(zip(self.sequence, self.control))
         pairs = iter(row for pair in samples for row in pair)
 
-        def observe(reader):
+        def observe(reader, other):
+            self.assertIsNot(reader, other)
             events.append(readers.index(reader))
-            return next(pairs)
+            return next(pairs), 3
         with patch.object(self.h, "sample", side_effect=observe), patch.object(assess, "check"):
-            self.h.exercise(readers, events.append)
+            _, count = self.h.exercise(readers, events.append)
+        self.assertEqual(count, 36)
         self.assertEqual(events, [0, 1, "sign", 0, 1, "confirm", 0, 1, "correct", 0, 1, 0, 1,
                                   "withdraw", 0, 1])
 
@@ -187,6 +221,15 @@ class Receipt(unittest.TestCase):
         docker.assert_not_called()
         self.assertTrue(archive.open.return_value.closed)
 
+    def test_refusal_reason_is_scoped_to_unproven_provenance(self):
+        row = ("unproven", "patient-scope-denied")
+        report = assess.report({"provenance": row}, {}, True)
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["results"]["provenance"], row)
+        for key in set(assess.CAPABILITIES) - {"provenance"}:
+            with self.assertRaises(assess.Refused):
+                assess.report({key: row}, {}, True)
+
     def test_stopped_worker_never_discloses_diagnostics(self):
         import source
         from unittest.mock import patch
@@ -201,6 +244,22 @@ class Receipt(unittest.TestCase):
             self.assertEqual(len(result["report"]["results"]), 8)
             self.assertEqual(result["report"]["milliseconds"], {})
 
+    def test_reference_failure_removes_identity_credit(self):
+        import source
+        import instance
+        from unittest.mock import patch
+        summary = dict(installed=True, discovery=True, issuer_verified=True,
+                       denied_without_grant=True, subjects=2, visits=2, registration="registered",
+                       authorized_histories=2, consent="authorized", consent_denied=True)
+        for reason in ("reference", "binding"):
+            with patch.object(instance.history, "exercise", side_effect=assess.Refused(reason)):
+                worker = instance.controls([Mock(), Mock()], Mock(), "client")
+            result = source.result_summary({**summary, **worker})["report"]
+            self.assertEqual(result["results"]["identity"], ("unproven", "ambiguous"))
+            self.assertFalse(result["complete"])
+            self.assertFalse(result["milliseconds"])
+            self.assertNotIn("supported", [item[0] for item in result["results"].values()])
+
     def test_missing_read_and_permission_control(self):
         import source
         import instance
@@ -212,7 +271,7 @@ class Receipt(unittest.TestCase):
         first.permission.side_effect = TimeoutError("discard")
         for stage in ("history", "permission"):
             comparison = dict.fromkeys(assess.CAPABILITIES[1:6], "constant")
-            with patch.object(instance.history, "exercise", return_value=comparison,
+            with patch.object(instance.history, "exercise", return_value=(comparison, 36),
                               side_effect=assess.Refused("control-history") if stage == "history" else None), \
                     patch.object(consent.Reader, "measure_link_loss", return_value=1):
                 worker = instance.controls([first, second], Mock(), "client")
@@ -233,7 +292,7 @@ class Receipt(unittest.TestCase):
         from unittest.mock import patch
         first, other = Mock(), Mock()
         first.permission.return_value = "denied"
-        with patch.object(instance.history, "exercise", return_value={"provenance": "unavailable"}), \
+        with patch.object(instance.history, "exercise", return_value=({"provenance": "unavailable"}, 36)), \
                 patch.object(consent.Reader, "measure_link_loss", return_value=0), \
                 patch.object(instance.time, "monotonic_ns", side_effect=(0, 3000000, 8000000, 13000000)):
             receipt = instance.controls([first, other], Mock(), "client")
@@ -280,13 +339,22 @@ class Receipt(unittest.TestCase):
         summary = dict(installed=True, discovery=True, issuer_verified=True,
                        denied_without_grant=True, subjects=2, visits=2, registration="registered",
                        authorized_histories=2, consent="authorized", consent_denied=True, link_ms=0,
-                       baseline_ms=3, permission_ms=8, decision="denied", assertions=2, targets=2, unaffected=True,
+                       baseline_ms=3, permission_ms=8, decision="denied", assertions=2, targets=2,
+                       unaffected=True, rejected_bindings=36,
                        compared=dict.fromkeys(assess.CAPABILITIES[1:6], "constant"))
         self.assertTrue(source.result_summary(summary)["report"]["complete"])
         rejected = dict(summary, targets=0, compared={**summary["compared"], "provenance": "unavailable"})
         partial = source.result_summary(rejected)["report"]
         self.assertFalse(partial["complete"])
         self.assertEqual(partial["results"]["provenance"], ("unproven", "missing-control"))
+        denied = dict(rejected, compared={**summary["compared"], "provenance": "patient-scope-denied"})
+        partial = source.result_summary(denied)["report"]
+        self.assertFalse(partial["complete"])
+        self.assertEqual(partial["results"]["provenance"], ("unproven", "patient-scope-denied"))
+        for change in (dict(targets=2), dict(rejected_bindings=35), dict(rejected_bindings=36.0),
+                       dict(compared={**denied["compared"], "confirmation": "patient-scope-denied"})):
+            with self.assertRaises(RuntimeError):
+                source.result_summary({**denied, **change})
         for key in summary:
             with self.assertRaises(RuntimeError):
                 source.result_summary({k: v for k, v in summary.items() if k != key})

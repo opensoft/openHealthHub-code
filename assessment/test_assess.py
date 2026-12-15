@@ -342,10 +342,15 @@ class Installation(unittest.TestCase):
             # Pinned surface only. A different signal requires a new comparison.
             self.assertEqual(self.outcome["report"]["results"][key], ("unsupported", "constant"))
 
+    def test_local_mismatches_on_real_observations(self):
+        # Two independently authorized subjects, six paired observations,
+        # each checked for two wrong subjects and a wrong parent encounter.
+        self.assertEqual(self.outcome.get("rejected_bindings"), 36)
+
     def test_patient_provenance_evidence(self):
         report = self.outcome["report"]
         if self.outcome.get("targets") == 0:
-            self.assertEqual(report["results"]["provenance"], ("unproven", "missing-control"))
+            self.assertEqual(report["results"]["provenance"], ("unproven", "patient-scope-denied"))
             self.assertFalse(report["complete"])
         else:
             self.assertEqual(self.outcome.get("targets"), 2)
