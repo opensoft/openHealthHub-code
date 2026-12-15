@@ -121,7 +121,9 @@ def complete(names):
 
 
 def passwords(users):
-    return {user: secrets.token_urlsafe(24) + "a1!" for user in users}
+    if "Administrator" in users:
+        raise ValueError("setup identity must never be mapped")
+    return {user: secrets.token_urlsafe(24) + "a1!" for user in [*users, "Administrator"]}
 
 
 def wait(stream, event, deadline):

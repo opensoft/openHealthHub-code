@@ -149,6 +149,8 @@ def control():
             markers = [b"synthetic-rejected-argument", b'"operation":', b'"delivery_id":']
             markers.extend(value["key"].encode() for value in config.values())
             markers.extend(password.encode() for password in command["passwords"].values())
+            check("Administrator" not in config)
+            update_password("Administrator", command["passwords"]["Administrator"])
             for user in config:
                 frappe.db.set_value("User", user, "enabled", 1)
                 update_password(user, command["passwords"][user])
