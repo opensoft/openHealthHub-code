@@ -68,12 +68,12 @@ scenario("no same-origin replay after redirect", async page => {
 });
 scenario("audit boundaries and invalid field values", async page => {
     const row = {time:1, run:"local", role:"operator", revision:2, operation:"pause", outcome:"allowed", counts:1};
-    let rows = Array(64).fill(row);
+    let rows = new Array(64).fill(row);
     await fixture(page, route => route.fulfill({json:{message:rows}}), "auditor");
     await page.click("#audit");
     assert.equal(await settled(page), "confirmed");
     assert.equal(await page.locator("#rows tr").count(), 64);
-    for (const invalid of [Array(65).fill(row), [row,{...row,role:"admin"}],
+    for (const invalid of [new Array(65).fill(row), [row,{...row,role:"admin"}],
             [row,{...row,operation:"<img src=x>"}]]) {
         rows = invalid;
         await page.click("#audit");

@@ -244,6 +244,32 @@
             publish:"Route published.", pause:"Route paused. Releases are blocked.", resume:"Route resumed."}[op]);
     }
 
+    async function renderSubmission(reply, body, turn, reconcile) {
+        if (turn !== generation) return;
+        if (reply.status === 403) {
+            const reminder = reconcile ? " Reconcile the earlier retry independently." : "";
+            clearSession("refused", "Access refused. Sign in again to check your assignment." + reminder);
+            return;
+        }
+        if (!validReply(reply)) throw new TypeError("Unexpected response status or type");
+        const data = await reply.json();
+        if (turn !== generation) return;
+        result(body.operation, data, body);
+        if (reconcile) status("confirmed", "Route paused. Reconcile the earlier retry independently.");
+    }
+
+    function finishSubmission(turn) {
+        // A pause may supersede the view before the previous retry returns.
+        if (turn === retryInFlight) {
+            retryInFlight = null;
+            if (turn !== generation) controls();
+        }
+        if (turn !== generation) return;
+        pending = "";
+        controls();
+        if (document.activeElement === document.body) el("status").focus();
+    }
+
     async function submit(body) {
         const op = body.operation;
         if (blocked(op) || !roles[userRole]?.includes(op)) return;
@@ -256,17 +282,7 @@
         status("pending", "Waiting for the exchange…");
         try {
             const reply = await request("submit", body, token);
-            if (turn !== generation) return;
-            if (reply.status === 403) {
-                const reminder = reconcile ? " Reconcile the earlier retry independently." : "";
-                clearSession("refused", "Access refused. Sign in again to check your assignment." + reminder);
-                return;
-            }
-            if (!validReply(reply)) throw new TypeError("Unexpected response status or type");
-            const data = await reply.json();
-            if (turn !== generation) return;
-            result(op, data, body);
-            if (reconcile) status("confirmed", "Route paused. Reconcile the earlier retry independently.");
+            await renderSubmission(reply, body, turn, reconcile);
         } catch {
             if (turn !== generation) return;
             clearView();
@@ -276,16 +292,7 @@
                 status("unknown", "Outcome unknown. Review current state and reconcile independently before acting again.");
             }
         } finally {
-            // A pause may supersede the view before the previous retry returns.
-            if (turn === retryInFlight) {
-                retryInFlight = null;
-                if (turn !== generation) controls();
-            }
-            if (turn === generation) {
-                pending = "";
-                controls();
-                if (document.activeElement === document.body) el("status").focus();
-            }
+            finishSubmission(turn);
         }
     }
 
