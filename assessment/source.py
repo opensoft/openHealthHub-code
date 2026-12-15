@@ -55,7 +55,7 @@ def removed(name):
 def payload(data):
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as tar:
-        for name in ("instance.py", "fixture.php", "router.php", "assess.py", "consent.py"):
+        for name in ("instance.py", "fixture.php", "router.php", "assess.py", "consent.py", "history.py"):
             tar.add(HERE / name, arcname=name, recursive=False)
         for name in ("preflight.py", "retention.py"):
             tar.add(HERE.parent / "ci" / name, arcname=name, recursive=False)
@@ -91,13 +91,34 @@ def result_summary(status):
     expected = dict(installed=True, discovery=True, issuer_verified=True, denied_without_grant=True,
                     subjects=2, visits=2, registration="registered", authorized_histories=2,
                     consent="authorized", consent_denied=True)
-    if (not isinstance(status, dict) or set(status) != {*expected, "link_ms"}
+    if not isinstance(status, dict):
+        raise RuntimeError("unexpected-instance-output")
+    extended = set(status) != {*expected, "link_ms"}
+    if extended:
+        expected.update(assertions=2, targets=2, unaffected=True,
+                        compared=dict.fromkeys(assess.CAPABILITIES[1:6], "constant"))
+        if status.get("targets") == 0:
+            expected.update(targets=0)
+            expected["compared"]["provenance"] = "unavailable"
+    fields = {*expected, "link_ms"}
+    if extended:
+        fields.update(("permission_ms", "decision"))
+    if (set(status) != fields
             or any(type(status[k]) is not type(v) or status[k] != v for k, v in expected.items())
             or type(status["link_ms"]) is not int or not 0 <= status["link_ms"] <= 600_000):
         raise RuntimeError("unexpected-instance-output")
     results = {"identity": ("supported", "distinct"), "link": ("supported", "denied")}
-    return {**{k: status[k] for k in expected}, "removed": True,
-            "report": assess.report(results, {"link": status["link_ms"]}, True)}
+    timing = {"link": status["link_ms"]}
+    if extended:
+        verdict, elapsed = assess.loss(True, True, status["unaffected"], status["decision"],
+                                       0, status["permission_ms"])
+        if elapsed is None:
+            raise RuntimeError("unexpected-instance-output")
+        timing["permission"] = elapsed
+        results["permission"] = verdict, "denied" if verdict == "supported" else "still-allowed"
+        results.update({key: ("unsupported", value) for key, value in expected.pop("compared").items()
+                        if value == "constant"})
+    return {**expected, "removed": True, "report": assess.report(results, timing, True)}
 
 
 if __name__ == "__main__":

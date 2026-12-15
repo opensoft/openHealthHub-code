@@ -32,9 +32,17 @@ def require(condition, stage):
         raise assess.Refused(stage)
 
 
+def paths(person):
+    ids = person["patient"], person["visit"], person["assertion"]
+    require(all(assess.valid(key) for key in ids)
+            and assess.valid("Condition-PSK-" + ids[2]), "reference")
+    return {FHIR + "Patient/" + ids[0], FHIR + "Encounter/" + ids[1],
+            FHIR + "Condition/" + ids[2], FHIR + "Provenance/Condition-PSK-" + ids[2]}
+
+
 def allowed_read(path, allowed):
     return path in allowed and re.fullmatch(
-        r"/apis/default/fhir/(Patient|Encounter)/[A-Za-z0-9.-]{1,64}", path) is not None
+        r"/apis/default/fhir/(Patient|Encounter|Condition|Provenance)/[A-Za-z0-9.-]{1,64}", path) is not None
 
 
 def histories(rows):
@@ -158,7 +166,8 @@ def grant(data, expected):
 
 
 class Reader:
-    def __init__(self, token, transport, *, encounter=None):
+    def __init__(self, token, transport, *, encounter=None, assertion=None):
+        self.assertion = assertion
         self.encounter = encounter
         self.token = token
         self.transport = transport
@@ -185,6 +194,45 @@ class Reader:
             del observed
             return (time.monotonic_ns() - started) // 1_000_000
         raise assess.Refused("control")
+
+    def permission(self):
+        """Discard the payload. This decision never returns a usable resource."""
+        assess.check(self.binding, self.current)
+        key = self.binding.subject
+        status, body, _ = self.transport("GET", FHIR + "Patient/" + key, bearer=self.token.bearer)
+        assess.check(self.binding, self.current)
+        if status in (401, 403):
+            return "denied"
+        require(status == 200 and assess.belongs(json.loads(body), "Patient", key, key, None),
+                "permission")
+        return "allowed"
+
+    def probe(self):
+        """Compare a known assertion to a *non-versioned* target only as negative evidence."""
+        def get(url):
+            require(url.startswith(assess.AUDIENCE + "/"), "audience")
+            status, body, _ = self.transport("GET", urlsplit(url).path, bearer=self.token.bearer)
+            if status == 400 and "/Provenance/" in url:
+                denied = "Patient-scoped access to this resource is not permitted."
+                require(json.loads(body) == {"validationErrors": {"patient": denied}}, "provenance")
+                return None
+            require(status == 200, "condition" if "/Condition/" in url else "provenance")
+            row = json.loads(body)
+            require(isinstance(row, dict), "reference")
+            return row
+
+        condition = assess.observe(self.binding, self.current, get,
+                                   "Condition", self.assertion, self.encounter)
+        key = "Condition-PSK-" + self.assertion
+        require(assess.valid(key), "reference")
+        assess.check(self.binding, self.current)
+        source = get(assess.AUDIENCE + "/Provenance/" + key)
+        assess.check(self.binding, self.current)
+        if source is None:
+            return condition, None
+        require(assess.belongs(source, "Provenance", key, self.binding.subject,
+                               "Condition/" + self.assertion), "reference")
+        return condition, source
 
     def read(self, kind, key):
         require((kind == "Patient" and key == self.binding.subject)

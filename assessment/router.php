@@ -17,7 +17,7 @@ if (str_starts_with($path, $prefix)
     require 'authorize.php';
     exit;
 }
-if ($_SERVER['REQUEST_METHOD'] !== 'GET' || !preg_match('~^/apis/default/fhir/(metadata|(Patient|Encounter)/[a-zA-Z0-9.-]+)$~D', $path)) {
+if ($_SERVER['REQUEST_METHOD'] !== 'GET' || !preg_match('~^/apis/default/fhir/(metadata|(Patient|Encounter|Condition|Provenance)/[a-zA-Z0-9.-]{1,64})$~D', $path)) {
     http_response_code(404);
     exit;
 }

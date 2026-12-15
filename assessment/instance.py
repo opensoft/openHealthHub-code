@@ -16,6 +16,7 @@ import time
 sys.path.insert(0, "/tmp")
 import assess
 import consent
+import history
 
 
 def require(ok, stage):
@@ -23,10 +24,10 @@ def require(ok, stage):
         raise SystemExit(stage)
 
 
-def run(*args, stage):
-    proc = sp.run(args, capture_output=True, timeout=150)
-    if stage in (20, 30) and proc.returncode:
-        if 21 <= proc.returncode <= 24 or 60 <= proc.returncode <= 72:
+def run(*args, stage, data=None):
+    proc = sp.run(args, input=data, capture_output=True, timeout=150)
+    if stage in (20, 30, 35) and proc.returncode:
+        if 21 <= proc.returncode <= 51 or 60 <= proc.returncode <= 72:
             raise SystemExit(proc.returncode)
         for index, phrase in enumerate((b"Fatal error", b"Parse error", b"Permission denied",
                                         b"No such file", b"Access denied")):
@@ -124,18 +125,36 @@ def exercise(trust, people, paths):
     readers = []
     for person in people:
         token = consent.authorize(trust, client, person)
-        bound = {consent.FHIR + "Patient/" + person["patient"],
-                 consent.FHIR + "Encounter/" + person["visit"]}
-        reader = consent.Reader(token, consent.transport(trust, bound), encounter=person["visit"])
+        reader = consent.Reader(token, consent.transport(trust, consent.paths(person)),
+                                encounter=person["visit"], assertion=person["assertion"])
         reader.read("Patient", person["patient"])
         reader.read("Encounter", person["visit"])
         readers.append(reader)
     consent.require(readers[0].token.bearer != readers[1].token.bearer, "repeat")
-    # Drop the first binding between a read and potential use. The other remains valid.
-    elapsed = readers[0].measure_link_loss()
-    readers[1].read("Patient", people[1]["patient"])
+    assertions = len({r.assertion for r in readers})
+    consent.require(assertions == 2, "assertions")
+
+    def apply(action, data=None):
+        require(run("php", "/tmp/fixture.php", action, stage=35, data=data) == b"verified", 36)
+
+    compared = history.exercise(readers, apply)
+    # Terminate one link while source access is known to work. A different
+    # patient and still-active link are used for the source permission test.
+    first, other = readers
+    local = consent.Reader(other.token, other.transport, encounter=other.encounter)
+    elapsed = local.measure_link_loss()
+    other.read("Patient", other.token.subject)
+    first.read("Patient", first.token.subject)
+    apply("revoke", client.encode())
+    started = time.monotonic_ns()
+    decision = first.permission()
+    duration = (time.monotonic_ns() - started) // 1_000_000
+    first.end()
+    other.read("Patient", other.token.subject)
     return dict(observations, authorized_histories=len(readers), consent_denied=denied,
-                consent="authorized", link_ms=elapsed)
+                consent="authorized", link_ms=elapsed, permission_ms=duration, decision=decision,
+                assertions=assertions, targets=0 if compared["provenance"] == "unavailable" else len(readers),
+                unaffected=True, compared=compared)
 
 
 def discover(people):
@@ -146,8 +165,7 @@ def discover(people):
     ctx.load_cert_chain("/tmp/cert", "/tmp/key")
     trust = ssl.create_default_context(cafile="/tmp/cert")
     with http.server.HTTPServer(("127.0.0.1", 9443), Front) as server:
-        server.paths = {consent.FHIR + kind + "/" + person[key]
-                        for person in people for kind, key in (("Patient", "patient"), ("Encounter", "visit"))}
+        server.paths = set().union(*(consent.paths(person) for person in people))
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -211,6 +229,7 @@ if __name__ == "__main__":
             "reference", "transport", "registration", "discovery",
             "issuer", "ungranted", "repeat", "control",
             "unexpected-refresh", "scope-absent", "scope-additional", "clinical-missing",
-            "scope-context",
+            "scope-context", "assertions", "condition", "provenance", "verificationStatus",
+            "code", "agent", "who", "control-history", "initial", "correction", "withdrawal", "permission",
         )
         raise SystemExit(100 + reasons.index(str(exc)) if str(exc) in reasons else 180) from None
