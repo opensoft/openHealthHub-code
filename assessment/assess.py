@@ -174,10 +174,12 @@ REASONS = {"supported": {"distinct", "exact", "denied"},
 def report(results, timing, cleaned):
     if not results.keys() <= set(CAPABILITIES) or not timing.keys() <= {"baseline", "permission", "link"}:
         raise Refused("output")
-    for value in results.values():
-        if (type(value) is not tuple or len(value) != 2
-                or not all(type(v) is str for v in value)
-                or value[1] not in REASONS.get(value[0], ())):
+    for capability, value in results.items():
+        if type(value) is not tuple or len(value) != 2 or not all(type(v) is str for v in value):
+            raise Refused("output")
+        if capability == "provenance" and value == ("unproven", "patient-scope-denied"):
+            continue
+        if value[1] not in REASONS.get(value[0], ()):
             raise Refused("output")
     if any(type(ms) is not int or not 0 <= ms <= 600_000 for ms in timing.values()):
         raise Refused("output")

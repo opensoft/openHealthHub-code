@@ -114,6 +114,9 @@ def result_summary(status):
         raise RuntimeError("unexpected-instance-output")
     legacy = set(status) == {*expected, "link_ms"}
     stopped = status.get("stopped")
+    if stopped == "identity":
+        validate(status, dict(expected, stopped="identity", reason="ambiguous"), set())
+        return interrupted("ambiguous")
     fields = set()
     results = {"identity": ("supported", "distinct")}
     if "stopped" in status:
@@ -127,8 +130,14 @@ def result_summary(status):
         targets = 0 if status.get("targets") == 0 else 2
         compared = dict.fromkeys(assess.CAPABILITIES[1:6], "constant")
         if not targets:
-            compared["provenance"] = "unavailable"
-        expected.update(assertions=2, targets=targets, compared=compared)
+            claims = status.get("compared")
+            if isinstance(claims, dict) and claims.get("provenance") == "patient-scope-denied":
+                compared["provenance"] = "patient-scope-denied"
+                results["provenance"] = ("unproven", "patient-scope-denied")
+            else:
+                compared["provenance"] = "unavailable"
+        # Two histories at six checkpoints, with three independent wrong bindings per read.
+        expected.update(assertions=2, targets=targets, compared=compared, rejected_bindings=2 * 6 * 3)
         results.update({key: ("unsupported", value) for key, value in compared.items()
                         if value == "constant"})
     if stopped in (None, "permission"):

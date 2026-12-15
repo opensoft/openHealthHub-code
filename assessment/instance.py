@@ -151,9 +151,9 @@ def controls(readers, controller, client):
     observed = {}
     stage = "history"
     try:
-        compared = history.exercise(readers, controller)
-        observed.update(assertions=len(readers), compared=compared,
-                        targets=0 if compared["provenance"] == "unavailable" else len(readers))
+        compared, rejected = history.exercise(readers, controller)
+        observed.update(assertions=len(readers), compared=compared, rejected_bindings=rejected,
+                        targets=len(readers) if compared["provenance"] == "constant" else 0)
         stage = "link"
         first, other = readers
         local = consent.Reader(other.token, other.transport, encounter=other.encounter)
@@ -165,14 +165,19 @@ def controls(readers, controller, client):
         started = time.monotonic_ns()
         first.read("Patient", first.token.subject)
         observed["baseline_ms"] = (time.monotonic_ns() - started) // 1_000_000
-        controller("revoke", client.encode())
-        started = time.monotonic_ns()
-        decision = first.permission()
-        elapsed = (time.monotonic_ns() - started) // 1_000_000
-        first.end()
+        try:
+            controller("revoke", client.encode())
+            started = time.monotonic_ns()
+            decision = first.permission()
+            elapsed = (time.monotonic_ns() - started) // 1_000_000
+        finally:
+            first.end()
         other.read("Patient", other.token.subject)
         observed.update(permission_ms=elapsed, decision=decision, unaffected=True)
     except (assess.Refused, OSError, http.client.HTTPException, sp.TimeoutExpired) as exc:
+        if isinstance(exc, assess.Refused) and str(exc) in ("reference", "binding"):
+            # Earlier observations cannot establish identity after a contradiction.
+            return {"stopped": "identity", "reason": "ambiguous"}
         failed = isinstance(exc, assess.Refused) and str(exc) != "transport"
         observed.update(stopped=stage, reason="missing-control" if failed else "transport")
     return observed

@@ -1,5 +1,6 @@
 """Synthetic patient client. State, credentials and source responses stay inside the run."""
 from dataclasses import dataclass, field
+from enum import Enum
 from html.parser import HTMLParser
 from http.cookiejar import CookieJar
 from http.client import HTTPSConnection
@@ -177,6 +178,10 @@ def grant(data, expected):
     return Grant(expected, data["access_token"], time.monotonic() + data["expires_in"])
 
 
+class Provenance(Enum):
+    SCOPE_DENIED = "patient-scope-denied"
+
+
 class Reader:
     def __init__(self, token, transport, *, encounter=None, assertion=None):
         self.assertion = assertion
@@ -215,8 +220,8 @@ class Reader:
         assess.check(self.binding, self.current)
         if status in (401, 403):
             return "denied"
-        require(status == 200 and assess.belongs(decode(body), "Patient", key, key, None),
-                "permission")
+        require(status == 200, "permission")
+        require(assess.belongs(decode(body), "Patient", key, key, None), "reference")
         return "allowed"
 
     def probe(self):
@@ -227,7 +232,7 @@ class Reader:
             if status == 400 and "/Provenance/" in url:
                 denied = "Patient-scoped access to this resource is not permitted."
                 require(decode(body) == {"validationErrors": {"patient": denied}}, "provenance")
-                return None
+                return Provenance.SCOPE_DENIED
             require(status == 200, "condition" if "/Condition/" in url else "provenance")
             row = decode(body)
             require(isinstance(row, dict), "reference")
@@ -240,8 +245,8 @@ class Reader:
         assess.check(self.binding, self.current)
         source = get(assess.AUDIENCE + "/Provenance/" + key)
         assess.check(self.binding, self.current)
-        if source is None:
-            return condition, None
+        if source is Provenance.SCOPE_DENIED:
+            return condition, source
         require(assess.belongs(source, "Provenance", key, self.binding.subject,
                                "Condition/" + self.assertion), "reference")
         return condition, source

@@ -2,7 +2,7 @@
 from dataclasses import dataclass, replace
 
 import assess
-from consent import require
+from consent import Provenance, require
 
 
 @dataclass(frozen=True)
@@ -12,7 +12,7 @@ class Sample:
     verification: str
     version: str
     code: str
-    actor: tuple[str, ...] | None
+    actor: tuple[str, ...] | Provenance | None
 
 
 def coding(condition, key):
@@ -33,14 +33,37 @@ def marker(condition):
     return field["text"][-1]
 
 
-def sample(reader):
+def reject_mismatches(reader, other, encounter, condition):
+    """Recheck only the returned references. Never send a mismatched request."""
+    assess.check(reader.binding, reader.current)
+    assess.check(other.binding, other.current)
+    subject = reader.binding.subject
+    alternate = other.binding.subject
+    require(subject != alternate and reader.encounter != other.encounter, "reference")
+    matches = (
+        assess.belongs(encounter, "Encounter", reader.encounter, alternate, None),
+        assess.belongs(condition, "Condition", reader.assertion, alternate, reader.encounter),
+        assess.belongs(condition, "Condition", reader.assertion, subject, other.encounter),
+    )
+    require(all(match is False for match in matches), "reference")
+    return len(matches)
+
+
+def sample(reader, other):
     encounter = reader.read("Encounter", reader.encounter)
     condition, provenance = reader.probe()
-    actor = organization(provenance) if provenance is not None else None
+    rejected = reject_mismatches(reader, other, encounter, condition)
+    if provenance is Provenance.SCOPE_DENIED:
+        actor = provenance
+    else:
+        require(isinstance(provenance, dict), "provenance")
+        actor = organization(provenance)
+    result = Sample(encounter.get("status"), encounter.get("meta", {}).get("versionId"),
+                    coding(condition, "verificationStatus"), condition.get("meta", {}).get("versionId"),
+                    marker(condition), actor)
     assess.check(reader.binding, reader.current)
-    return Sample(encounter.get("status"), encounter.get("meta", {}).get("versionId"),
-                  coding(condition, "verificationStatus"), condition.get("meta", {}).get("versionId"),
-                  marker(condition), actor)
+    assess.check(other.binding, other.current)
+    return result, rejected
 
 
 def organization(provenance):
@@ -72,18 +95,24 @@ def compare(trial, control):
     # Verification changes on retraction. The assertion version stays
     # constant and cannot identify which revisions were retired.
     compared = dict.fromkeys(assess.CAPABILITIES[1:6], "constant")
-    if actor is None:
+    if actor is Provenance.SCOPE_DENIED:
+        compared["provenance"] = actor.value
+    elif actor is None:
         compared["provenance"] = "unavailable"
     return compared
 
 
 def exercise(readers, apply):
     trial, control = [], []
+    rejected = 0
+    first, second = readers
     for action in (None, "sign", "confirm", "correct", None, "withdraw"):
         if action:
             apply(action)
-        trial.append(sample(readers[0]))
-        control.append(sample(readers[1]))
+        for reader, other, rows in ((first, second, trial), (second, first, control)):
+            row, count = sample(reader, other)
+            rows.append(row)
+            rejected += count
     for reader in readers:
         assess.check(reader.binding, reader.current)
-    return compare(trial, control)
+    return compare(trial, control), rejected
