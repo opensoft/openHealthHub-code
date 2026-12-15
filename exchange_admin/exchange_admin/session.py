@@ -57,11 +57,15 @@ def after_request(request, response):
     from frappe.sessions import get_csrf_token
     if (SCOPE.get() is not None and request.path == LOGIN and response is not None
             and response.status_code == 200 and frappe.session.user != "Guest"):
+        from .screen import identify
+        identify(frappe.session.user)
         response.headers["X-Frappe-CSRF-Token"] = get_csrf_token()
         response.headers["Cache-Control"] = "no-store"
 
 
 def post(binding, path, body):
+    from .screen import sending
+    sending()
     connection = HTTPConnection("127.0.0.1", binding["port"], timeout=4)
     try:
         connection.request("POST", path, json.dumps({"user": binding["user"], "body": body}),
@@ -160,4 +164,5 @@ def protect(application, config):
         except Exception:
             response = Response(b"", status=403, headers={"Cache-Control": "no-store"})
         return response(env, start)
-    return wrapped
+    from .screen import surface
+    return surface(wrapped)
