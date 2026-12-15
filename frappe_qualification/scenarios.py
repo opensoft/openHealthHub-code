@@ -3,11 +3,12 @@ from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from http.cookies import SimpleCookie
 import json
+import time
 import unittest
 from uuid import uuid4
 
 from test_administration import command, FIELDS
-from test_exchange import EVENT, RECEIPT, STATUS, proof
+from test_exchange import EVENT, RECEIPT, STATUS, READ, proof, request
 
 RPC = "/api/method/"
 CLIENT = RPC + "exchange_admin.api.submit"
@@ -153,6 +154,7 @@ class Installed(unittest.TestCase):
         self.controller.fault = "lost"
         self.assertIsNone(self.editor.call("review"))
         self.assertEqual(self.other.call("review"), second)
+        self.controller.site("workers")
 
     def test_approval(self):
         draft = self.editor.call("draft", revision=0)
@@ -183,17 +185,41 @@ class Installed(unittest.TestCase):
 
     def test_outage(self):
         self.active()
+        def accept(pilot, kind):
+            item = pilot.adapter.event(kind)
+            self.assertEqual(pilot.api("publisher", EVENT, item)[0], 202)
+            self.assertEqual(pilot.api("recipient", RECEIPT, proof(item))[0], 204)
+            return item
+
+        self.q.approve_fixture()
+        for kind in ("final", "correction", "withdrawal"):
+            accept(self.q, kind)
+        accept(self.p, "final")
+        current = accept(self.p, "correction")
         self.controller.site("stop")
         with self.assertRaises(OSError):
             self.operator.call("pause")
-        paused = command(self.p, "operator", "pause")[1]
+        original = self.b.call
+        stopped = []
+
+        def late(**args):
+            value = original(**args)
+            if args["op"] == "read":
+                stopped.append(command(self.p, "operator", "pause")[1])
+            return value
+
+        self.b.call = late
+        self.assertEqual(self.p.api("recipient", READ, request(current)), (404, None))
+        self.assertEqual(len(stopped), 1)
+        paused = stopped[0]
         self.assertEqual(paused["state"], "paused")
         self.assertEqual(self.p.api("publisher", EVENT, self.b.event("withdrawal"))[0], 404)
+        self.assertEqual(self.b.dispatches, 2)
         self.controller.site("start")
         self.assertEqual(self.editor.call("review"), paused)
         self.assertIsNone(self.operator.call("resume", **approval(paused)))
         self.assertEqual(self.approver.call("resume", **approval(paused))["state"], "active")
-        self.assertEqual(self.other.call("review")["state"], "disabled")
+        self.assertEqual(self.other.call("review")["state"], "active")
 
     def test_retry(self):
         self.active()
@@ -205,6 +231,10 @@ class Installed(unittest.TestCase):
         active = self.approver.call("resume", **approval(paused))
         rev = active["revision"]
         self.assertIsNone(self.operator.call("retry", revision=rev, delivery_id=str(uuid4())))
+        self.q.approve_fixture()
+        foreign = self.controller.queued(self.q)
+        self.assertIsNone(self.operator.call("retry", revision=rev, delivery_id=foreign["delivery_id"]))
+        self.assertEqual(self.q.adapter.dispatches, 0)
         self.assertEqual(self.b.dispatches, 0)
         self.assertEqual(self.operator.call("retry", revision=rev, delivery_id=key), {"outcome":"allowed"})
         self.assertIsNone(self.operator.call("retry", revision=rev, delivery_id=key))
@@ -219,6 +249,51 @@ class Installed(unittest.TestCase):
         self.assertEqual(self.p.api("publisher", STATUS + change["delivery_id"])[1]["state"], "held")
         self.assertEqual(self.b.dispatches, 2)
 
+    def test_exhausted(self):
+        state = self.active()
+        event = self.b.event()
+        key = event["delivery_id"]
+        original = self.b.call
+        attempts = []
+        known = None
+
+        def missing(**args):
+            if args["op"] == "lookup":
+                return known
+            if args["op"] == "dispatch":
+                attempts.append(args["id"])
+                return None
+            return original(**args)
+
+        self.b.call = missing
+        def retry():
+            return self.operator.call("retry", revision=state["revision"], delivery_id=key)
+
+        self.assertEqual(self.p.api("publisher", EVENT, event)[0], 503)
+        self.assertIsNone(retry())
+        for backoff in (2, 4, None):
+            time.sleep(30.2)
+            known = {"absent": key}
+            self.assertIsNone(retry())
+            status = self.p.api("publisher", STATUS + key)[1]["state"]
+            self.assertEqual(status, "retrying" if backoff else "held")
+            if backoff:
+                time.sleep(backoff + .2)
+                known = None
+                self.assertIsNone(retry())
+        self.assertIsNone(retry())
+        self.assertEqual(attempts, [key]*3)
+        self.assertEqual(self.b.dispatches, 0)
+
+    def test_logins_are_independent(self):
+        logins = list(self.controller.credentials)
+        for i, user in enumerate(logins):
+            wrong = self.controller.credentials[logins[i-1]]
+            with self.assertRaises(AssertionError):
+                Browser(user, wrong)
+        self.assertEqual(self.controller.forwarded, 0)
+        self.assertIsNotNone(self.approver.call("review"))
+
     def test_uncertain(self):
         self.controller.fault = "lost"
         self.assertIsNone(self.editor.call("draft", revision=0))
@@ -227,6 +302,9 @@ class Installed(unittest.TestCase):
         self.controller.fault = "invalid"
         self.assertIsNone(self.editor.call("review"))
         self.assertEqual(self.controller.forwarded, 2)
+        self.controller.fault = "delay"
+        self.assertIsNone(self.editor.call("review"))
+        self.assertEqual(self.controller.forwarded, 3)
         self.assertEqual(self.editor.call("review"), self.observe())
 
     def test_audit(self):
@@ -240,7 +318,9 @@ class Installed(unittest.TestCase):
         for row in rows:
             self.assertEqual(set(row), FIELDS)
         self.denied({"operation":"review","fault":CANARY}, self.editor.headers)
-        self.controller.site("inspect")
+        self.controller.fault = "invalid"
+        self.assertIsNone(self.editor.call("review"))
+        self.controller.site("inspect", digest=self.observe()["digest"])
 
     def test_retired(self):
         self.assertIsNotNone(self.editor.call("review"))

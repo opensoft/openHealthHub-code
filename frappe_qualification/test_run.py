@@ -73,6 +73,22 @@ class Entry(unittest.TestCase):
         self.assertEqual(len(set(values.values())), 5)
         self.assertFalse(set(values.values()) & set(run.passwords(users).values()))
 
+    def test_disclosure_probe(self):
+        self.assertTrue((HERE / "inspection.py").exists(), "no cache and database inspection")
+        from inspection import clean
+        for value in (b"rejected-argument", b"unexpected-channel", b"raw-management"):
+            with self.assertRaises(ValueError):
+                clean([b"safe", b"prefix " + value], [value])
+        clean([b"aggregate"], [b"forbidden"])
+
+    def test_worker_reuse(self):
+        self.assertTrue((HERE / "inspection.py").exists(), "no reused-worker observation")
+        from inspection import workers
+        for observed in ([], [1], [1,2,3]):
+            with self.assertRaises(ValueError):
+                workers(observed)
+        workers([1,1,2])
+
     def test_pinned(self):
         run = self.launcher()
         self.assertEqual(run.IMAGE, "sha256:70f4af2fbc88f86ea40b1e984c5685a709fe62e06b793f1f688846ae226ef711")
