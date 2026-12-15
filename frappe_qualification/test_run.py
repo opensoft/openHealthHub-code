@@ -56,6 +56,16 @@ class Entry(unittest.TestCase):
             thread.join(timeout=2)
         self.assertEqual(len(out[0]), len(json.dumps(frame))+1)
 
+    def test_normal_removal_waits_for_daemon(self):
+        from unittest.mock import Mock
+        run = self.launcher()
+        proc = Mock()
+        proc.wait.return_value = 0
+        with patch.object(run, "listed", side_effect=[True, False]), patch("time.sleep"), \
+                patch.object(run, "output", return_value="b"*64) as command:
+            run.cleanup([("web", proc)])
+            command.assert_not_called()
+
     def test_both_removals_checked(self):
         run = self.launcher()
         self.assertTrue(hasattr(run, "cleanup"), "missing paired cleanup")
