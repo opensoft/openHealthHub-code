@@ -192,7 +192,6 @@ def registration():
     """Only the disposable controller registers the public standalone client."""
     return {"application_type": "public", "client_name": "Disposable read assessment",
             "redirect_uris": [ORIGIN + "/callback"],
-            "token_endpoint_auth_method": "none",
             "scope": " ".join(["openid", "api:fhir", "launch/patient", *sorted(SCOPES)])}
 
 
@@ -210,3 +209,36 @@ def registration_result(code, data):
     if code == 400 and data.get("error") == "invalid_scope":
         return "scope-refused"
     return "rejected" if 400 <= code < 500 else "unavailable"
+
+
+def verified_issuer(metadata):
+    return (isinstance(metadata, dict) and metadata.get("issuer") == ISSUER
+            and metadata.get("authorization_endpoint") == ISSUER + "/authorize"
+            and metadata.get("token_endpoint") == ISSUER + "/token"
+            and metadata.get("registration_endpoint") == ISSUER + "/registration")
+
+
+def consent_request(client):
+    from base64 import urlsafe_b64encode
+    from hashlib import sha256
+    from secrets import token_urlsafe
+
+    verifier = token_urlsafe(48)
+    challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).decode().rstrip("=")
+    return ({"response_type": "code", "client_id": client, "aud": AUDIENCE,
+             "redirect_uri": ORIGIN + "/callback", "scope": registration()["scope"],
+             "state": token_urlsafe(32), "nonce": token_urlsafe(32),
+             "code_challenge": challenge, "code_challenge_method": "S256"}, verifier)
+
+
+def accept(path):
+    if path.split("?")[0] == "/oauth2/default/authorize":
+        return "text/html"
+    return "application/json" if path.startswith("/oauth2/") else "application/fhir+json"
+
+
+def login_redirect(status, location):
+    path = "/oauth2/default/provider/login"
+    if status == 307 and location in (path, ORIGIN + path):
+        return "interaction-required"
+    return "redirect-unverified"

@@ -83,15 +83,19 @@ def exercise(path):
         status = json.loads(result.stdout)
     except ValueError:
         raise RuntimeError("unexpected-instance-output") from None
-    flags = ("installed", "discovery", "denied_without_grant")
-    if (not isinstance(status, dict) or set(status) != {*flags, "subjects", "visits", "registration"}
+    flags = ("installed", "discovery", "denied_without_grant", "issuer_verified")
+    if (not isinstance(status, dict) or set(status) != {*flags, "subjects", "visits", "registration", "consent", "consent_http"}
+            or type(status["consent_http"]) is not int or not 0 <= status["consent_http"] < 600
+            or status["consent"] not in ("unavailable", "interaction-required", "issuer-mismatch",
+                                         "rejected", "redirect-unverified")
             or status["registration"] not in assess.REGISTRATION
             or any(type(status[key]) is not bool for key in flags)
             or any(type(status[k]) is not int or status[k] not in range(3)
                    for k in ("subjects", "visits"))):
         raise RuntimeError("unexpected-instance-output")
     status["removed"] = True
-    status["report"] = assess.report({"identity": ("unproven", "no-grant")}, {}, True)
+    reason = "no-grant" if status["issuer_verified"] else "missing-control"
+    status["report"] = assess.report({"identity": ("unproven", reason)}, {}, True)
     return status
 
 

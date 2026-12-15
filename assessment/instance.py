@@ -12,6 +12,7 @@ import subprocess as sp
 import sys
 import threading
 import time
+from urllib.parse import urlencode, urlsplit
 
 sys.path.insert(0, "/tmp")
 import assess
@@ -67,18 +68,24 @@ class Front(http.server.BaseHTTPRequestHandler):
         self.forward(body)
 
     def do_GET(self):
-        if self.path not in ("/apis/default/fhir/metadata", self.server.patient_path):
+        if urlsplit(self.path).path not in ("/apis/default/fhir/metadata", self.server.patient_path,
+                                           "/oauth2/default/.well-known/openid-configuration",
+                                           "/oauth2/default/authorize"):
             self.send_error(404)
             return
         self.forward(None)
 
     def forward(self, body):
         with contextlib.closing(http.client.HTTPConnection("127.0.0.1", 9080, timeout=15)) as client:
-            client.request(self.command, self.path, body=body, headers={"Content-Type": "application/json", "Host": "127.0.0.1:9443",
-                                                      "Accept": "application/json" if body else "application/fhir+json"})
+            headers = {"Host": "127.0.0.1:9443", "Accept": assess.accept(self.path)}
+            if body:
+                headers["Content-Type"] = "application/json"
+            client.request(self.command, self.path, body=body, headers=headers)
             response = client.getresponse()
             data = response.read(2_000_000)
             self.send_response(response.status)
+            if response.getheader("Location"):
+                self.send_header("Location", response.getheader("Location"))
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -96,17 +103,23 @@ def discover(patient):
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
 
-        def get(resource):
+        def get(path):
             connection = http.client.HTTPSConnection("127.0.0.1", 9443, context=trust, timeout=20)
             with contextlib.closing(connection):
-                connection.request("GET", "/apis/default/fhir/" + resource)
+                connection.request("GET", path)
                 response = connection.getresponse()
-                return response.status, response.read(2_000_000)
+                return response.status, response.read(2_000_000), response.getheader("Location", "")
 
-        code, body = get("metadata")
+        code, body, _ = get("/apis/default/fhir/metadata")
         require(code == 200, {400: 41, 401: 42, 403: 43, 404: 44, 500: 45}.get(code, 46))
         require(json.loads(body).get("resourceType") == "CapabilityStatement", 47)
-        code, _ = get("Patient/" + patient)
+        code, _, _ = get("/apis/default/fhir/Patient/" + patient)
+        status, configuration, _ = get("/oauth2/default/.well-known/openid-configuration")
+        metadata = json.loads(configuration) if status == 200 else {}
+        verified = assess.verified_issuer(metadata)
+        if not verified:
+            server.shutdown()
+            return code in (401, 403), "unavailable", False, "issuer-mismatch", 0
         with contextlib.closing(http.client.HTTPSConnection("127.0.0.1", 9443,
                                                           context=trust, timeout=20)) as client:
             client.request("POST", "/oauth2/default/registration", json.dumps(assess.registration()),
@@ -117,8 +130,19 @@ def discover(patient):
             except ValueError:
                 result = {}
             registration = assess.registration_result(reply.status, result)
+        consent = "unavailable"
+        status = 0
+        if registration == "registered":
+            request, _ = assess.consent_request(result["client_id"])
+            status, data, location = get("/oauth2/default/authorize?" + urlencode(request))
+            if status == 200 and any(tag in data.lower() for tag in (b"<form", b"login", b"sign in")):
+                consent = "interaction-required"
+            elif 300 <= status < 400:
+                consent = assess.login_redirect(status, location)
+            elif 400 <= status < 500:
+                consent = "rejected"
         server.shutdown()
-        return code in (401, 403), registration
+        return code in (401, 403), registration, verified, consent, status
 
 
 def main():
@@ -148,10 +172,15 @@ def main():
     subjects, visits = json.loads(rows)
     require(visits == 2 and len(set(subjects)) == 2 and all(assess.valid(u) for u in subjects), 31)
     web = start("php", "-S", "127.0.0.1:9080", "/tmp/router.php")
-    ready(web, lambda: socket.create_connection(("127.0.0.1", 9080), 1), 32)
-    denied, registration = discover(subjects[0])
+    def listening():
+        with socket.create_connection(("127.0.0.1", 9080), 1):
+            return True
+
+    ready(web, listening, 32)
+    denied, registration, issuer_verified, consent, consent_http = discover(subjects[0])
     print(json.dumps(dict(installed=True, subjects=2, visits=2, discovery=True,
-                          denied_without_grant=denied, registration=registration)))
+                          denied_without_grant=denied, registration=registration,
+                          issuer_verified=issuer_verified, consent=consent, consent_http=consent_http)))
 
 
 if __name__ == "__main__":
