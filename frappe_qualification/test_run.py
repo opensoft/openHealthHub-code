@@ -15,6 +15,64 @@ class Entry(unittest.TestCase):
         import run
         return run
 
+    def test_require_every_success(self):
+        run = self.launcher()
+        self.assertTrue(hasattr(run, "complete"), "no named result check")
+        self.assertTrue(run.complete(list(run.CASES)))
+        for names in (list(run.CASES)[1:], list(run.CASES) + ["extra"], list(run.CASES) * 2):
+            self.assertFalse(run.complete(names))
+
+    def test_partial_message_expires(self):
+        import os
+        import threading
+        from types import SimpleNamespace
+        run = self.launcher()
+        r, w = os.pipe()
+        with os.fdopen(r, "rb", buffering=0) as source, os.fdopen(w, "wb", buffering=0) as sink:
+            sink.write(b'1')
+            done = threading.Timer(.2, sink.write, args=[b'\n'])
+            done.start()
+            try:
+                with self.assertRaises(RuntimeError):
+                    run.receive(SimpleNamespace(stdout=source), .04)
+            finally:
+                done.join()
+
+    def test_large_frame(self):
+        import os
+        import threading
+        import json
+        from types import SimpleNamespace
+        run = self.launcher()
+        r, w = os.pipe()
+        os.set_blocking(w, False)
+        frame = {"value": "x"*200000}
+        out = []
+        with os.fdopen(r, "rb") as source:
+            thread = threading.Thread(target=lambda: out.append(source.readline()))
+            thread.start()
+            with os.fdopen(w, "wb", buffering=0) as sink:
+                run.send(SimpleNamespace(stdin=sink), frame)
+            thread.join(timeout=2)
+        self.assertEqual(len(out[0]), len(json.dumps(frame))+1)
+
+    def test_both_removals_checked(self):
+        run = self.launcher()
+        self.assertTrue(hasattr(run, "cleanup"), "missing paired cleanup")
+        with patch.object(run, "removed", side_effect=[RuntimeError(), None]) as checked:
+            with self.assertRaises(RuntimeError):
+                run.cleanup([("web", None), ("hub", None)])
+        self.assertEqual(checked.call_count, 2)
+
+    def test_credential_separation(self):
+        run = self.launcher()
+        self.assertTrue(hasattr(run, "passwords"), "all actors share one password")
+        users = ["a", "b", "c", "d", "e"]
+        values = run.passwords(users)
+        self.assertEqual(set(values), set(users))
+        self.assertEqual(len(set(values.values())), 5)
+        self.assertFalse(set(values.values()) & set(run.passwords(users).values()))
+
     def test_pinned(self):
         run = self.launcher()
         self.assertEqual(run.IMAGE, "sha256:70f4af2fbc88f86ea40b1e984c5685a709fe62e06b793f1f688846ae226ef711")
