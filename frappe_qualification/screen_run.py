@@ -1,0 +1,226 @@
+"""Offline three-process screen qualification. No site or credential arguments."""
+import base64
+from contextlib import contextmanager
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import subprocess as sp
+import sys
+import tempfile
+import uuid
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import run
+
+IMAGE = "sha256:02bbb2155cd7109e3e9c741941097ed1608cf8b6fa44ee2595896da2bdc1f471"
+CACHE = Path.home() / ".cache/openhealthhub-008"
+DIGESTS = {
+    "driver": "257b0e29fb807039d3d67fe7c9188a2b9696403c57821b10cb6c8d635e39789a",
+    "policy": "cc3e61cabda6bbc1e53e54d27ba4d55a9d3be829b6dd1a596f4a7b31b1cc7849",
+    "derived": "8c2830720316af9db07c4564a5665dd761947c0d6dd17953e68faf1366491762",
+}
+CASES = {"test_role_and_session", "test_session_retirement", "test_approval", "test_stale",
+         "test_retry_and_pause", "test_exhausted", "test_outage", "test_ambiguous",
+         "test_cross_tenant", "test_audit"}
+
+
+def complete(result):
+    return (result["count"] == len(CASES) == len(result["passed"])
+            and set(result["passed"]) == CASES and not result["failed"])
+
+
+def verified(key, data):
+    if sha256(data).hexdigest() != DIGESTS[key]:
+        raise ValueError("unverified browser input")
+    return data
+
+
+def source(key, name):
+    p = CACHE / name
+    if p.is_symlink() or CACHE.is_symlink() or not p.is_file():
+        raise ValueError("missing local input")
+    return verified(key, p.read_bytes())
+
+
+def inputs(profile):
+    driver = source("driver", "playwright-core-1.62.0.tgz")
+    policy = json.loads(source("policy", "seccomp_profile.json"))
+    # Only the nested user namespace can have chroot authority.
+    # The outer container still drops every capability.
+    rule, = [r for r in policy["syscalls"] if r["names"] == ["chroot"]]
+    rule["includes"] = {}
+    encoded = json.dumps(policy, sort_keys=True, separators=(",", ":")).encode()
+    profile.write_bytes(verified("derived", encoded))
+    return driver
+
+
+def sandboxed(parent, children):
+    def safe(row):
+        return row["uid"] > 0 and not row["caps"] and row["nnp"] == 1 and row["mode"] == 2
+    return bool(children) and safe(parent) and all(
+        safe(row) and row["depth"] > parent["depth"] and row["filters"] > parent["filters"]
+        for row in children)
+
+
+# Read kernel state outside the browser driver. Chromium rewrites child argv.
+PROCESSES = """
+from pathlib import Path
+import json
+rows = []
+for p in Path('/proc').glob('[0-9]*'):
+    try:
+        if (p/'comm').read_text().strip() != 'chrome':
+            continue
+        flags = (p/'cmdline').read_bytes().replace(bytes([0]),b' ').split()
+        data = dict(line.split(':', 1) for line in (p/'status').read_text().splitlines())
+        if data['State'].split()[0] == 'Z':
+            continue
+        if not flags or b'--no-sandbox' in flags:
+            raise ValueError('unverified browser')
+    except (FileNotFoundError, ProcessLookupError):
+        continue
+    role = next((x.split(b'=')[1].decode() for x in flags if x.startswith(b'--type=')), 'parent')
+    rows.append(dict(role=role, uid=min(map(int,data['Uid'].split())), caps=int(data['CapEff'],16),
+                     nnp=int(data['NoNewPrivs']), mode=int(data['Seccomp']),
+                     depth=len(data['NSpid'].split()), filters=int(data['Seccomp_filters'])))
+print(json.dumps(rows))
+"""
+
+
+def observe(name):
+    rows = json.loads(run.output("docker", "exec", name, "python3", "-IB", "-c", PROCESSES))
+    parent, = [r for r in rows if r["role"] == "parent"]
+    if not sandboxed(parent, [r for r in rows if r["role"] == "renderer"]):
+        raise RuntimeError("renderer containment unverified")
+
+
+def browser_args(cid, profile):
+    return [*run.COMMON, "--network=container:" + cid, "--user=1000:1000",
+            "--security-opt", "seccomp=" + str(profile), "--memory=2g", "--memory-swap=2g",
+            "--shm-size=384m", "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=768m,mode=1777",
+            "-e", "HOME=/tmp", "-e", "XDG_CACHE_HOME=/tmp/cache", "--workdir=/tmp"]
+
+
+@contextmanager
+def runtimes(name):
+    active = dict.fromkeys([name, name + "-web", name + "-browser"])
+    try:
+        yield active
+    finally:
+        run.cleanup(list(reversed(active.items())))
+
+
+BOOT = """
+import sys, os, io, tarfile
+from pathlib import Path
+os.umask(0o077)
+payload = sys.stdin.buffer
+with tarfile.open(fileobj=io.BytesIO(payload.read(3070084)),mode='r:gz') as tar:
+    tar.extractall('/tmp',filter='data')
+Path('browser.js').write_bytes(payload.read(int(os.environ['SCRIPT_SIZE'])))
+os.execlp('node','node','browser.js')
+"""
+
+
+def browser(active, name, cid, driver, profile):
+    script = (HERE / "browser.js").read_bytes()
+    args = browser_args(cid, profile)
+    proc = active[name] = sp.Popen([*args, "--name", name, "--label", "ohh.007="+name,
+        "-e", "SCRIPT_SIZE="+str(len(script)), "-i", IMAGE, "timeout", "-s", "KILL", "600",
+        "python3", "-IBu", "-c", run.gate() + "\n" + BOOT],
+        stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL)
+    proc.stdin.write(driver + script)
+    proc.stdin.flush()
+    # The inherited gate prints its own receipts before the JSON protocol.
+    if b"Loopback verified" not in proc.stdout.readline() or b"boundaries verified" not in proc.stdout.readline():
+        raise RuntimeError("browser preflight")
+    if run.receive(proc, 50) != "sandbox":
+        raise RuntimeError("browser startup")
+    observe(name)
+    return proc
+
+
+def relay(hub, site, driver, name):
+    if run.receive(site, 240) != "installed":
+        raise RuntimeError("site installation")
+    print("Installed Frappe with independent sandboxed browser", flush=True)
+    run.send(hub, "installed")
+    passed = []
+    while True:
+        request = run.receive(hub)
+        if "results" in request:
+            observe(name)
+            result = request["results"]
+            if result["passed"] != passed or not complete(result):
+                raise RuntimeError("incomplete browser acceptance")
+            return
+        if "case" in request:
+            case = request["case"]
+            if case not in CASES or case in passed:
+                raise RuntimeError("invalid receipt")
+            print(case, "passed" if request["ok"] else "failed", flush=True)
+            if request["ok"]:
+                passed.append(case)
+            else:
+                run.diagnostic(request.get("where"))
+            run.send(hub, "received")
+        elif "browser" in request:
+            run.send(driver, request)
+            reply = run.receive(driver, 45)
+            if "failure" in reply:
+                print("Browser assertion line", int(reply["failure"]), "status", int(reply["status"]), flush=True)
+            if request["browser"] == "login" and "ok" in reply:
+                observe(name)
+            run.send(hub, reply.get("ok", reply))
+        else:
+            site_request(site, hub, request)
+
+
+def site_request(site, hub, request):
+    if request.get("action") == "reset":
+        request["passwords"] = run.passwords(request["users"])
+    run.send(site, request)
+    response = run.receive(site)
+    if response != "ok":
+        run.diagnostic(response)
+        raise RuntimeError("site control failed")
+    run.send(hub, request.get("passwords", "ok"))
+
+
+def main():
+    if sys.argv[1:]:
+        raise SystemExit("no external inputs")
+    name = "ohh-008-" + uuid.uuid4().hex
+    sys.path.insert(0, str(run.ROOT / "ci"))
+    import delivery
+    with tempfile.TemporaryDirectory() as tmp, runtimes(name) as active:
+        profile = Path(tmp) / "seccomp.json"
+        driver = inputs(profile)
+        image = delivery.build("exchange")
+        delivery.preflight(image)
+        run.preflight()
+        script = "screen_cases.py"
+        tests = run.upload([HERE / n for n in ("controller.py", "scenarios.py", "inspection.py")])
+        tests[script] = base64.b64encode((HERE / script).read_bytes()).decode()
+        hub = active[name] = run.launch(run.HUB, image, name, "python3", tests, script)
+        if run.receive(hub) != "ready":
+            raise RuntimeError("observer")
+        cid = run.output("docker", "inspect", "-f", "{{.Id}}", name)
+        if not re.fullmatch("[0-9a-f]{64}", cid):
+            raise RuntimeError("invalid network owner")
+        files = run.upload(run.CLIENT + [HERE / "site.py", HERE / "inspection.py"])
+        files["retention.py"] = base64.b64encode(run.gate().encode()).decode()
+        web = name + "-web"
+        site = active[web] = run.launch([*run.WEB, "--network=container:"+cid],
+            run.IMAGE, web, "env/bin/python", files, "site.py")
+        client = browser(active, name + "-browser", cid, driver, profile)
+        relay(hub, site, client, name + "-browser")
+    if any(proc.returncode for proc in active.values()):
+        raise RuntimeError("unclean runtime exit")
+    print("Installed screen cases", len(CASES), "failed 0. All three runtimes removed.")
+
+
+if __name__ == "__main__":
+    main()

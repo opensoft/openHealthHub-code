@@ -66,6 +66,8 @@ async function login(q) {
     page.on("response", r => {
         if (r.headers()["cache-control"] !== "no-store") problem = true;
     });
+    const probe = await context.request.get(url, {maxRedirects:0});
+    if (probe.status() !== 200) throw new Error("screen status " + probe.status());
     const entry = await page.goto(url);
     assert.equal(entry.status(), 200);
     assert.ok(entry.headers()["content-security-policy"].includes("frame-ancestors 'none'"));
@@ -238,7 +240,8 @@ async function main() {
         try { send({ok:await action(request)}); }
         catch (error) {
             const where = String(error.stack).match(/browser\.js:(\d+)/);
-            send({failure:where ? Number(where[1]) : 0});
+            const code = /^screen status ([0-9]{3})$/.exec(error.message);
+            send({failure:where ? Number(where[1]) : 0, status:code ? Number(code[1]) : 0});
         }
     }
     await browser.close();

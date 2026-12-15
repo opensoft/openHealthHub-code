@@ -49,6 +49,20 @@ class Launcher(unittest.TestCase):
         self.assertEqual(names, self.launch.CASES)
         self.assertEqual(len(names), 10)
 
+    def test_observe_retired_process_without_hiding_live_failure(self):
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp) / "17"
+            proc.mkdir()
+            (proc / "comm").write_text("chrome")
+            (proc / "cmdline").write_bytes(b"")
+            source = self.launch.PROCESSES.replace("'/proc'", repr(tmp))
+            for state, code in [("Z (zombie)", 0), ("R (running)", 1)]:
+                (proc / "status").write_text("State:\t" + state + "\n")
+                result = subprocess.run([sys.executable, "-IB", "-c", source], capture_output=True)
+                self.assertEqual(result.returncode, code, result.stderr)
+
     def test_private_browser_settings(self):
         args = self.launch.browser_args("abc", Path("/tmp/policy"))
         for flag in ("--cap-drop=ALL", "--security-opt=no-new-privileges",
