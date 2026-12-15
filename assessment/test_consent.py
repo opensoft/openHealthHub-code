@@ -73,6 +73,15 @@ class Consent(unittest.TestCase):
         with self.assertRaises(assess.Refused):
             self.auth.consent_form(form.replace('value="r"', 'value="c"') + "</form>", False)
 
+        categories = ["http://hl7.org/fhir/us/core/CodeSystem/condition-category|health-concern","http://terminology.hl7.org/CodeSystem/condition-category|encounter-diagnosis","http://terminology.hl7.org/CodeSystem/condition-category|problem-list-item"]
+        name = "grant[patient-Condition][categories][]"
+        fields = [f'<input type="checkbox" name="{name}" value="{c}" checked>' for c in categories]
+        data = self.auth.consent_form(form + "".join(fields) + "</form>", False)
+        self.assertEqual(data[name], categories)
+        for subset in (fields[:2], fields + fields[:1], [fields[0].replace("health-concern", "other"), *fields[1:]]):
+            with self.assertRaises(assess.Refused):
+                self.auth.consent_form(form + "".join(subset) + "</form>", False)
+
     def test_bearer_is_bound_to_the_generated_patient(self):
         good = dict(patient="alpha", scope=assess.registration()["scope"],
                     token_type="Bearer", access_token="synthetic", expires_in=60)
@@ -85,12 +94,67 @@ class Consent(unittest.TestCase):
             with self.assertRaises(assess.Refused):
                 self.auth.grant({**good, **change}, "alpha")
 
+    def test_openemr_response_scopes(self):
+        clinical = set(assess.SCOPES)
+        fields = clinical | {"openid", "launch/patient", "nonce"}
+        data = dict(patient="alpha", token_type="Bearer", access_token="fixture", expires_in=60)
+        for expected in (fields, fields - {"nonce"}):
+            self.assertEqual(self.auth.grant(dict(data, scope=" ".join(expected)), "alpha").subject,
+                             "alpha")
+        for drift in (fields | {"offline_access"}, fields - {"patient/Condition.r"},
+                      fields | {"api:oemr"}, fields | {"patient/Patient.rs"},
+                      fields | {"patient/Patient.c"}, fields | {"user/Encounter.r"}):
+            with self.assertRaises(self.auth.assess.Refused):
+                self.auth.grant(dict(data, scope=" ".join(drift)), "alpha")
+
+    def test_link_ends_after_success_before_use(self):
+        token = self.auth.grant(dict(patient="alpha", scope=assess.registration()["scope"],
+                                    token_type="Bearer", access_token="synthetic", expires_in=60),
+                                "alpha")
+        send = Mock(return_value=(200, b'{"resourceType":"Patient","id":"alpha"}', ""))
+        reader = self.auth.Reader(token, send)
+        self.assertGreaterEqual(reader.measure_link_loss(), 0)
+        send.assert_called_once()
+        self.assertIsNone(reader.current())
+
     def test_duplicate_or_incomplete_history_is_rejected(self):
         for rows in ([], [("a", "e")], [("a", "e"), ("a", "f")],
                      [("a", "e"), ("b", "e")], [("a", "e"), ("b", "../f")]):
             with self.assertRaises(assess.Refused):
                 self.auth.histories(rows)
         self.auth.histories([("a", "e"), ("b", "f")])
+
+    def test_read_is_bound_to_one_known_encounter_before_io(self):
+        token = self.auth.grant(dict(patient="alpha", scope=assess.registration()["scope"],
+                                    token_type="Bearer", access_token="fixture", expires_in=30),
+                                "alpha")
+        send = Mock(return_value=(200, b'{"resourceType":"Encounter","id":"other",'
+                                      b'"subject":{"reference":"Patient/alpha"}}', ""))
+        reader = self.auth.Reader(token, send)
+        reader.encounter = "first"
+        for resource, key in (("Encounter", "other"), ("Patient", "bravo")):
+            with self.assertRaises(assess.Refused):
+                reader.read(resource, key)
+        send.assert_not_called()
+
+    def test_expiry_during_get_prevents_use(self):
+        from unittest.mock import patch
+        with patch.object(self.auth.time, "monotonic", side_effect=[0, 29, 30]):
+            token = self.auth.grant(dict(patient="alpha", scope=assess.registration()["scope"],
+                                        token_type="Bearer", access_token="fixture", expires_in=30),
+                                    "alpha")
+            send = Mock(return_value=(200, b'{"resourceType":"Patient","id":"alpha"}', ""))
+            reader = self.auth.Reader(token, send)
+            with self.assertRaises(assess.Refused):
+                reader.read("Patient", "alpha")
+            send.assert_called_once()
+
+    def test_bearer_never_sent_to_nonresource_endpoint(self):
+        send = self.auth.transport(None, {"/apis/default/fhir/Patient/alpha"})
+        with self.assertRaises(assess.Refused):
+            send("POST", BASE + "/token", {}, bearer="synthetic")
+        with self.assertRaises(assess.Refused):
+            send("GET", "/apis/default/fhir/Patient/bravo", bearer="synthetic")
 
     def test_ended_link_refuses_use(self):
         token = self.auth.grant(dict(patient="alpha", scope=assess.registration()["scope"],
@@ -108,3 +172,31 @@ class Consent(unittest.TestCase):
                      "/apis/default/fhir/Patient/alpha?x=1", BASE + "/token", "/callback"):
             self.assertFalse(self.auth.allowed_read(path, allowed))
         self.assertTrue(self.auth.allowed_read("/apis/default/fhir/Patient/alpha", allowed))
+
+class Summary(unittest.TestCase):
+    def test_unverified_aggregates_cannot_qualify(self):
+        source = importlib.import_module("source")
+        # Refuse evidence that omits the primary observations, swaps their types,
+        # or could disclose a raw value.
+        sample = {"authorized_histories": 2, "consent_denied": True, "link_ms": 0}
+        for extra in ({}, {"subject": "discard"}, {"authorized_histories": 2.0}):
+            with self.assertRaisesRegex(RuntimeError, "^unexpected-instance-output$"):
+                source.result_summary({**sample, **extra})
+
+    def test_distinct_evidence_required(self):
+        source = importlib.import_module("source")
+        summary = dict(installed=True, discovery=True, issuer_verified=True,
+                       denied_without_grant=True, subjects=2, visits=2,
+                       registration="registered", consent="authorized",
+                       authorized_histories=2, consent_denied=True, link_ms=1)
+        for field in summary:
+            with self.assertRaises(RuntimeError):
+                source.result_summary({**summary, field: None})
+        for change in (dict(authorized_histories=1), dict(visits=2.0), dict(consent_denied=False),
+                       dict(issuer_verified=False), dict(link_ms=True), dict(link_ms=-1)):
+            with self.assertRaises(RuntimeError):
+                source.result_summary({**summary, **change})
+        result = source.result_summary(summary)
+        self.assertEqual(result["report"]["results"]["identity"], ("supported", "distinct"))
+        self.assertFalse(result["report"]["complete"])
+        self.assertNotIn("permission", result["report"]["milliseconds"])
