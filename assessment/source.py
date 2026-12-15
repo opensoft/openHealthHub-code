@@ -36,8 +36,12 @@ def open_archive():
         for part in ARCHIVE.parent.parts:
             parent = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
             directories.callback(os.close, parent)
-        fd = os.open(ARCHIVE.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-        return os.fdopen(fd, "rb")
+
+        def opener(name, flags):
+            return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+
+        # FileIO owns the descriptor even if opening a directory fails.
+        return open(ARCHIVE.name, "rb", opener=opener)
 
 
 def release(path):
@@ -281,12 +285,14 @@ def exit_code(outcome):
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1:] == ["--preflight"]:
+        if len(sys.argv) != 2:
+            raise ValueError("usage")
+        if sys.argv[1] == "--preflight":
             preflight()
             print("Assessment preflight passed. Independent expiry (137), normal exit (0) and removal verified.")
             sys.exit(0)
         outcome = exercise(Path(sys.argv[1]))
-    except (IndexError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         raise SystemExit("assessment could not be verified") from None
     print(json.dumps(outcome, sort_keys=True))
     sys.exit(exit_code(outcome))
