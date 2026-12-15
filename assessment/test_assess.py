@@ -219,6 +219,16 @@ class Reporting(unittest.TestCase):
 
 
 class SourceGate(unittest.TestCase):
+    def test_private_session_path(self):
+        from pathlib import Path
+        config = Path(__file__).with_name("instance.py").read_text()
+        self.assertIn("session.save_path=/tmp/sessions", config)
+
+    def test_no_collection_request(self):
+        from pathlib import Path
+        controller = Path(__file__).with_name("instance.py").read_text()
+        self.assertNotIn('get("Patient")', controller)
+
     def test_bad_archive_never_launches(self):
         source = importlib.import_module("source")
         from pathlib import Path
