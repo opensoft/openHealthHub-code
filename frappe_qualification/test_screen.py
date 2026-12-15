@@ -1,0 +1,129 @@
+"""008 launcher evidence and browser boundary regressions."""
+import importlib
+import importlib.util
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(1, str(HERE.parent / "exchange_admin"))
+
+
+def load(case, name):
+    case.assertIsNotNone(importlib.util.find_spec(name), "missing " + name)
+    return importlib.import_module(name)
+
+
+class Launcher(unittest.TestCase):
+    def setUp(self):
+        self.launch = load(self, "screen_run")
+
+    def test_reject_driver_or_profile_drift(self):
+        for key in ("driver", "policy"):
+            with self.assertRaises(ValueError):
+                self.launch.verified(key, b"replacement")
+
+    def test_sandbox_requires_live_nested_filters(self):
+        browser = dict(uid=1000, caps=0, nnp=1, mode=2, depth=1, filters=2)
+        child = dict(browser, depth=3, filters=3)
+        ok = self.launch.sandboxed
+        self.assertTrue(ok(browser, [child]))
+        self.assertFalse(ok(browser, []))
+        for k, v in dict(uid=0, caps=1, nnp=0, mode=0, depth=1, filters=2).items():
+            self.assertFalse(ok(browser, [child, dict(child, **{k: v})]), k)
+        self.assertFalse(ok(dict(browser, uid=0), [child]))
+
+    def test_observer_supports_fresh_real_logins(self):
+        import ast
+        src = ast.parse((HERE / "controller.py").read_text())
+        funcs = {n.name: n for n in ast.walk(src) if isinstance(n, ast.FunctionDef)}
+        self.assertIn("login", [n.arg for n in funcs["reset"].args.args])
+        self.assertIn("cases", [n.arg for n in funcs["main"].args.args])
+
+    def test_named_installed_checks(self):
+        import ast
+        src = ast.parse((HERE / "screen_cases.py").read_text())
+        names = {n.name for n in ast.walk(src) if isinstance(n, ast.FunctionDef) and n.name.startswith("test_")}
+        self.assertEqual(names, self.launch.CASES)
+        self.assertEqual(len(names), 10)
+
+    def test_private_browser_settings(self):
+        args = self.launch.browser_args("abc", Path("/tmp/policy"))
+        for flag in ("--cap-drop=ALL", "--security-opt=no-new-privileges",
+                     "--read-only", "--user=1000:1000", "--network=container:abc"):
+            self.assertIn(flag, args)
+        for flag in ("--privileged", "--ipc=host", "--network=host", "--no-sandbox"):
+            self.assertNotIn(flag, args)
+
+    def test_missing_repeated_or_failed_case_cannot_pass(self):
+        cases = sorted(self.launch.CASES)
+        self.assertGreaterEqual(len(cases), 7)
+        def complete(names, errors):
+            return self.launch.complete(dict(count=len(names), passed=names, failed=errors))
+        self.assertTrue(complete(cases, []))
+        for names in (cases[:-1], cases + ["extra"], cases[:-1] + cases[:1]):
+            self.assertFalse(complete(names, []))
+        self.assertFalse(complete(cases, ["denied"]))
+
+    def test_interrupted_launch_checks_all_three_removals(self):
+        with patch.object(self.launch.run, "cleanup") as cleanup:
+            with self.assertRaises(TimeoutError), self.launch.runtimes("isolated") as active:
+                active["isolated"] = "started"
+                raise TimeoutError
+        cleanup.assert_called_once_with([("isolated-browser", None),
+                                         ("isolated-web", None), ("isolated", "started")])
+
+class Boundary(unittest.TestCase):
+    def setUp(self):
+        self.screen = load(self, "exchange_admin.screen")
+        self.valid = dict(PATH_INFO="/screen/submit", REQUEST_METHOD="POST",
+                          HTTP_HOST="127.0.0.1:8080", HTTP_ORIGIN="http://127.0.0.1:8080",
+                          HTTP_SEC_FETCH_SITE="same-origin", HTTP_SEC_FETCH_MODE="same-origin",
+                          HTTP_SEC_FETCH_DEST="empty", HTTP_COOKIE="sid=abc",
+                          HTTP_X_FRAPPE_CSRF_TOKEN="opaque", CONTENT_TYPE="application/json",
+                          CONTENT_LENGTH="22", QUERY_STRING="")
+
+    def test_scope_and_header_contract(self):
+        boundary = self.screen.adapt
+        good = boundary(self.valid)
+        self.assertEqual(good["PATH_INFO"], "/api/method/exchange_admin.api.submit")
+        self.assertEqual(good["HTTP_COOKIE"], "sid=abc")
+        self.assertNotIn("HTTP_ORIGIN", good)
+        for k, v in dict(HTTP_ORIGIN="https://other.invalid", HTTP_SEC_FETCH_SITE="none",
+                         HTTP_HOST="localhost", HTTP_COOKIE="sid=a; sid=b",
+                         HTTP_X_ROLE="operator", HTTP_AUTHORIZATION="token",
+                         HTTP_X_FRAPPE_CSRF_TOKEN="", HTTP_SEC_FETCH_MODE="navigate",
+                         HTTP_X_FORWARDED_HOST="other", HTTP_SEC_FETCH_DEST="iframe",
+                         PATH_INFO="/screen/other", CONTENT_TYPE="text/plain",
+                         REQUEST_METHOD="GET", QUERY_STRING="role=operator").items():
+            with self.subTest(k=k), self.assertRaises(ValueError):
+                boundary(dict(self.valid, **{k: v}))
+
+    def test_no_missing_origin_or_metadata(self):
+        for k in ("HTTP_ORIGIN", "HTTP_SEC_FETCH_MODE", "HTTP_SEC_FETCH_DEST", "HTTP_SEC_FETCH_SITE"):
+            with self.subTest(k=k), self.assertRaises(ValueError):
+                self.screen.adapt({n: v for n, v in self.valid.items() if n != k})
+
+    def test_second_profile_preserves_session_fields(self):
+        from exchange_admin.session import arguments
+        for payload in (b'{"operation":"review","tenant":"x"}',
+                        b'{"operation":"review","operation":"pause"}',
+                        b'{"operation":"draft","revision":true}'):
+            with self.assertRaises(ValueError):
+                arguments(payload)
+
+    def test_only_mapped_session_can_present_role(self):
+        row = {"user": "alice", "role": "editor"}
+        authorized = self.screen.mapped_role
+        self.assertEqual(authorized("alice", {"alice":row}, {"alice":dict(row)}), "editor")
+        for current in ({}, {"alice":dict(row, user="bob")}, {"alice":dict(row, role="approver")}):
+            self.assertIsNone(authorized("alice", {"alice":row}, current))
+        for role in ("source", "destination", "worker"):
+            denied = {"alice":dict(row, role=role)}
+            self.assertIsNone(authorized("alice", denied, denied))
+
+
+if __name__ == "__main__":
+    unittest.main()
