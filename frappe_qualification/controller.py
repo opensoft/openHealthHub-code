@@ -136,6 +136,14 @@ def main():
             self.passed.append(test._testMethodName)
             super().addSuccess(test)
 
+        def stopTest(self, test):
+            super().stopTest(test)
+            errors = [s for t, s in self.failures + self.errors if t == test]
+            emit({"case": test._testMethodName, "ok": test._testMethodName in self.passed,
+                  "where": errors[0] if errors else ""})
+            if json.loads(sys.stdin.readline()) != "received":
+                raise RuntimeError("case receipt")
+
         def _exc_info_to_string(self, err, test):
             frames = []
             tb = err[2]
@@ -150,7 +158,9 @@ def main():
     try:
         result = Results()
         result.passed = []
-        unittest.defaultTestLoader.loadTestsFromTestCase(Installed).run(result)
+        names = unittest.defaultTestLoader.getTestCaseNames(Installed)
+        names.sort(key=lambda name: (name == "test_exhausted", name != "test_expiry", name))
+        unittest.TestSuite(Installed(name) for name in names).run(result)
         emit({"results": {"count": result.testsRun, "passed": result.passed,
                           "failed": [s for _, s in result.errors + result.failures + result.skipped]}})
     finally:

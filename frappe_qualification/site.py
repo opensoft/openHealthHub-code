@@ -134,6 +134,9 @@ def control():
     for line in sys.stdin:
         command = json.loads(line)
         action = command["action"]
+        # End any snapshot opened by the preceding cache refresh. The web
+        # worker commits its login and management activity independently.
+        frappe.db.commit()
         faults = ("missing", "wrong_user", "wrong_tenant", "wrong_route", "wrong_run", "restore")
         if action in ("reset", "stop", *faults):
             if server:
@@ -157,7 +160,9 @@ def control():
             frappe.db.set_value("User", editor, "enabled", 0)
             frappe.db.commit()
         elif action == "expire":
-            sid = frappe.db.sql("SELECT sid FROM tabSessions WHERE user=%s", (editor,))[0][0]
+            sessions = frappe.db.sql("SELECT sid FROM tabSessions WHERE user=%s FOR UPDATE", (editor,))
+            check(len(sessions) == 1)
+            sid = sessions[0][0]
             frappe.cache.hdel("session", sid)
             frappe.db.sql("UPDATE tabSessions SET lastupdate='2001-01-01' WHERE sid=%s", sid)
             frappe.db.commit()

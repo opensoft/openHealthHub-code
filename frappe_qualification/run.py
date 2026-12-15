@@ -176,7 +176,13 @@ def cleanup(pairs):
         except (OSError, sp.SubprocessError):
             errors.append("client")
         try:
-            if proc and listed(name):
+            try:
+                removed(name)
+                continue
+            except RuntimeError:
+                if proc is None:
+                    raise
+            if listed(name):
                 ids = output("docker", "ps", "-aq", "--no-trunc", "--filter",
                              "name=^/" + name + "$", "--filter", "label=ohh.007=" + name)
                 if re.fullmatch("[0-9a-f]{64}", ids):
@@ -233,6 +239,14 @@ def main():
         send(hub, "installed")
         while True:
             request = receive(hub)
+            if "case" in request:
+                if request["case"] not in CASES:
+                    raise RuntimeError("unknown scenario")
+                print(request["case"], "passed" if request["ok"] else "failed", flush=True)
+                if not request["ok"]:
+                    diagnostic(request.get("where"))
+                send(hub, "received")
+                continue
             if "results" in request:
                 result = request["results"]
                 break
