@@ -229,12 +229,45 @@ class SourceGate(unittest.TestCase):
         controller = Path(__file__).with_name("instance.py").read_text()
         self.assertNotIn('get("Patient")', controller)
 
+    def test_discovery_requires_exact_issuer_and_endpoints(self):
+        a = importlib.import_module("assess")
+        metadata = {"issuer": ISSUER, "authorization_endpoint": ISSUER + "/authorize",
+                    "token_endpoint": ISSUER + "/token", "registration_endpoint": ISSUER + "/registration"}
+        self.assertTrue(a.verified_issuer(metadata))
+        for key in metadata:
+            self.assertFalse(a.verified_issuer({**metadata, key: "https://other"}))
+
+    def test_consent_request_bound_to_patient_audience(self):
+        a = importlib.import_module("assess")
+        request, verifier = a.consent_request("test-client")
+        self.assertEqual(request["aud"], AUDIENCE)
+        self.assertEqual(request["redirect_uri"], a.ORIGIN + "/callback")
+        self.assertEqual(request["scope"], a.registration()["scope"])
+        self.assertEqual(request["code_challenge_method"], "S256")
+        self.assertNotIn(verifier, request.values())
+        self.assertNotEqual(request["state"], a.consent_request("test-client")[0]["state"])
+
+    def test_consent_uses_browser_media_type(self):
+        a = importlib.import_module("assess")
+        self.assertEqual(a.accept("/oauth2/default/authorize?x=1"), "text/html")
+        self.assertEqual(a.accept("/oauth2/default/registration"), "application/json")
+        self.assertEqual(a.accept("/apis/default/fhir/metadata"), "application/fhir+json")
+
+    def test_login_redirect_never_grants_access(self):
+        a = importlib.import_module("assess")
+        path = "/oauth2/default/provider/login"
+        for target in (path, a.ORIGIN + path):
+            self.assertEqual(a.login_redirect(307, target), "interaction-required")
+        for target in ("//other" + path, "https://other" + path, path + "/more", "http://127.0.0.1:9443" + path):
+            self.assertEqual(a.login_redirect(307, target), "redirect-unverified")
+
     def test_registration_is_minimal(self):
         a = importlib.import_module("assess")
         request = a.registration()
         self.assertEqual(set(request["scope"].split()), SCOPES | {"openid", "api:fhir", "launch/patient"})
         self.assertEqual(request["redirect_uris"], ["https://127.0.0.1:9443/callback"])
         self.assertEqual(request["application_type"], "public")
+        self.assertNotIn("token_endpoint_auth_method", request)
 
     def test_registration_is_not_authority(self):
         a = importlib.import_module("assess")
@@ -271,8 +304,10 @@ class Installation(unittest.TestCase):
         outcome = source.exercise(Path(os.environ["OPENEMR_ARCHIVE"]))
         self.assertTrue(outcome["installed"])
         self.assertTrue(outcome["discovery"])
+        self.assertTrue(outcome["issuer_verified"])
         self.assertTrue(outcome["denied_without_grant"])
         self.assertEqual(outcome["subjects"], 2)
         self.assertEqual(outcome["visits"], 2)
         self.assertTrue(outcome["removed"])
+        self.assertEqual(outcome["registration"], "registered")
         self.assertTrue(outcome["report"]["complete"], "controlled patient reads incomplete")
