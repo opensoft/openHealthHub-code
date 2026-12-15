@@ -323,3 +323,18 @@ class Installation(unittest.TestCase):
         self.assertTrue(outcome["removed"])
         self.assertEqual(outcome["registration"], "registered")
         self.assertTrue(outcome["report"]["complete"], "controlled patient reads incomplete")
+
+    def test_scoped_clinical_controls(self):
+        self.assertEqual(self.outcome.get("assertions"), 2)
+        self.assertEqual(self.outcome.get("targets"), 2)
+        for key in ("finality", "confirmation", "provenance", "correction", "withdrawal"):
+            # Pinned surface only. A different signal requires a new comparison.
+            self.assertEqual(self.outcome["report"]["results"][key], ("unsupported", "constant"))
+
+    def test_separate_permission_and_link_controls(self):
+        report = self.outcome["report"]
+        self.assertEqual(set(report["milliseconds"]), {"permission", "link"})
+        self.assertEqual(report["results"]["link"], ("supported", "denied"))
+        self.assertIn(report["results"]["permission"],
+                      (("supported", "denied"), ("unsupported", "still-allowed")))
+        self.assertTrue(self.outcome.get("unaffected"))
