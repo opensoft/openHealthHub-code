@@ -1,8 +1,9 @@
 """Only the trusted per-request broker can bind a login to its specific mTLS service."""
 import re
-from uuid import UUID
 
 import frappe
+
+from .session import channel, validate_operation
 
 REVIEW = {"state", "digest", "source", "destination", "revision"}
 FIELDS = {"time", "run", "role", "revision", "operation", "outcome", "counts"}
@@ -60,33 +61,16 @@ def submit(operation, revision=None, digest=None, delivery_id=None):
     """Return no details on missing authority, refused operations or service errors."""
     try:
         user = frappe.session.user
+        if not user or user == "Guest":
+            return None
+        fields = {"operation": operation, "revision": revision,
+                  "digest": digest, "delivery_id": delivery_id}
+        args = validate_operation({k: v for k, v in fields.items() if v is not None})
         if getattr(frappe, "request", None) is not None:
-            from .session import channel
-            fields = {"operation": operation, "revision": revision, "digest": digest, "delivery_id": delivery_id}
-            broker = channel(frappe, {k: v for k, v in fields.items() if v is not None})
+            broker = channel(frappe, args)
         else:
             broker = getattr(frappe.local, "exchange_control", None)
-        if not user or user == "Guest" or broker is None or broker.user != user or operation not in ACTIONS:
-            return None
-        args = {"operation": operation}
-        if operation in ("review", "audit", "pause"):
-            if revision is not None:
-                return None
-        else:
-            if not number(revision):
-                return None
-            args["revision"] = revision
-        if operation in ("publish", "resume"):
-            if not fingerprint(digest):
-                return None
-            args["digest"] = digest
-        elif digest is not None:
-            return None
-        if operation == "retry":
-            if str(UUID(delivery_id)) != delivery_id:
-                return None
-            args["delivery_id"] = delivery_id
-        elif delivery_id is not None:
+        if broker is None or broker.user != user:
             return None
         status, result = broker.send(**args)
         return project(operation, result, revision, digest) if status == 200 else None

@@ -29,7 +29,9 @@ for part in ("sites", "logs"):
 # Only fixed, reviewed sources. No mounts, Git metadata, site or operator inputs.
 CLIENT = [APP / name for name in ("__init__.py", "api.py", "broker.py", "hooks.py",
           "modules.txt", "exchange_admin/__init__.py", "session.py")]
-FILES = [HERE / n for n in ("scenarios.py", "controller.py", "site.py", "inspection.py")] + CLIENT
+CONTROLLER_SCRIPT = "controller.py"
+SITE_SCRIPT = "site.py"
+FILES = [HERE / n for n in ("scenarios.py", CONTROLLER_SCRIPT, SITE_SCRIPT, "inspection.py")] + CLIENT
 BOOT = """
 import sys, os, json, base64, runpy
 from pathlib import Path
@@ -163,37 +165,48 @@ def send(proc, data):
         payload = payload[count:]
 
 
+def finish_client(proc):
+    if proc is None:
+        return
+    proc.stdin.close()
+    try:
+        proc.wait(timeout=12)
+    except sp.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+        raise
+
+
+def finish_runtime(name, proc):
+    try:
+        removed(name)
+        return
+    except RuntimeError:
+        if proc is None:
+            raise
+    # The daemon can finish removal between checks. Only force our own container.
+    if listed(name):
+        ids = output("docker", "ps", "-aq", "--no-trunc", "--filter",
+                     "name=^/" + name + "$", "--filter", "label=ohh.007=" + name)
+        if re.fullmatch("[0-9a-f]{64}", ids):
+            output("docker", "rm", "-f", ids)
+            removed(name)
+            raise RuntimeError("forced cleanup")
+    removed(name)
+
+
 def cleanup(pairs):
-    errors = []
+    failed = False
     for name, proc in pairs:
         try:
-            if proc:
-                proc.stdin.close()
-                try:
-                    proc.wait(timeout=12)
-                except sp.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=5)
-                    errors.append("stuck client")
+            finish_client(proc)
         except (OSError, sp.SubprocessError):
-            errors.append("client")
+            failed = True
         try:
-            try:
-                removed(name)
-                continue
-            except RuntimeError:
-                if proc is None:
-                    raise
-            if listed(name):
-                ids = output("docker", "ps", "-aq", "--no-trunc", "--filter",
-                             "name=^/" + name + "$", "--filter", "label=ohh.007=" + name)
-                if re.fullmatch("[0-9a-f]{64}", ids):
-                    output("docker", "rm", "-f", ids)
-                    errors.append("forced cleanup")
-            removed(name)
+            finish_runtime(name, proc)
         except (RuntimeError, OSError, sp.SubprocessError):
-            errors.append("removal")
-    if errors:
+            failed = True
+    if failed:
         raise RuntimeError("incomplete paired cleanup")
 
 
@@ -209,12 +222,45 @@ def launch(args, image, name, interpreter, files, script):
         raise
 
 
+def report_case(request):
+    if request["case"] not in CASES:
+        raise RuntimeError("unknown scenario")
+    print(request["case"], "passed" if request["ok"] else "failed", flush=True)
+    if not request["ok"]:
+        diagnostic(request.get("where"))
+
+
+def run_cases(hub, app):
+    receipt = receive(app, 240)
+    if receipt != "installed":
+        diagnostic(receipt)
+        raise RuntimeError("installation")
+    print("Installed Frappe and exchange_admin on isolated synthetic site", flush=True)
+    send(hub, "installed")
+    while True:
+        request = receive(hub)
+        if "case" in request:
+            report_case(request)
+            send(hub, "received")
+            continue
+        if "results" in request:
+            return request["results"]
+        if request.get("action") == "reset":
+            request["passwords"] = passwords(request["users"])
+        send(app, request)
+        reply = receive(app)
+        if reply != "ok":
+            diagnostic(reply)
+            raise RuntimeError("site control")
+        send(hub, request.get("passwords", "ok"))
+
+
 def main():
     if sys.argv[1:]:
         raise SystemExit("no external inputs")
-    files = upload(CLIENT + [HERE / "site.py", HERE / "inspection.py"])
+    files = upload(CLIENT + [HERE / SITE_SCRIPT, HERE / "inspection.py"])
     files["retention.py"] = base64.b64encode(gate().encode()).decode()
-    tests = upload([HERE / "controller.py", HERE / "scenarios.py"])
+    tests = upload([HERE / CONTROLLER_SCRIPT, HERE / "scenarios.py"])
     sys.path.insert(0, str(ROOT / "ci"))
     import delivery
     image = delivery.build("exchange")
@@ -223,43 +269,16 @@ def main():
     name = "ohh-007-" + uuid.uuid4().hex
     web = name + "-web"
     hub = app = None
-    result = None
     try:
-        hub = launch(HUB, image, name, "python3", tests, "controller.py")
+        hub = launch(HUB, image, name, "python3", tests, CONTROLLER_SCRIPT)
         if receive(hub) != "ready":
             raise RuntimeError("observer")
         cid = output("docker", "inspect", "-f", "{{.Id}}", name)
         if not re.fullmatch("[0-9a-f]{64}", cid):
             raise RuntimeError("unexpected controller")
         app = launch([*WEB, "--network=container:" + cid], IMAGE, web,
-                     "env/bin/python", files, "site.py")
-        receipt = receive(app, 240)
-        if receipt != "installed":
-            diagnostic(receipt)
-            raise RuntimeError("installation")
-        print("Installed Frappe and exchange_admin on isolated synthetic site", flush=True)
-        send(hub, "installed")
-        while True:
-            request = receive(hub)
-            if "case" in request:
-                if request["case"] not in CASES:
-                    raise RuntimeError("unknown scenario")
-                print(request["case"], "passed" if request["ok"] else "failed", flush=True)
-                if not request["ok"]:
-                    diagnostic(request.get("where"))
-                send(hub, "received")
-                continue
-            if "results" in request:
-                result = request["results"]
-                break
-            if request.get("action") == "reset":
-                request["passwords"] = passwords(request["users"])
-            send(app, request)
-            reply = receive(app)
-            if reply != "ok":
-                diagnostic(reply)
-                raise RuntimeError("site control")
-            send(hub, request.get("passwords", "ok"))
+                     "env/bin/python", files, SITE_SCRIPT)
+        result = run_cases(hub, app)
     finally:
         cleanup([(web, app), (name, hub)])
     if not result or not app or app.returncode or hub.returncode:

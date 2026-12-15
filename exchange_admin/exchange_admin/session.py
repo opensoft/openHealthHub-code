@@ -13,6 +13,10 @@ LOGIN = "/api/method/login"
 LOGOUT = "/api/method/logout"
 SUBMIT = "/api/method/exchange_admin.api.submit"
 SCOPE = ContextVar("exchange_scope", default=None)
+ALLOWED_HEADERS = {
+    "HTTP_HOST", "HTTP_COOKIE", "HTTP_X_FRAPPE_CSRF_TOKEN",
+    "HTTP_ACCEPT_ENCODING", "HTTP_ACCEPT", "HTTP_USER_AGENT", "HTTP_CONNECTION",
+}
 FIELDS = {"review": (), "pause": (), "audit": (), "draft": ("revision",),
           "publish": ("revision", "digest"), "resume": ("revision", "digest"),
           "retry": ("revision", "delivery_id")}
@@ -26,7 +30,11 @@ def unique(pairs):
 
 
 def arguments(data):
-    body = json.loads(data.decode("utf8"), object_pairs_hook=unique)
+    return validate_operation(json.loads(data.decode("utf8"), object_pairs_hook=unique))
+
+
+def validate_operation(body):
+    """Apply the same closed field and value checks before and after Frappe."""
     if type(body) is not dict or type(body.get("operation")) is not str:
         raise ValueError
     fields = FIELDS.get(body["operation"])
@@ -90,53 +98,57 @@ def channel(frappe, args):
                          lambda path, body: post(record, path, body))
 
 
+def read_request(env):
+    path = env["PATH_INFO"]
+    if (path not in (SUBMIT, LOGIN, LOGOUT) or env["REQUEST_METHOD"] != "POST"
+            or env.get("HTTP_HOST") != "127.0.0.1:8080" or env.get("QUERY_STRING")
+            or env.get("CONTENT_TYPE") != "application/json"
+            or any(k.startswith("HTTP_") and k not in ALLOWED_HEADERS for k in env)):
+        raise ValueError
+    size = int(env["CONTENT_LENGTH"])
+    if not 0 < size <= 2048:
+        raise ValueError
+    data = env["wsgi.input"].read(size)
+    if len(data) != size:
+        raise ValueError
+    env["wsgi.input"] = BytesIO(data)
+    return path, request_body(env, path, data)
+
+
+def request_body(env, path, data):
+    if path == LOGIN:
+        body = json.loads(data, object_pairs_hook=unique)
+        if (type(body) is not dict or set(body) != {"usr", "pwd"}
+                or not all(type(v) is str and v for v in body.values()) or env.get("HTTP_COOKIE")):
+            raise ValueError
+        return body
+    if (not re.fullmatch("sid=[a-zA-Z0-9]+", env.get("HTTP_COOKIE", ""))
+            or not env.get("HTTP_X_FRAPPE_CSRF_TOKEN")):
+        raise ValueError
+    if path == SUBMIT:
+        return arguments(data)
+    if path != LOGOUT or json.loads(data, object_pairs_hook=unique) != {}:
+        raise ValueError
+    return {}
+
+
 def protect(application, config):
     """Constrain this isolated site before Frappe merges or filters arguments."""
     from werkzeug.wrappers import Response
 
-    def refuse():
-        return Response(b"", status=403, headers={"Cache-Control": "no-store"})
-
     def handle(env):
-        path = env["PATH_INFO"]
-        if (path not in (SUBMIT, LOGIN, LOGOUT) or env["REQUEST_METHOD"] != "POST"
-                or env.get("HTTP_HOST") != "127.0.0.1:8080" or env.get("QUERY_STRING")
-                or env.get("CONTENT_TYPE") != "application/json"
-                or any(k.startswith("HTTP_") and k not in {
-                    "HTTP_HOST", "HTTP_COOKIE", "HTTP_X_FRAPPE_CSRF_TOKEN",
-                    "HTTP_ACCEPT_ENCODING", "HTTP_ACCEPT", "HTTP_USER_AGENT", "HTTP_CONNECTION"
-                } for k in env)):
-            return refuse()
-        size = int(env["CONTENT_LENGTH"])
-        if not 0 < size <= 2048:
-            return refuse()
-        data = env["wsgi.input"].read(size)
-        if len(data) != size:
-            return refuse()
-        env["wsgi.input"] = BytesIO(data)
-        if path == LOGIN:
-            body = json.loads(data, object_pairs_hook=unique)
-            if (type(body) is not dict or set(body) != {"usr", "pwd"} or
-                    not all(type(v) is str and v for v in body.values()) or env.get("HTTP_COOKIE")):
-                return refuse()
-        else:
-            if (not re.fullmatch("sid=[a-zA-Z0-9]+", env.get("HTTP_COOKIE", ""))
-                    or not env.get("HTTP_X_FRAPPE_CSRF_TOKEN")):
-                return refuse()
-            body = arguments(data) if path == SUBMIT else json.loads(data, object_pairs_hook=unique)
-            if path == LOGOUT and body != {}:
-                return refuse()
+        path, body = read_request(env)
         token = SCOPE.set((body, config["approved"], config["current"]))
         try:
             response = Response.from_app(application, env)
             if response.status_code != 200:
-                return refuse()
+                raise ValueError
             if path != SUBMIT:
                 response.headers["Cache-Control"] = "no-store"
                 return response
             value = response.get_json()
             if type(value) is not dict or value.get("message") is None:
-                return refuse()
+                raise ValueError
             return Response(json.dumps({"message": value["message"]}), content_type="application/json",
                             headers={"Cache-Control": "no-store"})
         finally:
@@ -146,6 +158,6 @@ def protect(application, config):
         try:
             response = handle(env)
         except Exception:
-            response = refuse()
+            response = Response(b"", status=403, headers={"Cache-Control": "no-store"})
         return response(env, start)
     return wrapped
