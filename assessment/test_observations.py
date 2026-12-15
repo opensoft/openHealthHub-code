@@ -22,6 +22,40 @@ def reply(missing=0):
     return response
 
 
+class ImagePreflight(unittest.TestCase):
+    def test_assessment_preflight_requires_expiry_and_removal(self):
+        armed = b"Watchdog armed with disposable canaries"
+        for status, marker, left in [(0, armed, b""), (137, b"", b""), (137, armed, b"remaining")]:
+            with self.subTest(status=status, marker=marker, left=left):
+                with patch.object(source.subprocess, "run", return_value=Mock(returncode=status, stdout=marker)), \
+                        patch.object(source, "removed", return_value=True), \
+                        patch.object(source.time, "monotonic", side_effect=[0, 6]), \
+                        patch.object(source.time, "sleep"), \
+                        patch.object(source.subprocess, "check_output", return_value=left):
+                    with self.assertRaisesRegex(RuntimeError, "^preflight$"):
+                        source.preflight()
+
+    def test_assessment_preflight_uses_both_namespaces(self):
+        probe = Mock(returncode=137, stdout=b"Watchdog armed with disposable canaries")
+        normal = Mock(returncode=0, stdout=b"")
+        with patch.object(source.subprocess, "run", side_effect=[probe, normal]) as launch, \
+                patch.object(source, "removed", return_value=True) as cleanup, \
+                patch.object(source.time, "monotonic", side_effect=[0, 6, 6, 7]), \
+                patch.object(source.subprocess, "check_output", return_value=b""):
+            source.preflight()
+        commands = [c.args[0] for c in launch.call_args_list]
+        self.assertEqual(len(commands), 2)
+        self.assertIn("abandon", commands[0])
+        self.assertNotIn("abandon", commands[1])
+        names = []
+        for command in commands:
+            self.assertIn(source.IMAGE, command)
+            self.assertEqual(command[:len(source.RUN)], source.RUN)
+            names.append(command[command.index("--name") + 1])
+        self.assertNotEqual(*names)
+        self.assertEqual([c.args[0] for c in cleanup.call_args_list], names)
+
+
 class ObserverBoundary(unittest.TestCase):
     def setUp(self):
         self.check = instance.ObserverCheck(instance.ROOT)
