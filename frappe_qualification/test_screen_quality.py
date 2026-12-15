@@ -59,6 +59,13 @@ class Page(unittest.TestCase):
             with self.subTest(action=arg):
                 self.assertRegex(UI, r'(?:await|void) submit\(' + arg + r'\)')
 
+    def test_submit_branch_budget(self):
+        # Guard the dispatcher as pause, retry and session handling evolve.
+        start = UI.index("async function submit(")
+        body = UI[start:UI.index("\n    }", start)]
+        branches = re.findall(r"\b(?:if|catch|for|while)\b|\?(?![.?])", body)
+        self.assertLessEqual(len(branches), 8, "separate response handling and completion")
+
     def test_csrf_header_is_a_name(self):
         self.assertEqual(getattr(screen, "CSRF_HEADER", None), "X-Frappe-CSRF-Token")
 
@@ -121,6 +128,11 @@ class Browser(unittest.TestCase):
     def test_browser_never_skips_keyboard_navigation(self):
         self.assertNotIn(".fill(", DRIVER)
         self.assertIn("keyboard.insertText(", DRIVER)
+
+    def test_audit_fixtures_construct_arrays_explicitly(self):
+        for line in matching_lines(INTERACTIONS, r"\bArray\("):
+            with self.subTest(source=line):
+                self.assertNotRegex(line, r"(?<!new )\bArray\(")
 
     def test_exact_route_membership(self):
         self.assertIn("allowed.has(route.request().url())", DRIVER)
