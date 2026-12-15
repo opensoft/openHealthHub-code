@@ -229,6 +229,22 @@ class SourceGate(unittest.TestCase):
         controller = Path(__file__).with_name("instance.py").read_text()
         self.assertNotIn('get("Patient")', controller)
 
+    def test_registration_is_minimal(self):
+        a = importlib.import_module("assess")
+        request = a.registration()
+        self.assertEqual(set(request["scope"].split()), SCOPES | {"openid", "api:fhir", "launch/patient"})
+        self.assertEqual(request["redirect_uris"], ["https://127.0.0.1:9443/callback"])
+        self.assertEqual(request["application_type"], "public")
+
+    def test_registration_is_not_authority(self):
+        a = importlib.import_module("assess")
+        self.assertEqual(a.registration_result(201, {"client_id": "private"}), "registered")
+        self.assertEqual(a.registration_result(400, {"error": "invalid_scope"}), "scope-refused")
+        self.assertEqual(a.registration_result(400, {"error": "private"}), "rejected")
+        self.assertEqual(a.registration_result(500, {}), "unavailable")
+        self.assertEqual(a.registration_result(200, {"client_id": "private",
+                                                     "scope": "system/*.rs"}), "scope-drift")
+
     def test_bad_archive_never_launches(self):
         source = importlib.import_module("source")
         from pathlib import Path
