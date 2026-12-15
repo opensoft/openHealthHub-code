@@ -95,6 +95,77 @@ scenario("keyboard focus after review", async page => {
     assert.ok(await page.evaluate(() => document.activeElement !== document.body));
 });
 
+async function focused(page, target) {
+    assert.ok(await page.locator("#"+target).evaluate(el =>
+        el === document.activeElement && getComputedStyle(el).outlineStyle !== "none"));
+}
+for (const width of [360,1280]) {
+    for (const ok of [true,false]) {
+        scenario("cancel and " + (ok ? "confirm " : "recover ") + width, async page => {
+            await page.setViewportSize({width, height:820});
+            let calls = 0;
+            await fixture(page, route => {
+                if (route.request().postDataJSON().operation === "review") {
+                    return route.fulfill({json:{message:{...active,state:"draft"}}});
+                }
+                calls++;
+                if (!ok) return route.fulfill({status:409});
+                return route.fulfill({json:{message:{...active, revision:11}}});
+            }, "approver");
+            await page.focus("#review");
+            await page.keyboard.press("Enter");
+            assert.equal(await settled(page), "confirmed");
+            await page.focus("#publish");
+            await page.keyboard.press("Enter");
+            await focused(page, "cancel");
+            await page.keyboard.press("Enter");
+            assert.equal(calls, 0);
+            await focused(page, "publish");
+            await page.keyboard.press("Enter");
+            await page.keyboard.press("Tab");
+            await focused(page, "confirm");
+            await page.keyboard.press("Enter");
+            assert.equal(await settled(page), ok ? "confirmed" : "unknown");
+            await focused(page, "status");
+            assert.equal(calls, 1);
+        });
+    }
+}
+scenario("late retry after emergency pause", async page => {
+    const waiting = Promise.withResolvers();
+    await fixture(page, route => {
+        const op = route.request().postDataJSON().operation;
+        if (op === "retry") {
+            waiting.resolve(route);
+            return;
+        }
+        return route.fulfill({json:{message:op === "pause" ? {...active,state:"paused"} : active}});
+    });
+    await page.click("#review");
+    await settled(page);
+    await page.fill("#delivery","00000000-0000-0000-0000-000000000001");
+    await page.click("#retry");
+    const retry = await waiting.promise;
+    await page.click("#pause");
+    assert.equal(await settled(page),"confirmed");
+    const received = page.waitForResponse(r => r.url().endsWith("/submit"));
+    await retry.fulfill({json:{message:{outcome:"allowed"}}});
+    await (await received).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.innerText("#state"),"Paused");
+    assert.match(await page.innerText("#status"),/Reconcile/);
+});
+scenario("no redirect after mutation", async page => {
+    let escaped = false;
+    await fixture(page, route => route.fulfill({status:307,headers:{"Location":"http://unexpected.invalid/"}}));
+    await page.route("http://unexpected.invalid/**", route => {
+        escaped = true;
+        return route.abort();
+    });
+    await page.click("#pause");
+    assert.equal(await settled(page), "unknown");
+    assert.equal(escaped, false);
+});
 scenario("reject incorrect rendered evidence", async () => {
     const driver = require("./browser.js");
     const fields = {state:"Active",revision:"0",digest:active.digest,source:"Granted",destination:"Pending"};

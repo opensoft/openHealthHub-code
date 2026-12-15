@@ -54,11 +54,13 @@ class Launcher(unittest.TestCase):
             def sql(query, params=()):
                 if query.startswith("SELECT") and "inspection_control" not in query:
                     return []
-                query = query.replace("DROP TEMPORARY TABLE", "DROP TABLE")
+                if query.startswith(("CREATE", "DROP")) and db.in_transaction:
+                    raise RuntimeError("implicit commit during inspection")
                 return db.execute(query.replace("%s", "?"), params)
             with patch.dict(sys.modules, redis=fake), patch.object(inspection, "cached",
                     lambda client: cache.values()), patch.object(Path, "rglob", return_value=[]):
                 for _ in range(2):
+                    db.commit()
                     inspection.inspect(SimpleNamespace(sql=sql), "synthetic", [b"forbidden"])
 
     def test_named_installed_checks(self):
