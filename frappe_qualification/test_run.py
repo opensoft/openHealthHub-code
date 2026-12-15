@@ -37,8 +37,9 @@ class Entry(unittest.TestCase):
             done = threading.Timer(.2, sink.write, args=[b'\n'])
             done.start()
             try:
-                with self.assertRaises(RuntimeError):
-                    run.receive(SimpleNamespace(stdout=source), .04)
+                proc = SimpleNamespace(stdout=source)
+                with self.assertRaisesRegex(RuntimeError, "runtime deadline"):
+                    run.receive(proc, .04)
             finally:
                 done.join()
 
@@ -98,11 +99,12 @@ class Entry(unittest.TestCase):
                     patch.object(run, "removed", side_effect=[RuntimeError(), None]) as checked, \
                     patch.object(run, "listed", return_value=True), \
                     patch.object(run, "output", return_value=identity) as command:
+                pairs = [("web", Mock())]
                 if identity == "a"*64:
-                    with self.assertRaises(RuntimeError):
-                        run.cleanup([("web", Mock())])
+                    with self.assertRaisesRegex(RuntimeError, "incomplete paired cleanup"):
+                        run.cleanup(pairs)
                 else:
-                    run.cleanup([("web", Mock())])
+                    run.cleanup(pairs)
                 expected = [call("docker", "ps", "-aq", "--no-trunc", "--filter",
                                  "name=^/web$", "--filter", "label=ohh.007=web")]
                 if identity == "a"*64:
@@ -143,12 +145,16 @@ class Entry(unittest.TestCase):
         import inspection
         self.assertTrue(hasattr(inspection, "paired"), "missing independent concurrent dispatch check")
         pilot = SimpleNamespace(api=Mock(return_value=(200, {})))
-        with self.assertRaises(AssertionError):
-            with inspection.paired([pilot], [200, 404]):
-                pass
-        with self.assertRaises(AssertionError):
+
+        def single_dispatch():
             with inspection.paired([pilot], [200, 404], timeout=.05):
                 publish(pilot)
+
+        with self.assertRaisesRegex(AssertionError, "missing or unexpected service outcomes"):
+            with inspection.paired([pilot], [200, 404]):
+                pass
+        with self.assertRaisesRegex(AssertionError, "missing concurrent dispatch"):
+            single_dispatch()
         pilot.api.assert_not_called()
 
     def test_race_rejects_wrong_operation(self):
@@ -156,9 +162,13 @@ class Entry(unittest.TestCase):
         from unittest.mock import Mock
         from inspection import paired
         pilot = SimpleNamespace(api=Mock())
-        with self.assertRaisesRegex(AssertionError, "unexpected management request"):
+
+        def wrong_operation():
             with paired([pilot], [200, 404], operation="publish"):
                 pilot.api("approver", "/management/v1/control", {"operation": "review"})
+
+        with self.assertRaisesRegex(AssertionError, "unexpected management request"):
+            wrong_operation()
         pilot.api.assert_not_called()
 
     def test_matching_race_outcomes(self):
@@ -168,13 +178,15 @@ class Entry(unittest.TestCase):
         import inspection
         self.assertTrue(hasattr(inspection, "paired"), "missing independent Rust outcomes")
         pilot = SimpleNamespace(api=Mock(side_effect=[(200, {}), (404, None)]))
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            with inspection.paired([pilot], [200, 404]):
+
+        def race():
+            with ThreadPoolExecutor(max_workers=2) as pool, inspection.paired([pilot], [200, 404]):
                 list(pool.map(lambda _: publish(pilot), range(2)))
-            pilot.api.side_effect = [(200, {}), (503, None)]
-            with self.assertRaises(AssertionError):
-                with inspection.paired([pilot], [200, 404]):
-                    list(pool.map(lambda _: publish(pilot), range(2)))
+
+        race()
+        pilot.api.side_effect = [(200, {}), (503, None)]
+        with self.assertRaisesRegex(AssertionError, "missing or unexpected service outcomes"):
+            race()
 
     def test_pinned(self):
         run = self.launcher()
