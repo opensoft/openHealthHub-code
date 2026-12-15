@@ -131,10 +131,11 @@ class Entry(unittest.TestCase):
     def test_worker_reuse(self):
         from inspection import workers
         first, other = ("worker-1", 0), ("worker-2", 1)
-        for observed in ([], [first], [first, other, first, other], [first, ("worker-1", 1)]):
+        switched = (first[0], 1)
+        for observed in ([], [first], [first, other, first, other], [first, switched]):
             with self.assertRaises(ValueError):
                 workers(observed)
-        workers([first, ("worker-1", 1), other])
+        workers([first, switched, other])
 
     def test_approval_needs_both_dispatches(self):
         from types import SimpleNamespace
