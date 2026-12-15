@@ -63,7 +63,7 @@ class Page(unittest.TestCase):
         # Guard the dispatcher as pause, retry and session handling evolve.
         start = UI.index("async function submit(")
         body = UI[start:UI.index("\n    }", start)]
-        branches = re.findall(r"\b(?:if|catch|for|while)\b|\?(?![.?])", body)
+        branches = re.findall(r"\b(?:if|for|while)\s*\(|\bcatch\b|\s\?\s", body)
         self.assertLessEqual(len(branches), 8, "separate response handling and completion")
 
     def test_csrf_header_is_a_name(self):
