@@ -23,19 +23,30 @@ function diagnostic(message) {
     if ([...protectedValues].some(value => message.includes(value))) problem = true;
 }
 
-async function key(page, id) {
-    const node = page.locator("#" + id);
+async function focusByTab(page, node) {
     await node.waitFor({state:"visible"});
-    assert.equal(await node.isEnabled(), true, id);
+    assert.ok(await node.isEnabled());
     for (let i = 0; i < 24; i++) {
         if (await node.evaluate(el => el === document.activeElement)) {
             assert.ok(await node.evaluate(el => getComputedStyle(el).outlineStyle !== "none"));
-            await page.keyboard.press("Enter");
             return;
         }
         await page.keyboard.press("Tab");
     }
     assert.fail("control unreachable");
+}
+
+async function key(page, id) {
+    await focusByTab(page, page.locator("#" + id));
+    await page.keyboard.press("Enter");
+}
+
+async function enter(page, label, value) {
+    const field = page.getByLabel(label, {exact:true});
+    await focusByTab(page, field);
+    assert.equal(await field.inputValue(), "");
+    await page.keyboard.insertText(value);
+    assert.ok(await field.inputValue() === value);
 }
 
 async function status(page, state) {
@@ -64,12 +75,28 @@ async function login(q, client = browser) {
     protect(q.password);
     const context = q.share != null ? pages.get(q.share).context() : await client.newContext({serviceWorkers:"block", acceptDownloads:false,
         viewport:{width:q.width, height:820}});
-    if (q.share == null) await context.route("**/*", route => {
-        if (allowed.has(route.request().url())) return route.continue();
-        problem = true;
-        return route.abort();
-    });
-    const page = await context.newPage();
+    let page;
+    try {
+        if (q.share == null) await context.route("**/*", limitTraffic);
+        page = await context.newPage();
+        const result = await authenticate(page, q);
+        pages.set(q.slot, page);
+        return result;
+    } catch (error) {
+        if (q.share == null) await context.close();
+        else if (page) await page.close();
+        throw error;
+    }
+}
+
+function limitTraffic(route) {
+    if (allowed.has(route.request().url())) return route.continue();
+    problem = true;
+    return route.abort();
+}
+
+async function authenticate(page, q) {
+    const context = page.context();
     page.setDefaultTimeout(6500);
     for (const event of ["websocket", "download", "popup", "pageerror"]) page.on(event, () => { problem = true; });
     page.on("console", msg => diagnostic(msg.text()));
@@ -81,11 +108,12 @@ async function login(q, client = browser) {
     const entry = await page.goto(url);
     assert.equal(entry.status(), 200);
     assert.ok(entry.headers()["content-security-policy"].includes("frame-ancestors 'none'"));
-    await page.getByLabel("Email").fill(q.user);
-    await page.getByLabel("Password", {exact:true}).fill(q.password);
-    const loginReply = page.waitForResponse(r => r.url() === url + "/login");
-    await key(page, "login");
-    const token = (await loginReply).headers()["x-frappe-csrf-token"];
+    await enter(page, "Email", q.user);
+    await enter(page, "Password", q.password);
+    const [loginReply] = await Promise.all([
+        page.waitForResponse(r => r.url() === url + "/login"), key(page, "login")
+    ]);
+    const token = loginReply.headers()["x-frappe-csrf-token"];
     protect(token);
     tokens.set(page, token);
     await status(page, "ready");
@@ -98,7 +126,6 @@ async function login(q, client = browser) {
     const role = (await page.locator("#role").innerText()).toLowerCase();
     assert.deepEqual((await page.locator("[data-operation]:visible").evaluateAll(ns => ns.map(n=>n.id))).sort(), roles[role]);
     await check(page);
-    pages.set(q.slot, page);
     return {role};
 }
 
@@ -195,12 +222,24 @@ async function fault(page, kind) {
     return {};
 }
 
+const auditFields = ["time","run","role","revision","operation","outcome","counts"];
+function auditRow(cells) {
+    assert.deepEqual(cells.map(([field]) => field), auditFields, "Invalid audit cell sequence");
+    const row = Object.fromEntries(cells);
+    for (const field of ["time","revision","counts"]) {
+        assert.match(row[field], /^(0|[1-9]\d*)$/, "Invalid audit cell text");
+        row[field] = Number(row[field]);
+        assert.ok(Number.isSafeInteger(row[field]), "Invalid audit cell number");
+    }
+    return row;
+}
+
 async function inspectAudit(page) {
     await key(page,"audit");
     await status(page,"confirmed");
-    const rows = await page.locator("#rows tr").evaluateAll(nodes => nodes.map(node =>
-        Object.fromEntries([...node.cells].map(cell => [cell.dataset.field,
-            ["time","revision","counts"].includes(cell.dataset.field) ? Number(cell.textContent) : cell.textContent]))));
+    const cells = await page.locator("#rows tr").evaluateAll(nodes => nodes.map(node =>
+        [...node.cells].map(cell => [cell.dataset.field, cell.textContent])));
+    const rows = cells.map(auditRow);
     await check(page);
     return rows;
 }
@@ -250,7 +289,7 @@ async function action(q) {
     case "publish": case "resume": await submitApproval(p,op); return snapshot(p);
     case "retry":
         protect(q.key);
-        await p.getByLabel("Delivery ID").fill(q.key);
+        await enter(p, "Delivery ID", q.key);
         await key(p,"retry");
         await p.locator('#status:is([data-state="confirmed"],[data-state="unknown"])').waitFor();
         assert.equal(await p.locator("#delivery").inputValue(),"");

@@ -26,6 +26,7 @@
     const channel = new BroadcastChannel("exchange-session");
     let userRole, token, review, confirmation;
     let generation = 0;
+    let retryInFlight = null;
     let pending = "";
 
     function status(state, message) {
@@ -34,6 +35,7 @@
     }
 
     function blocked(id) {
+        if (id === "retry" && retryInFlight !== null) return true;
         if (id === "pause" && (pending === "review" || pending === "retry")) return false;
         return Boolean(pending);
     }
@@ -83,6 +85,7 @@
 
     function clearSession(state = "signed-out", message = "Signed out. Sign in to start a new session.") {
         generation++;
+        retryInFlight = null;
         pending = "";
         userRole = token = null;
         clearView();
@@ -122,12 +125,17 @@
         el("signin").reset();
         try {
             const reply = await request("login", body);
-            const info = validReply(reply) ? await reply.json() : null;
-            const csrf = reply.headers.get("X-Frappe-CSRF-Token");
             if (turn !== generation) return;
-            if (!csrf || !exact(info, ["role"]) || !Object.hasOwn(roles, info.role)) {
+            if (reply.status === 403) {
                 clearSession("refused", "Sign-in refused. Check your account and assignment.");
                 return;
+            }
+            if (!validReply(reply)) throw new TypeError("Unexpected login response");
+            const info = await reply.json();
+            if (turn !== generation) return;
+            const csrf = reply.headers.get("X-Frappe-CSRF-Token");
+            if (!csrf || !exact(info, ["role"]) || typeof info.role !== "string" || !Object.hasOwn(roles, info.role)) {
+                throw new TypeError("Invalid session response");
             }
             channel.postMessage("changed");
             userRole = info.role;
@@ -242,6 +250,7 @@
         const reconcile = pending === "retry";
         const turn = ++generation;
         pending = op;
+        if (op === "retry") retryInFlight = turn;
         clearView();
         controls();
         status("pending", "Waiting for the exchange…");
@@ -249,7 +258,8 @@
             const reply = await request("submit", body, token);
             if (turn !== generation) return;
             if (reply.status === 403) {
-                clearSession("refused", "Access refused. Sign in again to check your assignment.");
+                const reminder = reconcile ? " Reconcile the earlier retry independently." : "";
+                clearSession("refused", "Access refused. Sign in again to check your assignment." + reminder);
                 return;
             }
             if (!validReply(reply)) throw new TypeError("Unexpected response status or type");
@@ -266,6 +276,11 @@
                 status("unknown", "Outcome unknown. Review current state and reconcile independently before acting again.");
             }
         } finally {
+            // A pause may supersede the view before the previous retry returns.
+            if (turn === retryInFlight) {
+                retryInFlight = null;
+                if (turn !== generation) controls();
+            }
             if (turn === generation) {
                 pending = "";
                 controls();
