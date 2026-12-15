@@ -191,6 +191,7 @@ class Reader:
         self.binding = assess.Binding(assess.RELEASE, assess.ISSUER, assess.AUDIENCE,
                                       token.subject, token_hex(16), assess.SCOPES)
         self.active = True
+        self.provenance_refusals = 0
 
     def current(self):
         if self.active and time.monotonic() < self.token.deadline:
@@ -246,6 +247,8 @@ class Reader:
         source = get(assess.AUDIENCE + "/Provenance/" + key)
         assess.check(self.binding, self.current)
         if source is Provenance.SCOPE_DENIED:
+            # Count only an exact refusal after rechecking this patient's binding.
+            self.provenance_refusals += 1
             return condition, source
         require(assess.belongs(source, "Provenance", key, self.binding.subject,
                                "Condition/" + self.assertion), "reference")

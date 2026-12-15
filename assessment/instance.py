@@ -154,8 +154,11 @@ def controls(readers, controller, client):
         compared, rejected = history.exercise(readers, controller)
         observed.update(assertions=len(readers), compared=compared, rejected_bindings=rejected,
                         targets=len(readers) if compared["provenance"] == "constant" else 0)
-        stage = "link"
         first, other = readers
+        if compared["provenance"] == consent.Provenance.SCOPE_DENIED.value:
+            observed.update(trial_refusals=first.provenance_refusals,
+                            control_refusals=other.provenance_refusals)
+        stage = "link"
         local = consent.Reader(other.token, other.transport, encounter=other.encounter)
         link_ms = local.measure_link_loss()
         other.read("Patient", other.token.subject)
