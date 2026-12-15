@@ -154,24 +154,28 @@ async function retired(page) {
 }
 
 async function delayedReview(page) {
-    const held = Promise.withResolvers();
-    const captured = Promise.withResolvers();
-    await page.route(url + "/submit", async route => {
-        const response = await route.fetch({timeout:4500});
-        captured.resolve(response);
-        await held.promise;
-        await route.fulfill({response});
-    }, {times:1});
-    const delivered = page.waitForResponse(url + "/submit");
+    // Hold parsing of a real same-origin response. A driver-side fetch uses
+    // different headers and cannot stand in for an authenticated browser.
+    await page.evaluate(() => {
+        const read = Response.prototype.json;
+        const hold = Promise.withResolvers();
+        window.releaseReply = hold.resolve;
+        Response.prototype.json = async function () {
+            Response.prototype.json = read;
+            const body = await read.call(this);
+            window.validReview = this.status === 200 && /^[a-f0-9]{64}$/.test(body.message.digest);
+            await hold.promise;
+            window.replyDelivered = true;
+            return body;
+        };
+    });
     await key(page, "review");
     await status(page, "pending");
-    const reply = await captured.promise;
-    assert.equal(reply.status(), 200);
-    assert.match((await reply.json()).message.digest, /^[a-f0-9]{64}$/);
+    await page.waitForFunction(() => window.validReview);
     await key(page, "logout");
     await retired(page);
-    held.resolve();
-    assert.equal(await (await delivered).finished(), null);
+    await page.evaluate(() => window.releaseReply());
+    await page.waitForFunction(() => window.replyDelivered);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await retired(page);
 }
