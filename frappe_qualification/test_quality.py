@@ -39,6 +39,20 @@ class Quality(unittest.TestCase):
         score = sum(branch_cost(stmt) for stmt in functions[name].body)
         self.assertLessEqual(score, 15, name)
 
+    def test_single_call_in_exception_assertions(self):
+        tree = ast.parse((HERE / "test_run.py").read_text())
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.With):
+                continue
+            condition = node.items[0].context_expr
+            if not isinstance(condition, ast.Call) or not isinstance(condition.func, ast.Attribute):
+                continue
+            if condition.func.attr in ("assertRaises", "assertRaisesRegex"):
+                with self.subTest(line=node.lineno):
+                    calls = [child for stmt in node.body for child in ast.walk(stmt)
+                             if isinstance(child, ast.Call)]
+                    self.assertEqual(len(calls), 1)
+
     def test_cleanup(self):
         self.check_budget(LAUNCHER, "cleanup")
 
