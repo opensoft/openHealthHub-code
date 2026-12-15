@@ -80,6 +80,18 @@ class Observer(unittest.TestCase):
             self.a.observe(self.bound, lambda: self.bound, self.get, "Provenance", "p",
                            "Condition/fact/_history/2")
 
+    def test_provenance_requires_verified_patient_target(self):
+        self.get.return_value = {"resourceType": "Provenance", "id": "p",
+                                 "target": [{"reference": "Condition/fact/_history/2"}]}
+        with self.assertRaises(self.a.Refused):
+            self.a.observe(self.bound, lambda: self.bound, self.get, "Provenance", "p",
+                           "Condition/fact/_history/2")
+
+    def test_uncertain_grant(self):
+        with self.assertRaisesRegex(self.a.Refused, "^binding$"):
+            self.a.observe(self.bound, Mock(side_effect=ValueError("private")), self.get, "Patient", "a")
+        self.get.assert_not_called()
+
     def test_no_search_or_foreign_patient(self):
         for kind, key in [("Patient", "b"), ("Patient", "a?x"), ("Condition", ".."),
                           ("Condition", "a/b"), ("Bundle", "a")]:
@@ -184,6 +196,10 @@ class Reporting(unittest.TestCase):
                 self.a.report(invalid, {}, True)
         with self.assertRaises(self.a.Refused):
             self.a.report({}, {"link": "private"}, False)
+
+    def test_no_completion_from_generic_results(self):
+        rows = {k: ("supported", "distinct") for k in self.a.CAPABILITIES}
+        self.assertFalse(self.a.report(rows, {"link": 1, "permission": 2}, True)["complete"])
 
     def test_cleanup_blocks_completion(self):
         results = {k: ("supported", "distinct") for k in self.a.CAPABILITIES}
