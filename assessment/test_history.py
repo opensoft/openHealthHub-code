@@ -238,18 +238,22 @@ class Receipt(unittest.TestCase):
         import source
         from unittest.mock import patch
         from pathlib import Path
-        archive = Mock()
-        archive.is_symlink.return_value = False
-        archive.is_file.return_value = True
-        archive.stat.return_value.st_size = 231252857
-        archive.open.return_value = Path(__file__).open("rb")
-        self.addCleanup(archive.open.return_value.close)
-        with patch.object(source.subprocess, "run") as docker:
-            with self.assertRaisesRegex(ValueError, "^release$"):
-                source.exercise(archive)
-        archive.read_bytes.assert_not_called()
-        docker.assert_not_called()
-        self.assertTrue(archive.open.return_value.closed)
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            archive = Path(folder) / "openemr-8.6.0.tar.gz"
+            with archive.open("wb") as stream:
+                stream.truncate(231252857)
+            with patch.object(source, "ARCHIVE", archive, create=True), \
+                    patch.object(Path, "read_bytes") as read_all, \
+                    patch.object(source.hashlib, "file_digest") as digest, \
+                    patch.object(source.subprocess, "run") as docker:
+                digest.return_value.hexdigest.return_value = "0" * 64
+                with self.assertRaisesRegex(ValueError, "^release$"):
+                    source.exercise(archive)
+            read_all.assert_not_called()
+            docker.assert_not_called()
+            digest.assert_called_once()
+            self.assertTrue(digest.call_args.args[0].closed)
 
     def test_refusal_reason_is_scoped_to_unproven_provenance(self):
         row = ("unproven", "patient-scope-denied")
