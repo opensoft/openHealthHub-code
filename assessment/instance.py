@@ -60,8 +60,10 @@ def ready(process, check, stage):
 
 class Front(http.server.BaseHTTPRequestHandler):
     """Loopback TLS termination. No forwarding of arbitrary hosts or paths."""
-    def log_message(self, *args):
-        pass
+
+    def log_message(self, *args, **kwargs):
+        # Request lines may contain patient references or authorization codes.
+        return None
 
     def do_POST(self):
         if self.path not in consent.POST:

@@ -1,14 +1,20 @@
 """Host side of the isolated OpenEMR experiment. No credentials or site inputs."""
+from contextlib import ExitStack
+from functools import partial
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import stat
 import subprocess
+import sys
 import tarfile
 import time
 import uuid
-import sys
 
+ARCHIVE = Path.home() / ".cache" / "openhealthhub-006" / "openemr-8.6.0.tar.gz"
+ARCHIVE_SIZE = 231252857
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import assess
@@ -23,14 +29,32 @@ RUN = ["docker", "run", "--rm", "--init=false", "--network=none", "--read-only",
        "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=2304m,mode=1777,nr_inodes=160000"]
 
 
+def open_archive():
+    """Walk the fixed cache location without following links, even during replacement."""
+    with ExitStack() as directories:
+        parent = None
+        for part in ARCHIVE.parent.parts:
+            parent = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            directories.callback(os.close, parent)
+        fd = os.open(ARCHIVE.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        return os.fdopen(fd, "rb")
+
+
 def release(path):
-    if path.is_symlink() or not path.is_file() or path.stat().st_size != 231252857:
+    # The argument confirms the pinned location. Never open a caller-supplied path.
+    if path != ARCHIVE:
         raise ValueError("release")
-    with path.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != assess.RELEASE:
-            raise ValueError("release")
-        stream.seek(0)
-        return payload(stream)
+    try:
+        with open_archive() as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size != ARCHIVE_SIZE:
+                raise ValueError("release")
+            if hashlib.file_digest(stream, "sha256").hexdigest() != assess.RELEASE:
+                raise ValueError("release")
+            stream.seek(0)
+            return payload(stream)
+    except OSError:
+        raise ValueError("release") from None
 
 
 def guarded(action, cleanup):
@@ -91,7 +115,7 @@ def preflight():
     script = gate.replace(call, "exec(" + repr((ci / "preflight.py").read_text()) + ")").encode()
     for abandon in (True, False):
         name = "ohh-preflight-" + uuid.uuid4().hex
-        guarded(lambda: probe_image(name, script, abandon), lambda: removed(name))
+        guarded(partial(probe_image, name, script, abandon), partial(removed, name))
 
 
 def payload(data):
@@ -102,7 +126,7 @@ def payload(data):
         for name in ("preflight.py", "retention.py"):
             tar.add(HERE.parent / "ci" / name, arcname=name, recursive=False)
         entry = tarfile.TarInfo("source.tgz")
-        entry.size = 231252857
+        entry.size = ARCHIVE_SIZE
         tar.addfile(entry, data)
     return buffer.getvalue()
 
@@ -119,7 +143,7 @@ def observe_instance(path):
                               stderr=subprocess.DEVNULL, timeout=630)
 
     try:
-        result = guarded(invoke, lambda: removed(name))
+        result = guarded(invoke, partial(removed, name))
     except (OSError, subprocess.SubprocessError):
         return interrupted("transport")
     if result.returncode:
@@ -183,6 +207,15 @@ def record_loss(status, expected, results, fields, stopped, legacy):
     return timing
 
 
+def initial_failure(status):
+    """An early stop cannot carry patient counts or timing observations."""
+    reason = status.get("reason")
+    if reason not in ("ambiguous", "transport", "missing-control"):
+        raise RuntimeError("unexpected-instance-output")
+    validate(status, {"installed": True, "stopped": "initial", "reason": reason}, set())
+    return interrupted(reason)
+
+
 def result_summary(status):
     """Only known checkpoints with independently typed, bounded observations."""
     if not isinstance(status, dict):
@@ -193,11 +226,7 @@ def result_summary(status):
                 "consent": "authorized", "consent_denied": True}
     stopped = status.get("stopped")
     if stopped == "initial":
-        reason = status.get("reason")
-        if reason not in ("ambiguous", "transport", "missing-control"):
-            raise RuntimeError("unexpected-instance-output")
-        validate(status, {"installed": True, "stopped": "initial", "reason": reason}, set())
-        return interrupted(reason)
+        return initial_failure(status)
     if stopped == "identity":
         validate(status, {**expected, "stopped": "identity", "reason": "ambiguous"}, set())
         return interrupted("ambiguous")
