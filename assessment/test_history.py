@@ -102,6 +102,19 @@ class Boundary(unittest.TestCase):
         with self.assertRaisesRegex(assess.Refused, "binding"):
             self.reader.probe()
 
+    def test_late_patient_mismatch_cancels_prior_evidence(self):
+        import instance
+        from unittest.mock import patch
+        self.send.side_effect = [(200, '{"resourceType":"Patient","id":"a"}', ""),
+                                 (200, '{"resourceType":"Patient","id":"b"}', "")]
+        other = Mock()
+        comparison = dict.fromkeys(assess.CAPABILITIES[1:6], "constant")
+        with patch.object(instance.history, "exercise", return_value=(comparison, 36)), \
+                patch.object(consent.Reader, "measure_link_loss", return_value=0):
+            worker = instance.controls([self.reader, other], Mock(), "client")
+        self.assertEqual(worker, {"stopped": "identity", "reason": "ambiguous"})
+        self.assertIsNone(self.reader.current())
+
     def test_permission_only_explicit_decisions(self):
         for status in (401, 403):
             self.send.return_value = status, "", ""
@@ -223,6 +236,10 @@ class Receipt(unittest.TestCase):
 
     def test_refusal_reason_is_scoped_to_unproven_provenance(self):
         row = ("unproven", "patient-scope-denied")
+        class Label(str):
+            pass
+        with self.assertRaises(assess.Refused):
+            assess.report({"provenance": ("unproven", Label("patient-scope-denied"))}, {}, True)
         report = assess.report({"provenance": row}, {}, True)
         self.assertFalse(report["complete"])
         self.assertEqual(report["results"]["provenance"], row)
