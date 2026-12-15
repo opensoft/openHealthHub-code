@@ -90,6 +90,10 @@ class Installed(unittest.TestCase):
         self.assertEqual(self.controller.forwarded, 1)
 
     def test_ambiguous_and_unauthenticated(self):
+        self.assertIn("Administrator", self.controller.credentials)
+        admin = Browser("Administrator", self.controller.credentials["Administrator"])
+        self.assertTrue(admin.headers["X-Frappe-CSRF-Token"])
+        self.assertIsNone(admin.call("review"))
         valid = self.editor.headers
         token = "X-Frappe-CSRF-Token"
         good = {"operation": "review"}
@@ -286,7 +290,7 @@ class Installed(unittest.TestCase):
         self.assertEqual(self.b.dispatches, 0)
 
     def test_logins_are_independent(self):
-        logins = list(self.controller.credentials)
+        logins = [name for name in self.controller.credentials if name != "Administrator"]
         for i, user in enumerate(logins):
             wrong = self.controller.credentials[logins[i-1]]
             with self.assertRaises(AssertionError):

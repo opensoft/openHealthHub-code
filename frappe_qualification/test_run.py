@@ -79,8 +79,9 @@ class Entry(unittest.TestCase):
         self.assertTrue(hasattr(run, "passwords"), "all actors share one password")
         users = ["a", "b", "c", "d", "e"]
         values = run.passwords(users)
-        self.assertEqual(set(values), set(users))
-        self.assertEqual(len(set(values.values())), 5)
+        self.assertEqual(set(values), set(users) | {"Administrator"})
+        self.assertNotIn("Administrator", users)
+        self.assertEqual(len(set(values.values())), 6)
         self.assertFalse(set(values.values()) & set(run.passwords(users).values()))
 
     def test_disclosure_probe(self):
