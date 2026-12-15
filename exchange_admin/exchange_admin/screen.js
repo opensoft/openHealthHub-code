@@ -33,11 +33,16 @@
         text("status", message);
     }
 
+    function blocked(id) {
+        if (id === "pause" && (pending === "review" || pending === "retry")) return false;
+        return Boolean(pending);
+    }
+
     function controls() {
         const canApprove = review?.source && review?.destination;
         const state = review?.state;
         const enabled = {
-            review: true, audit: true, pause: true,
+            review: true, audit: true, pause: !state || state === "active",
             draft: state === "disabled" || state === "draft",
             publish: state === "draft" && canApprove,
             resume: state === "paused" && canApprove,
@@ -46,8 +51,13 @@
         for (const btn of document.querySelectorAll("[data-operation]")) {
             const allowed = roles[userRole]?.includes(btn.id);
             btn.hidden = !allowed;
-            btn.disabled = pending || !allowed || !enabled[btn.id];
+            btn.disabled = blocked(btn.id) || !allowed || !enabled[btn.id];
         }
+        const delivery = el("delivery");
+        const malformed = delivery.value !== "" && !uuid.test(delivery.value);
+        delivery.setAttribute("aria-invalid", String(malformed));
+        text("retryHint", malformed ? "Enter exactly 36 characters in lowercase UUID format, including hyphens." :
+            "Enter the original lowercase UUID with hyphens. A retry cannot release work on hold.");
         el("delivery").disabled = pending || state !== "active";
         el("login").disabled = pending;
     }
@@ -96,6 +106,11 @@
         });
     }
 
+    function validReply(reply) {
+        const type = reply.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
+        return reply.status === 200 && type === "application/json";
+    }
+
     async function signin(event) {
         event.preventDefault();
         if (pending || userRole) return;
@@ -107,7 +122,7 @@
         el("signin").reset();
         try {
             const reply = await request("login", body);
-            const info = reply.ok ? await reply.json() : null;
+            const info = validReply(reply) ? await reply.json() : null;
             const csrf = reply.headers.get("X-Frappe-CSRF-Token");
             if (turn !== generation) return;
             if (!csrf || !exact(info, ["role"]) || !Object.hasOwn(roles, info.role)) {
@@ -215,16 +230,18 @@
         if (op !== "review" && (value?.state !== expected[op] ||
             (body.digest && value.digest !== body.digest) ||
             (number(body.revision) && value.revision !== body.revision + 1))) throw new TypeError();
+        if (op === "draft" && (value.source || value.destination)) throw new TypeError();
         renderReview(value);
         status("confirmed", {review:"Review updated.", draft:"Draft saved. Both participants must opt in.",
             publish:"Route published.", pause:"Route paused. Releases are blocked.", resume:"Route resumed."}[op]);
     }
 
     async function submit(body) {
-        if (pending || !roles[userRole]?.includes(body.operation)) return;
         const op = body.operation;
+        if (blocked(op) || !roles[userRole]?.includes(op)) return;
+        const reconcile = pending === "retry";
         const turn = ++generation;
-        pending = true;
+        pending = op;
         clearView();
         controls();
         status("pending", "Waiting for the exchange…");
@@ -235,9 +252,11 @@
                 clearSession("refused", "Access refused. Sign in again to check your assignment.");
                 return;
             }
-            if (!reply.ok) throw new TypeError();
+            if (!validReply(reply)) throw new TypeError();
             const data = await reply.json();
-            if (turn === generation) result(op, data, body);
+            if (turn !== generation) return;
+            result(op, data, body);
+            if (reconcile) status("confirmed", "Route paused. Reconcile the earlier retry independently.");
         } catch {
             if (turn !== generation) return;
             clearView();
@@ -250,13 +269,14 @@
             if (turn === generation) {
                 pending = false;
                 controls();
+                if (document.activeElement === document.body) el("status").focus();
             }
         }
     }
 
     function act(event) {
         const {id, disabled} = event.currentTarget;
-        if (disabled || pending || !roles[userRole]?.includes(id)) return;
+        if (disabled || blocked(id) || !roles[userRole]?.includes(id)) return;
         const body = {operation:id};
         if (["draft","publish","resume","retry"].includes(id)) body.revision = review.revision;
         if (id === "retry") body.delivery_id = el("delivery").value;

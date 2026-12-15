@@ -12,7 +12,17 @@ const roles = {
 };
 const send = value => process.stdout.write(JSON.stringify(value) + "\n");
 const allowed = [url, url + ".css", url + ".js", url + "/login", url + "/submit", url + "/logout"];
-let browser, problem, sandbox;
+let browser, sandbox;
+let problem = false;
+const tokens = new WeakMap();
+const protectedValues = new Set(["synthetic-rejected-argument", "sid="]);
+function protect(value) {
+    assert.ok(value);
+    protectedValues.add(value);
+}
+function diagnostic(message) {
+    if ([...protectedValues].some(value => message.includes(value))) problem = true;
+}
 
 async function key(page, id) {
     const node = page.locator("#" + id);
@@ -37,12 +47,13 @@ async function status(page, state) {
 async function check(page) {
     assert.equal(problem, false);
     assert.equal(page.url(), url);
+    assert.equal(await page.evaluate(() => history.state), null);
     assert.ok(await page.evaluate(() => {
         const doc = document.documentElement;
         return !localStorage.length && !sessionStorage.length && !document.cookie &&
             doc.scrollWidth <= innerWidth && !document.body.innerText.includes("@example.invalid") &&
             document.querySelector('[role=status]') && !document.querySelector("iframe,object,embed") &&
-            [...document.querySelectorAll("button, dd, label, output, td")].every(el =>
+            [...document.querySelectorAll("button, dd, label, output, td, code, strong, dialog")].every(el =>
                 !el.clientWidth || el.scrollWidth <= el.clientWidth + 1);
     }));
     assert.deepEqual(await page.evaluate(async () => [await indexedDB.databases(), await caches.keys()]), [[], []]);
@@ -50,9 +61,11 @@ async function check(page) {
 
 async function login(q) {
     if (pages.has(q.slot)) await pages.get(q.slot).context().close();
-    const context = await browser.newContext({serviceWorkers:"block", acceptDownloads:false,
+    protect(q.user);
+    protect(q.password);
+    const context = q.share != null ? pages.get(q.share).context() : await browser.newContext({serviceWorkers:"block", acceptDownloads:false,
         viewport:{width:q.width, height:820}});
-    await context.route("**/*", route => {
+    if (q.share == null) await context.route("**/*", route => {
         if (allowed.includes(route.request().url())) return route.continue();
         problem = true;
         return route.abort();
@@ -60,9 +73,7 @@ async function login(q) {
     const page = await context.newPage();
     page.setDefaultTimeout(6500);
     for (const event of ["websocket", "download", "popup", "pageerror"]) page.on(event, () => { problem = true; });
-    page.on("console", msg => {
-        if ([q.user, q.password, "synthetic-rejected-argument", "sid="].some(x => msg.text().includes(x))) problem = true;
-    });
+    page.on("console", msg => diagnostic(msg.text()));
     page.on("response", r => {
         if (r.headers()["cache-control"] !== "no-store") problem = true;
     });
@@ -73,10 +84,15 @@ async function login(q) {
     assert.ok(entry.headers()["content-security-policy"].includes("frame-ancestors 'none'"));
     await page.getByLabel("Email").fill(q.user);
     await page.getByLabel("Password", {exact:true}).fill(q.password);
+    const loginReply = page.waitForResponse(r => r.url() === url + "/login");
     await key(page, "login");
+    const token = (await loginReply).headers()["x-frappe-csrf-token"];
+    protect(token);
+    tokens.set(page, token);
     await status(page, "ready");
     const cookies = await context.cookies();
     assert.equal(cookies.length, 1);
+    protect(cookies[0].value);
     assert.ok(cookies[0].httpOnly && cookies[0].name === "sid" && cookies[0].sameSite === "Strict");
     assert.equal(await page.locator("#password").inputValue(), "");
     const role = (await page.locator("#role").innerText()).toLowerCase();
@@ -86,15 +102,27 @@ async function login(q) {
     return {role};
 }
 
+function parseView(text) {
+    const revision = text("revision");
+    assert.match(revision, /^(0|[1-9][0-9]*)$/);
+    assert.ok(Number.isSafeInteger(Number(revision)));
+    function granted(field) {
+        const label = text(field);
+        assert.ok(["Granted", "Pending"].includes(label));
+        return label === "Granted";
+    }
+    return {state:text("state").toLowerCase(), revision:Number(revision),
+        digest:text("digest") === "No digest" ? "" : text("digest"),
+        source:granted("source"), destination:granted("destination")};
+}
+
 async function snapshot(page) {
     await status(page,"confirmed");
     await check(page);
-    return page.evaluate(() => {
-        const text = id => document.getElementById(id).innerText.trim();
-        return {state:text("state").toLowerCase(), revision:Number(text("revision")),
-            digest:text("digest") === "No digest" ? "" : text("digest"),
-            source:text("source")==="Granted", destination:text("destination")==="Granted"};
-    });
+    const fields = await page.evaluate(() => Object.fromEntries(
+        ["state","revision","digest","source","destination"].map(id =>
+            [id, document.getElementById(id).innerText.trim()])));
+    return parseView(id => fields[id]);
 }
 
 async function approval(page, target) {
@@ -102,18 +130,50 @@ async function approval(page, target) {
     const revision = await page.locator("#revision").innerText();
     await key(page,target);
     const dialog = page.getByRole("dialog");
-    assert.ok((await dialog.innerText()).includes(digest) && (await dialog.innerText()).includes(revision));
+    await dialog.waitFor({state:"visible"});
+    assert.match(digest, /^[a-f0-9]{64}$/);
+    assert.equal(await dialog.locator("#confirmDigest").innerText(), digest);
+    assert.equal(await dialog.locator("#confirmRevision").innerText(), "Revision " + revision);
+    await check(page);
 }
 
 async function submitApproval(page, target) {
     await approval(page, target);
     await key(page,"confirm");
-    return page.evaluate(async () => {
-        while (document.querySelector("#status").dataset.state === "pending") {
-            await new Promise(resolve => setTimeout(resolve, 20));
-        }
-        return document.querySelector("#state").innerText.toLowerCase();
-    });
+    await page.waitForFunction(() => document.querySelector("#status").dataset.state !== "pending");
+    return (await page.locator("#state").innerText()).toLowerCase();
+}
+
+async function retired(page) {
+    await status(page, "signed-out");
+    for (const field of ["digest","confirmDigest","revision","role"]) {
+        assert.equal(await page.locator("#"+field).textContent(), "");
+    }
+    assert.equal(await page.locator("[data-operation]:enabled, #rows tr").count(), 0);
+    await check(page);
+}
+
+async function delayedReview(page) {
+    const held = Promise.withResolvers();
+    const captured = Promise.withResolvers();
+    await page.route(url + "/submit", async route => {
+        const response = await route.fetch({timeout:4500});
+        captured.resolve(response);
+        await held.promise;
+        await route.fulfill({response});
+    }, {times:1});
+    const delivered = page.waitForResponse(url + "/submit");
+    await key(page, "review");
+    await status(page, "pending");
+    const reply = await captured.promise;
+    assert.equal(reply.status(), 200);
+    assert.match((await reply.json()).message.digest, /^[a-f0-9]{64}$/);
+    await key(page, "logout");
+    await retired(page);
+    held.resolve();
+    assert.equal(await (await delivered).finished(), null);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await retired(page);
 }
 
 async function fault(page, kind) {
@@ -122,19 +182,7 @@ async function fault(page, kind) {
         await status(page, "unknown");
         assert.ok((await page.locator("#status").innerText()).includes("Review"));
     } else if (kind === "late") {
-        let release;
-        const held = new Promise(resolve => { release = resolve; });
-        await page.route(url + "/submit", async route => {
-            const response = await route.fetch();
-            await held;
-            await route.fulfill({response}).catch(()=>{});
-        }, {times:1});
-        await key(page, "review");
-        await status(page, "pending");
-        await key(page, "logout");
-        release();
-        await status(page, "signed-out");
-        assert.equal(await page.locator("#digest").textContent(), "");
+        await delayedReview(page);
     } else {
         await key(page, "review");
         await status(page, "unavailable");
@@ -153,13 +201,20 @@ async function inspectAudit(page) {
     return rows;
 }
 
-async function negative(page) {
-    const denied = await page.evaluate(async () => {
-        const result = await fetch("/screen/submit", {method:"POST",mode:"same-origin",
-            headers:{"Content-Type":"application/json"},body:JSON.stringify({operation:"pause",role:"synthetic-rejected-argument"})});
-        return result.status === 403 && !(await result.text());
-    });
-    assert.ok(denied);
+async function negative(page, body) {
+    const outcomes = await page.evaluate(async ({body, token}) => {
+        async function attempt(data, csrf) {
+            const headers = {"Content-Type":"application/json"};
+            if (csrf) headers["X-Frappe-CSRF-Token"] = csrf;
+            const result = await fetch("/screen/submit", {method:"POST",mode:"same-origin",
+                headers, referrerPolicy:"no-referrer", signal:AbortSignal.timeout(6500),
+                body:JSON.stringify(data)});
+            return (await result.text()) === "" ? result.status : 0;
+        }
+        return [await attempt(body), await attempt({...body,role:"synthetic-rejected-argument"}, token),
+            await attempt(body, token)];
+    }, {body, token:tokens.get(page)});
+    assert.deepEqual(outcomes, [403, 403, 409]);
     await check(page);
     return {};
 }
@@ -167,9 +222,9 @@ async function negative(page) {
 async function action(q) {
     const op = q.browser;
     if (op === "reset") {
-        for (const page of pages.values()) await page.context().close();
+        for (const context of new Set([...pages.values()].map(p => p.context()))) await context.close();
         pages.clear();
-        problem = false;
+        assert.equal(problem, false);
         return {};
     }
     if (op === "login") return login(q);
@@ -184,8 +239,9 @@ async function action(q) {
     case "cancel": await approval(p,q.target); await key(p,"cancel"); break;
     case "prompt": await approval(p,q.target); break;
     case "stale": await key(p,"confirm"); await status(p,"unknown"); break;
-    case "resume": await submitApproval(p,op); return snapshot(p);
+    case "publish": case "resume": await submitApproval(p,op); return snapshot(p);
     case "retry":
+        protect(q.key);
         await p.getByLabel("Delivery ID").fill(q.key);
         await key(p,"retry");
         await p.locator('#status:is([data-state="confirmed"],[data-state="unknown"])').waitFor();
@@ -196,7 +252,7 @@ async function action(q) {
             ? "accepted" : p.locator("#status").innerText();
     case "signout":
         await key(p,"logout");
-        await status(p,"signed-out");
+        await retired(p);
         assert.deepEqual(await p.context().cookies(), []);
         break;
     case "refused":
@@ -207,11 +263,11 @@ async function action(q) {
     case "history":
         await p.goto("about:blank");
         await p.goBack();
-        await status(p,"signed-out");
-        assert.equal(await p.locator("#digest").textContent(),"");
+        await retired(p);
         break;
     case "audit": return inspectAudit(p);
-    case "denials": return negative(p);
+    case "denials": return negative(p, q.body);
+    case "retired": await retired(p); break;
     case "safety":
         await p.route(url + "/submit", route => route.fulfill({json:{message:[{operation:"<img src=x>"}]},
             headers:{"Cache-Control":"no-store"}}), {times:1});
@@ -237,7 +293,11 @@ async function main() {
     send("sandbox");
     for await (const line of createInterface({input:process.stdin})) {
         const request = JSON.parse(line);
-        try { send({ok:await action(request)}); }
+        try {
+            const ok = await action(request);
+            assert.equal(problem, false);
+            send({ok});
+        }
         catch (error) {
             const where = String(error.stack).match(/browser\.js:(\d+)/);
             const code = /^screen status ([0-9]{3})$/.exec(error.message);
@@ -246,4 +306,5 @@ async function main() {
     }
     await browser.close();
 }
-main().catch(()=>process.exit(1));
+if (require.main === module) main().catch(()=>process.exit(1));
+else module.exports = {parseView, protect, diagnostic, action};

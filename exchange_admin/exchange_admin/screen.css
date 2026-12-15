@@ -26,6 +26,7 @@ p { color:var(--muted); margin-top:16px }
 .credentials h2 { font-size:29px }
 label { display:block; font-size:14px; font-weight:650; margin:22px 0 6px }
 input,button { font:inherit; color:inherit; border:1px solid #9eb6b5; border-radius:8px; padding:10px 15px; min-height:44px }
+input[aria-invalid=true] { border-color:#a13822 }
 input { display:block; width:100%; min-width:0 }
 button { font-weight:600; cursor:pointer; color:white; background:var(--accent); border-color:transparent }
 .actions button, form button { width:100%; margin-top:18px }

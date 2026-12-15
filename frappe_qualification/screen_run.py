@@ -1,10 +1,15 @@
 """Offline three-process screen qualification. No site or credential arguments."""
 import base64
+import io
+import tarfile
 from contextlib import contextmanager
 from hashlib import sha256
 import json
 from pathlib import Path
 import re
+import os
+import selectors
+import time
 import subprocess as sp
 import sys
 import tempfile
@@ -23,7 +28,7 @@ DIGESTS = {
 }
 CASES = {"test_role_and_session", "test_session_retirement", "test_approval", "test_stale",
          "test_retry_and_pause", "test_exhausted", "test_outage", "test_ambiguous",
-         "test_cross_tenant", "test_audit"}
+         "test_cross_tenant", "test_audit", "test_full_width"}
 
 
 def complete(result):
@@ -41,7 +46,12 @@ def source(key, name):
     p = CACHE / name
     if p.is_symlink() or CACHE.is_symlink() or not p.is_file():
         raise ValueError("missing local input")
-    return verified(key, p.read_bytes())
+    limit = {"driver": 3070084, "policy": 12997}[key]
+    with p.open("rb") as source_file:
+        raw = source_file.read(limit + 1)
+    if len(raw) != limit:
+        raise ValueError("incorrect browser input size")
+    return verified(key, raw)
 
 
 def inputs(profile):
@@ -97,7 +107,8 @@ def observe(name):
 
 
 def browser_args(cid, profile):
-    return [*run.COMMON, "--network=container:" + cid, "--user=1000:1000",
+    network = "--network=container:" + cid if cid else "--network=none"
+    return [*run.COMMON, network, "--user=1000:1000",
             "--security-opt", "seccomp=" + str(profile), "--memory=2g", "--memory-swap=2g",
             "--shm-size=384m", "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=768m,mode=1777",
             "-e", "HOME=/tmp", "-e", "XDG_CACHE_HOME=/tmp/cache", "--workdir=/tmp"]
@@ -124,22 +135,100 @@ os.execlp('node','node','browser.js')
 """
 
 
-def browser(active, name, cid, driver, profile):
-    script = (HERE / "browser.js").read_bytes()
+def write_input(proc, data, timeout=20):
+    deadline = time.monotonic() + timeout
+    fd = proc.stdin.fileno()
+    os.set_blocking(fd, False)
+    pending = memoryview(data)
+    while pending:
+        run.wait(proc.stdin, selectors.EVENT_WRITE, deadline)
+        try:
+            size = os.write(fd, pending)
+        except BlockingIOError:
+            continue
+        if size <= 0:
+            raise RuntimeError("incomplete browser input")
+        pending = pending[size:]
+
+
+def handshake(proc, timeout=50):
+    deadline = time.monotonic() + timeout
+    for prefix in (b"Loopback verified", b"Fresh trust rejects prior signature.", b'"sandbox"'):
+        line = bytearray()
+        while len(line) < 256:
+            run.wait(proc.stdout, selectors.EVENT_READ, deadline)
+            data = os.read(proc.stdout.fileno(), 1)
+            if not data:
+                raise RuntimeError("browser stopped")
+            if data == b"\n":
+                break
+            line.extend(data)
+        if len(line) == 256 or not line.startswith(prefix):
+            raise RuntimeError("invalid browser startup")
+        if prefix.startswith(b"Fresh") and not line.endswith(b"boundaries verified."):
+            raise RuntimeError("browser preflight")
+    if line != b'"sandbox"':
+        raise RuntimeError("missing sandbox")
+
+
+def browser_files():
+    def read(name):
+        path = HERE / name
+        if path.resolve() != path or not path.is_file():
+            raise ValueError("unexpected browser source")
+        return path.read_bytes()
+    return read("screen_cases.py"), read("browser.js")
+
+
+def browser(active, name, cid, driver, profile, script):
     args = browser_args(cid, profile)
     proc = active[name] = sp.Popen([*args, "--name", name, "--label", "ohh.007="+name,
         "-e", "SCRIPT_SIZE="+str(len(script)), "-i", IMAGE, "timeout", "-s", "KILL", "600",
         "python3", "-IBu", "-c", run.gate() + "\n" + BOOT],
-        stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL)
-    proc.stdin.write(driver + script)
-    proc.stdin.flush()
-    # The inherited gate prints its own receipts before the JSON protocol.
-    if b"Loopback verified" not in proc.stdout.readline() or b"boundaries verified" not in proc.stdout.readline():
-        raise RuntimeError("browser preflight")
-    if run.receive(proc, 50) != "sandbox":
-        raise RuntimeError("browser startup")
+        stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL, bufsize=0)
+    write_input(proc, driver + script)
+    handshake(proc)
     observe(name)
     return proc
+
+
+def interactions(driver, profile):
+    """Fast failure-path checks only. The installed observer runs separately."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as archive:
+        item = tarfile.TarInfo("driver.tgz")
+        item.size = len(driver)
+        archive.addfile(item, io.BytesIO(driver))
+        for path in [HERE / "test_interaction.js", HERE / "browser.js", *[run.APP / ("screen." + ext)
+                                                   for ext in ("html", "js", "css")]]:
+            if not path.is_file() or path.resolve() != path:
+                raise ValueError("unexpected interaction source")
+            archive.add(path, arcname=path.name)
+    args = browser_args(None, profile)
+    sp.run([*args, "-i", IMAGE, "timeout", "-s", "KILL", "75", "sh", "-ec",
+            "tar xf - && tar xzf driver.tgz && node test_interaction.js"],
+           input=buf.getvalue(), timeout=90, check=True)
+
+
+def report(request, passed):
+    case = request["case"]
+    if case not in CASES or case in passed:
+        raise RuntimeError("invalid receipt")
+    print(case, "passed" if request["ok"] else "failed", flush=True)
+    if request["ok"]:
+        passed.append(case)
+    else:
+        run.diagnostic(request.get("where"))
+
+
+def browser_request(driver, request, name):
+    run.send(driver, request)
+    reply = run.receive(driver, 45)
+    if "failure" in reply:
+        print("Browser assertion line", int(reply["failure"]), "status", int(reply["status"]), flush=True)
+    if request["browser"] == "login" and "ok" in reply:
+        observe(name)
+    return reply.get("ok", reply)
 
 
 def relay(hub, site, driver, name):
@@ -151,31 +240,20 @@ def relay(hub, site, driver, name):
     while True:
         request = run.receive(hub)
         if "results" in request:
-            observe(name)
-            result = request["results"]
-            if result["passed"] != passed or not complete(result):
-                raise RuntimeError("incomplete browser acceptance")
-            return
+            break
         if "case" in request:
-            case = request["case"]
-            if case not in CASES or case in passed:
-                raise RuntimeError("invalid receipt")
-            print(case, "passed" if request["ok"] else "failed", flush=True)
-            if request["ok"]:
-                passed.append(case)
-            else:
-                run.diagnostic(request.get("where"))
+            report(request, passed)
             run.send(hub, "received")
         elif "browser" in request:
-            run.send(driver, request)
-            reply = run.receive(driver, 45)
-            if "failure" in reply:
-                print("Browser assertion line", int(reply["failure"]), "status", int(reply["status"]), flush=True)
-            if request["browser"] == "login" and "ok" in reply:
-                observe(name)
-            run.send(hub, reply.get("ok", reply))
+            run.send(hub, browser_request(driver, request, name))
         else:
             site_request(site, hub, request)
+    observe(name)
+    if browser_request(driver, {"browser": "reset"}, name) != {}:
+        raise RuntimeError("final browser inspection failed")
+    result = request["results"]
+    if result["passed"] != passed or not complete(result):
+        raise RuntimeError("incomplete browser acceptance")
 
 
 def site_request(site, hub, request):
@@ -190,6 +268,11 @@ def site_request(site, hub, request):
 
 
 def main():
+    if sys.argv[1:] == ["--interactions"]:
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / "seccomp.json"
+            interactions(inputs(profile), profile)
+        return
     if sys.argv[1:]:
         raise SystemExit("no external inputs")
     name = "ohh-008-" + uuid.uuid4().hex
@@ -197,13 +280,14 @@ def main():
     import delivery
     with tempfile.TemporaryDirectory() as tmp, runtimes(name) as active:
         profile = Path(tmp) / "seccomp.json"
+        observer, program = browser_files()
         driver = inputs(profile)
         image = delivery.build("exchange")
         delivery.preflight(image)
         run.preflight()
         script = "screen_cases.py"
         tests = run.upload([HERE / n for n in ("controller.py", "scenarios.py", "inspection.py")])
-        tests[script] = base64.b64encode((HERE / script).read_bytes()).decode()
+        tests[script] = base64.b64encode(observer).decode()
         hub = active[name] = run.launch(run.HUB, image, name, "python3", tests, script)
         if run.receive(hub) != "ready":
             raise RuntimeError("observer")
@@ -215,7 +299,7 @@ def main():
         web = name + "-web"
         site = active[web] = run.launch([*run.WEB, "--network=container:"+cid],
             run.IMAGE, web, "env/bin/python", files, "site.py")
-        client = browser(active, name + "-browser", cid, driver, profile)
+        client = browser(active, name + "-browser", cid, driver, profile, program)
         relay(hub, site, client, name + "-browser")
     if any(proc.returncode for proc in active.values()):
         raise RuntimeError("unclean runtime exit")

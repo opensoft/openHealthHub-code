@@ -63,8 +63,8 @@
         <button data-operation id="pause" class="pause">Pause immediately</button>
         <div id="retryForm">
           <label for="delivery">Delivery ID</label>
-          <input id="delivery" spellcheck="false" aria-describedby="retryHint" autocomplete="off" maxlength="36">
-          <p id="retryHint">Use the original delivery ID. A retry cannot release work on hold.</p>
+          <input id="delivery" spellcheck="false" aria-describedby="retryHint" autocomplete="off">
+          <p id="retryHint">Enter the original lowercase UUID with hyphens. A retry cannot release work on hold.</p>
           <button data-operation id="retry">Request retry</button>
         </div>
       </section>
@@ -78,7 +78,7 @@
       </table>
     </section>
   </section>
-  <p id="status" role="status" aria-live="polite" aria-atomic="true" data-state="signed-out">Signed out. Use a temporary account for this run.</p>
+  <p tabindex="-1" id="status" role="status" aria-live="polite" aria-atomic="true" data-state="signed-out">Signed out. Use a temporary account for this run.</p>
   <footer><span>Isolated environment</span><span>Synthetic data only</span></footer>
 </main>
 <dialog id="approval" aria-labelledby="approvalTitle">

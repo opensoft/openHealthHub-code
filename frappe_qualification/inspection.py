@@ -89,7 +89,10 @@ def inspect(db, site, forbidden):
     finally:
         db.sql("DELETE FROM inspection_control")
         caches[0].delete("inspection_control")
-    clean(rows(db), forbidden)
+    try:
+        clean(rows(db), forbidden)
+    finally:
+        db.sql("DROP TEMPORARY TABLE inspection_control")
     for cache in caches:
         clean(cached(cache), forbidden)
     for root in (Path("../logs"), Path(site)):
