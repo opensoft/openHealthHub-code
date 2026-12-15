@@ -186,3 +186,27 @@ def report(results, timing, cleaned):
                 and rows["permission"] in permission and rows["link"] == ("supported", "denied")
                 and len(timing) == 2)
     return {"complete": complete, "results": rows, "milliseconds": dict(timing)}
+
+
+def registration():
+    """Only the disposable controller registers the public standalone client."""
+    return {"application_type": "public", "client_name": "Disposable read assessment",
+            "redirect_uris": [ORIGIN + "/callback"],
+            "token_endpoint_auth_method": "none",
+            "scope": " ".join(["openid", "api:fhir", "launch/patient", *sorted(SCOPES)])}
+
+
+REGISTRATION = ("registered", "scope-refused", "scope-drift", "rejected", "unavailable")
+
+
+def registration_result(code, data):
+    if not isinstance(data, dict):
+        return "unavailable"
+    if code in (200, 201) and data.get("client_id"):
+        if "scope" in data and (not isinstance(data["scope"], str)
+                                or set(data["scope"].split()) != set(registration()["scope"].split())):
+            return "scope-drift"
+        return "registered"
+    if code == 400 and data.get("error") == "invalid_scope":
+        return "scope-refused"
+    return "rejected" if 400 <= code < 500 else "unavailable"
