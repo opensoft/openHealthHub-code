@@ -67,7 +67,7 @@ class Front(http.server.BaseHTTPRequestHandler):
             self.send_error(400)
             return
         body = self.rfile.read(length)
-        if self.path == consent.BASE + "/registration" and json.loads(body) != assess.registration():
+        if self.path == consent.BASE + "/registration" and consent.decode(body) != assess.registration():
             self.send_error(400)
             return
         self.forward(body)
@@ -103,10 +103,10 @@ class Front(http.server.BaseHTTPRequestHandler):
 def exercise(trust, people, paths):
     send = consent.transport(trust, paths)
     status, body, _ = send("GET", consent.FHIR + "metadata")
-    consent.require(status == 200 and json.loads(body).get("resourceType") == "CapabilityStatement",
+    consent.require(status == 200 and consent.decode(body).get("resourceType") == "CapabilityStatement",
                     "discovery")
     status, body, _ = send("GET", consent.BASE + "/.well-known/openid-configuration")
-    consent.require(status == 200 and assess.verified_issuer(json.loads(body)), "issuer")
+    consent.require(status == 200 and assess.verified_issuer(consent.decode(body)), "issuer")
     observations = dict(discovery=True, issuer_verified=True,
                         subjects=len({p["patient"] for p in people}),
                         visits=len({p["visit"] for p in people}))
@@ -115,7 +115,7 @@ def exercise(trust, people, paths):
         consent.require(status in (401, 403), "ungranted")
     observations["denied_without_grant"] = True
     status, body, _ = send("POST", consent.BASE + "/registration", assess.registration())
-    result = json.loads(body)
+    result = consent.decode(body)
     consent.require(assess.registration_result(status, result) == "registered", "registration")
     observations["registration"] = assess.registration_result(status, result)
     client = result["client_id"]
@@ -134,27 +134,48 @@ def exercise(trust, people, paths):
     assertions = len({r.assertion for r in readers})
     consent.require(assertions == 2, "assertions")
 
-    def apply(action, data=None):
-        require(run("php", "/tmp/fixture.php", action, stage=35, data=data) == b"verified", 36)
-
-    compared = history.exercise(readers, apply)
-    # Terminate one link while source access is known to work. A different
-    # patient and still-active link are used for the source permission test.
-    first, other = readers
-    local = consent.Reader(other.token, other.transport, encounter=other.encounter)
-    elapsed = local.measure_link_loss()
-    other.read("Patient", other.token.subject)
-    first.read("Patient", first.token.subject)
-    apply("revoke", client.encode())
-    started = time.monotonic_ns()
-    decision = first.permission()
-    duration = (time.monotonic_ns() - started) // 1_000_000
-    first.end()
-    other.read("Patient", other.token.subject)
     return dict(observations, authorized_histories=len(readers), consent_denied=denied,
-                consent="authorized", link_ms=elapsed, permission_ms=duration, decision=decision,
-                assertions=assertions, targets=0 if compared["provenance"] == "unavailable" else len(readers),
-                unaffected=True, compared=compared)
+                consent="authorized", **controls(readers, apply, client))
+
+
+def apply(action, data=None):
+    try:
+        result = run("php", "/tmp/fixture.php", action, stage=35, data=data)
+    except SystemExit:
+        raise assess.Refused("control") from None
+    consent.require(result == b"verified", "control")
+
+
+def controls(readers, controller, client):
+    # Preserve completed comparisons if a later observation is unavailable.
+    observed = {}
+    stage = "history"
+    try:
+        compared = history.exercise(readers, controller)
+        observed.update(assertions=len(readers), compared=compared,
+                        targets=0 if compared["provenance"] == "unavailable" else len(readers))
+        stage = "link"
+        first, other = readers
+        local = consent.Reader(other.token, other.transport, encounter=other.encounter)
+        link_ms = local.measure_link_loss()
+        other.read("Patient", other.token.subject)
+        observed["link_ms"] = link_ms
+
+        stage = "permission"
+        started = time.monotonic_ns()
+        first.read("Patient", first.token.subject)
+        observed["baseline_ms"] = (time.monotonic_ns() - started) // 1_000_000
+        controller("revoke", client.encode())
+        started = time.monotonic_ns()
+        decision = first.permission()
+        elapsed = (time.monotonic_ns() - started) // 1_000_000
+        first.end()
+        other.read("Patient", other.token.subject)
+        observed.update(permission_ms=elapsed, decision=decision, unaffected=True)
+    except (assess.Refused, OSError, http.client.HTTPException, sp.TimeoutExpired) as exc:
+        failed = isinstance(exc, assess.Refused) and str(exc) != "transport"
+        observed.update(stopped=stage, reason="missing-control" if failed else "transport")
+    return observed
 
 
 def discover(people):
@@ -217,19 +238,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except assess.Refused as exc:
-        reasons = (
-            "histories", "callback", "denial", "approval",
-            "form", "action", "form-token", "patient-login",
-            "consent-button", "scope-field", "scope-extra", "scope-missing",
-            "patient-mismatch", "grant-scope", "grant", "audience",
-            "patient-read", "visit-read", "destination", "separation",
-            "oversize", "start", "login-page", "login",
-            "consent-page", "decision", "exchange", "binding",
-            "reference", "transport", "registration", "discovery",
-            "issuer", "ungranted", "repeat", "control",
-            "unexpected-refresh", "scope-absent", "scope-additional", "clinical-missing",
-            "scope-context", "assertions", "condition", "provenance", "verificationStatus",
-            "code", "agent", "who", "control-history", "initial", "correction", "withdrawal", "permission",
-        )
-        raise SystemExit(100 + reasons.index(str(exc)) if str(exc) in reasons else 180) from None
+    except (assess.Refused, OSError, http.client.HTTPException, sp.TimeoutExpired):
+        raise SystemExit(90) from None
+    except Exception:
+        raise SystemExit(91) from None

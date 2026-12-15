@@ -32,6 +32,18 @@ def require(condition, stage):
         raise assess.Refused(stage)
 
 
+def decode(body):
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs), "reference")
+        return obj
+
+    try:
+        return json.loads(body, object_pairs_hook=unique)
+    except (json.JSONDecodeError, UnicodeError, RecursionError):
+        raise assess.Refused("reference") from None
+
+
 def paths(person):
     ids = person["patient"], person["visit"], person["assertion"]
     require(all(assess.valid(key) for key in ids)
@@ -203,7 +215,7 @@ class Reader:
         assess.check(self.binding, self.current)
         if status in (401, 403):
             return "denied"
-        require(status == 200 and assess.belongs(json.loads(body), "Patient", key, key, None),
+        require(status == 200 and assess.belongs(decode(body), "Patient", key, key, None),
                 "permission")
         return "allowed"
 
@@ -214,10 +226,10 @@ class Reader:
             status, body, _ = self.transport("GET", urlsplit(url).path, bearer=self.token.bearer)
             if status == 400 and "/Provenance/" in url:
                 denied = "Patient-scoped access to this resource is not permitted."
-                require(json.loads(body) == {"validationErrors": {"patient": denied}}, "provenance")
+                require(decode(body) == {"validationErrors": {"patient": denied}}, "provenance")
                 return None
             require(status == 200, "condition" if "/Condition/" in url else "provenance")
-            row = json.loads(body)
+            row = decode(body)
             require(isinstance(row, dict), "reference")
             return row
 
@@ -243,7 +255,7 @@ class Reader:
             require(url.startswith(assess.AUDIENCE + "/"), "audience")
             status, body, _ = self.transport("GET", urlsplit(url).path, bearer=self.token.bearer)
             require(status == 200, "patient-read" if kind == "Patient" else "visit-read")
-            return json.loads(body)
+            return decode(body)
         return assess.observe(self.binding, self.current, get, kind, key)
 
 
@@ -308,4 +320,4 @@ def authorize(trust, client, person, deny=False):
                     redirect_uri=CALLBACK, code_verifier=verifier)
     status, body, _ = transport(trust, set())("POST", BASE + "/token", exchange)
     require(status == 200, "exchange")
-    return grant(json.loads(body), person["patient"])
+    return grant(decode(body), person["patient"])

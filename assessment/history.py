@@ -12,12 +12,16 @@ class Sample:
     verification: str
     version: str
     code: str
-    actor: str | None
+    actor: tuple[str, ...] | None
 
 
 def coding(condition, key):
-    values = condition.get(key, {}).get("coding")
-    require(isinstance(values, list) and len(values) == 1 and values[0].get("code"), key)
+    field = condition.get(key)
+    require(isinstance(field, dict), key)
+    values = field.get("coding")
+    require(isinstance(values, list) and len(values) == 1 and isinstance(values[0], dict)
+            and values[0].get("system") == "http://terminology.hl7.org/CodeSystem/condition-ver-status"
+            and values[0].get("code"), key)
     return values[0]["code"]
 
 
@@ -42,32 +46,33 @@ def sample(reader):
 def organization(provenance):
     agents = provenance.get("agent")
     require(isinstance(agents, list) and agents and not provenance.get("signature"), "agent")
+    refs = []
     for agent in agents:
+        require(isinstance(agent, dict) and isinstance(agent.get("who"), dict), "agent")
         who = agent.get("who", {})
         ref = who.get("reference", "")
-        require(ref.startswith("Organization/") and assess.valid(ref.partition("/")[2])
-                and "identifier" not in who, "who")
-    return "organization"
+        require(isinstance(ref, str) and ref.startswith("Organization/") and assess.valid(ref.partition("/")[2])
+                and assess.reference(who, ref), "who")
+        refs.append(ref)
+    return tuple(sorted(refs))
 
 
 def compare(trial, control):
     # Each step has a separately verified source state. This recognises only
     # observed counterexamples. Changed, missing or ambiguous signals stop the run.
-    original = Sample("finished", "1", "confirmed", "1", "A", "organization")
-    missing = all(row.actor is None for row in (*trial, *control))
-    if missing:
-        original = replace(original, actor=None)
+    require(len(trial) == len(control) == 6, "control-history")
+    actor = control[0].actor
+    original = Sample("finished", "1", "confirmed", "1", "A", actor)
     corrected = replace(original, code="B")
     withdrawn = replace(corrected, verification="entered-in-error")
     require(control == [original] * 6, "control-history")
     require(trial[:3] == [original] * 3, "initial")
     require(trial[3:5] == [corrected] * 2, "correction")
     require(trial[5:] == [withdrawn], "withdrawal")
-    # The verification field DOES change on retraction. The assertion version
-    # and its unversioned target stay constant, so cannot name retired revisions.
-    compared = dict.fromkeys(("finality", "confirmation", "provenance",
-                          "correction", "withdrawal"), "constant")
-    if missing:
+    # Verification changes on retraction. The assertion version stays
+    # constant and cannot identify which revisions were retired.
+    compared = dict.fromkeys(assess.CAPABILITIES[1:6], "constant")
+    if actor is None:
         compared["provenance"] = "unavailable"
     return compared
 

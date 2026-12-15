@@ -46,6 +46,8 @@ def check(binding, current):
 
 def reference(value, expected):
     return (isinstance(value, dict) and value.get("reference") == expected
+            and isinstance(expected, str)
+            and ("type" not in value or value["type"] == expected.partition("/")[0])
             and "identifier" not in value)
 
 
@@ -136,6 +138,7 @@ def signal(first, last, stable):
 def attest(expected, clinician, negative, positive, stable):
     """Compare an independently verified act with a control known to lack it."""
     if (stable is True and expected.known() and valid(clinician) and negative is None
+            and isinstance(positive, Attestation) and positive.exact is True
             and positive == Attestation(expected, clinician, True)):
         return "supported"
     return "unproven"
@@ -169,7 +172,7 @@ REASONS = {"supported": {"distinct", "exact", "denied"},
 
 
 def report(results, timing, cleaned):
-    if not results.keys() <= set(CAPABILITIES) or not timing.keys() <= {"permission", "link"}:
+    if not results.keys() <= set(CAPABILITIES) or not timing.keys() <= {"baseline", "permission", "link"}:
         raise Refused("output")
     for value in results.values():
         if (type(value) is not tuple or len(value) != 2
@@ -184,7 +187,7 @@ def report(results, timing, cleaned):
     complete = (cleaned is True and rows["identity"] == ("supported", "distinct")
                 and all(rows[key] in clinical for key in CAPABILITIES[1:6])
                 and rows["permission"] in permission and rows["link"] == ("supported", "denied")
-                and len(timing) == 2)
+                and len(timing) == 3)
     return {"complete": complete, "results": rows, "milliseconds": dict(timing)}
 
 
