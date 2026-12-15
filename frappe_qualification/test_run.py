@@ -9,6 +9,10 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 
+def publish(pilot):
+    return pilot.api("approver", "/management/v1/control", {"operation": "publish"})
+
+
 class Entry(unittest.TestCase):
     def launcher(self):
         self.assertIsNotNone(importlib.util.find_spec("run"), "no independent paired launcher")
@@ -143,7 +147,17 @@ class Entry(unittest.TestCase):
                 pass
         with self.assertRaises(AssertionError):
             with inspection.paired([pilot], [200, 404], timeout=.05):
-                pilot.api()
+                publish(pilot)
+        pilot.api.assert_not_called()
+
+    def test_race_rejects_wrong_operation(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from inspection import paired
+        pilot = SimpleNamespace(api=Mock())
+        with self.assertRaisesRegex(AssertionError, "unexpected management request"):
+            with paired([pilot], [200, 404], operation="publish"):
+                pilot.api("approver", "/management/v1/control", {"operation": "review"})
         pilot.api.assert_not_called()
 
     def test_matching_race_outcomes(self):
@@ -155,11 +169,11 @@ class Entry(unittest.TestCase):
         pilot = SimpleNamespace(api=Mock(side_effect=[(200, {}), (404, None)]))
         with ThreadPoolExecutor(max_workers=2) as pool:
             with inspection.paired([pilot], [200, 404]):
-                list(pool.map(lambda _: pilot.api(), range(2)))
+                list(pool.map(lambda _: publish(pilot), range(2)))
             pilot.api.side_effect = [(200, {}), (503, None)]
             with self.assertRaises(AssertionError):
                 with inspection.paired([pilot], [200, 404]):
-                    list(pool.map(lambda _: pilot.api(), range(2)))
+                    list(pool.map(lambda _: publish(pilot), range(2)))
 
     def test_pinned(self):
         run = self.launcher()

@@ -51,16 +51,19 @@ class Quality(unittest.TestCase):
     def test_protect(self):
         self.check_budget(APP / "session.py", "protect")
 
-    def check_entrypoint(self, name):
-        literals = [node.value for node in ast.walk(ast.parse(LAUNCHER.read_text()))
+    def check_single_literal(self, name, source=LAUNCHER):
+        literals = [node.value for node in ast.walk(ast.parse(source.read_text()))
                     if isinstance(node, ast.Constant)]
         self.assertEqual(literals.count(name), 1, name)
 
     def test_site_entrypoint(self):
-        self.check_entrypoint("site.py")
+        self.check_single_literal("site.py")
 
     def test_controller_entrypoint(self):
-        self.check_entrypoint("controller.py")
+        self.check_single_literal("controller.py")
+
+    def test_worker_record_path(self):
+        self.check_single_literal("/tmp/workers", HERE / "site.py")
 
     def test_install_line_length(self):
         self.assertLessEqual(max(map(len, RECIPE.splitlines())), 120)
