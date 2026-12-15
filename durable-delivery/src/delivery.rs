@@ -387,6 +387,14 @@ impl Ledger {
         Ok(Some(j.state == State::Acknowledged))
     }
     pub fn claim(&self, a: &mut Access) -> Result<Lease> {
+        self.claim_with_retry(a, false)
+    }
+    /// A management retry needs the operator grant even on its first claim.
+    /// The transition checks it again under the authority lock at commit.
+    pub fn claim_for_retry(&self, a: &mut Access) -> Result<Lease> {
+        self.claim_with_retry(a, true)
+    }
+    fn claim_with_retry(&self, a: &mut Access, requested: bool) -> Result<Lease> {
         self.transition(a, Dispatch, Fault::Normal, None, |t, e, a, secondary| {
             let mut j = self.exact(t, &a.item)?;
             if j.conflict
@@ -395,7 +403,7 @@ impl Ledger {
             {
                 return Err(Error::Held);
             }
-            if j.attempts > 0 {
+            if j.attempts > 0 || requested {
                 a.verify(Retry, e.issuer, || Ok(()))?;
                 *secondary = Some(Retry);
             }

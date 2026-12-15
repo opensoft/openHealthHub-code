@@ -93,7 +93,7 @@ impl Exchange {
             if entry.lease.is_some() {
                 return self.retry_lookup(id);
             }
-            self.dispatch(id)?;
+            self.dispatch(id, Some(peer))?;
             if self.entries.get(&id).is_none_or(|row| row.proof.is_none()) {
                 return Err(404);
             }
@@ -179,7 +179,7 @@ impl Exchange {
             proof: None,
             lease: None,
         });
-        self.dispatch(id)?;
+        self.dispatch(id, None)?;
         Ok((202, json!({"delivery_id":id})))
     }
 
@@ -219,7 +219,7 @@ impl Exchange {
         }
     }
 
-    fn dispatch(&mut self, id: Uuid) -> Result<()> {
+    fn dispatch(&mut self, id: Uuid, initiating_retry: Option<&Peer>) -> Result<()> {
         let entry = self.entries.get_mut(&id).ok_or(404u16)?;
         if entry.proof.is_some() {
             return Ok(());
@@ -249,13 +249,25 @@ impl Exchange {
                 .actors
                 .access(entry.item.clone())
                 .managed(&*self.control, self.revision);
-            match self.db.claim(&mut claim_access) {
+            let claim = if initiating_retry.is_some() {
+                self.db.claim_for_retry(&mut claim_access)
+            } else {
+                self.db.claim(&mut claim_access)
+            };
+            match claim {
                 Ok(lease) => entry.lease = Some(lease),
                 Err(Error::Held) => return Ok(()),
                 Err(e) => return Err(storage(e)),
             }
         }
         let guard = self.control.fence(self.revision)?;
+        if let Some(peer) = initiating_retry {
+            // The operator may expire after the database claim. Check the
+            // exact initiating identity again under the send fence.
+            if self.actors.identify(peer)? != 3 {
+                return Err(404);
+            }
+        }
         self.adapter.send(json!({"op":operation,"id":id}))?;
         drop(guard);
         let proof = self.adapter.answer::<Option<Proof>>()?.ok_or(503u16)?;
@@ -288,7 +300,7 @@ impl Exchange {
         let entry = self.entries.get(&id).ok_or(404u16)?;
         self.actors.check(peer, entry.item.event.work(), Receipt)?;
         if entry.lease.is_some() {
-            self.dispatch(id)?;
+            self.dispatch(id, None)?;
         }
         let entry = self.entries.get(&id).ok_or(404u16)?;
         if entry.proof.as_ref() != Some(&proof) {
@@ -310,7 +322,7 @@ impl Exchange {
                     && entry.item.sequence.checked_add(1) == Some(candidate.item.sequence)
             });
             if let Some(successor) = next {
-                self.dispatch(successor.item.event.delivery_id)?;
+                self.dispatch(successor.item.event.delivery_id, None)?;
             }
         }
         Ok((204, Value::Null))
