@@ -73,12 +73,18 @@ class Observer(unittest.TestCase):
             self.get.return_value[key] = {"reference": "Patient/a" if key == "subject" else "Encounter/visit"}
 
     def test_ambiguous_provenance(self):
-        self.get.return_value = {"resourceType": "Provenance", "id": "p",
-                                 "target": [{"reference": "Condition/fact/_history/2"},
-                                            {"reference": "Condition/other"}]}
+        target = {"resourceType": "Condition", "id": "fact", "subject": {"reference": "Patient/a"},
+                  "meta": {"versionId": "2"}}
+        ref = "Condition/fact/_history/2"
+        record = {"resourceType": "Provenance", "id": "p", "target": [{"reference": ref}]}
+        self.get.side_effect = [target, record]
+        self.assertEqual(self.a.observe(self.bound, lambda: self.bound, self.get,
+                                        "Provenance", "p", ref), record)
+        self.get.reset_mock()
+        self.get.side_effect = [target, dict(record, target=record["target"] * 2)]
         with self.assertRaises(self.a.Refused):
-            self.a.observe(self.bound, lambda: self.bound, self.get, "Provenance", "p",
-                           "Condition/fact/_history/2")
+            self.a.observe(self.bound, lambda: self.bound, self.get, "Provenance", "p", ref)
+        self.assertEqual(self.get.call_count, 2)
 
     def test_provenance_requires_verified_patient_target(self):
         self.get.return_value = {"resourceType": "Provenance", "id": "p",
@@ -136,6 +142,7 @@ class Comparisons(unittest.TestCase):
 
     def test_generic_attribution(self):
         for target in (replace(self.target, actor="organization"), replace(self.target, exact=False),
+                       replace(self.target, exact=1),
                        replace(self.target, revision=self.before), None):
             self.assertEqual(self.a.attest(self.after, "clinician", None, target, True), "unproven")
 
@@ -202,8 +209,12 @@ class Reporting(unittest.TestCase):
         self.assertFalse(self.a.report(rows, {"link": 1, "permission": 2}, True)["complete"])
 
     def test_cleanup_blocks_completion(self):
-        results = {k: ("supported", "distinct") for k in self.a.CAPABILITIES}
-        self.assertFalse(self.a.report(results, {"link": 1, "permission": 2}, False)["complete"])
+        results = dict.fromkeys(self.a.CAPABILITIES[1:6], ("unsupported", "constant"))
+        results.update(identity=("supported", "distinct"), permission=("supported", "denied"),
+                       link=("supported", "denied"))
+        clocks = {"link": 1, "permission": 2, "baseline": 3}
+        self.assertTrue(self.a.report(results, clocks, True)["complete"])
+        self.assertFalse(self.a.report(results, clocks, False)["complete"])
 
     def test_interruption(self):
         source = importlib.import_module("source")
@@ -323,17 +334,26 @@ class Installation(unittest.TestCase):
         self.assertTrue(outcome["removed"])
         self.assertEqual(outcome["registration"], "registered")
         self.assertTrue(outcome["report"]["complete"], "controlled patient reads incomplete")
+        self.assertEqual(outcome.get("targets"), 2)
 
     def test_scoped_clinical_controls(self):
         self.assertEqual(self.outcome.get("assertions"), 2)
-        self.assertEqual(self.outcome.get("targets"), 2)
-        for key in ("finality", "confirmation", "provenance", "correction", "withdrawal"):
+        for key in ("finality", "confirmation", "correction", "withdrawal"):
             # Pinned surface only. A different signal requires a new comparison.
             self.assertEqual(self.outcome["report"]["results"][key], ("unsupported", "constant"))
 
+    def test_patient_provenance_evidence(self):
+        report = self.outcome["report"]
+        if self.outcome.get("targets") == 0:
+            self.assertEqual(report["results"]["provenance"], ("unproven", "missing-control"))
+            self.assertFalse(report["complete"])
+        else:
+            self.assertEqual(self.outcome.get("targets"), 2)
+            self.assertEqual(report["results"]["provenance"], ("unsupported", "constant"))
+
     def test_separate_permission_and_link_controls(self):
         report = self.outcome["report"]
-        self.assertEqual(set(report["milliseconds"]), {"permission", "link"})
+        self.assertEqual(set(report["milliseconds"]), {"permission", "link", "baseline"})
         self.assertEqual(report["results"]["link"], ("supported", "denied"))
         self.assertIn(report["results"]["permission"],
                       (("supported", "denied"), ("unsupported", "still-allowed")))

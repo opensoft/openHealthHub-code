@@ -13,7 +13,7 @@ import consent
 class Boundary(unittest.TestCase):
     def setUp(self):
         self.send = Mock()
-        self.reader = consent.Reader(consent.Grant("a", "sample", time.monotonic()+60),
+        self.reader = consent.Reader(consent.Grant("a", "sample", time.monotonic() + 60),
                                      self.send, encounter="e", assertion="i")
         self.condition = dict(resourceType="Condition", id="i", subject={"reference": "Patient/a"},
                               encounter={"reference": "Encounter/e"}, meta={"versionId": "1"})
@@ -23,10 +23,10 @@ class Boundary(unittest.TestCase):
     def test_exact_routes(self):
         paths = consent.paths(dict(patient="a", visit="e", assertion="i"))
         for key in ("Condition/i", "Provenance/Condition-PSK-i"):
-            self.assertTrue(consent.allowed_read(consent.FHIR+key, paths))
+            self.assertTrue(consent.allowed_read(consent.FHIR + key, paths))
         for key in ("Condition/j", "Condition/i?x", "Condition", "Provenance/Condition-PSK-j",
                     "Condition/..", "Provenance/Condition-PSK-i/_history"):
-            self.assertFalse(consent.allowed_read(consent.FHIR+key, paths))
+            self.assertFalse(consent.allowed_read(consent.FHIR + key, paths))
 
     def test_negative_probe_does_not_relax_exact_observer(self):
         self.send.side_effect = [(200, json.dumps(row), "") for row in (self.condition, self.target)]
@@ -51,12 +51,26 @@ class Boundary(unittest.TestCase):
             self.send.side_effect = [(200, json.dumps(dict(self.condition, **change)), "")]
             with self.assertRaises(assess.Refused):
                 self.reader.probe()
-        for target in ([], [{"reference": "Condition/j"}], self.target["target"]*2,
+        for target in ([], [{"reference": "Condition/j"}], self.target["target"] * 2,
                        [{"reference": "Condition/i", "identifier": {}}]):
             self.send.side_effect = [(200, json.dumps(row), "") for row in
                                      (self.condition, dict(self.target, target=target))]
             with self.assertRaises(assess.Refused):
                 self.reader.probe()
+
+    def test_conflicting_type_or_duplicate_members(self):
+        for kind in ("Patient", "Encounter", "Condition"):
+            ref = kind + "/a"
+            self.assertTrue(assess.reference({"reference": ref, "type": kind}, ref))
+            self.assertFalse(assess.reference({"reference": ref, "type": "Group"}, ref))
+
+    def test_duplicate_response_members(self):
+        raw = json.dumps(self.condition)
+        for bad in (raw.replace('"subject":', '"subject": {}, "subject":'),
+                    raw.replace('"Patient/a"', '"Patient/b","reference":"Patient/a"')):
+            with self.assertRaises(assess.Refused):
+                consent.decode(bad.encode())
+        self.assertEqual(consent.decode(raw), self.condition)
 
     def test_link_lost_during_target_read(self):
         def fetch(method, path, **kwargs):
@@ -86,7 +100,7 @@ class Boundary(unittest.TestCase):
 class Comparisons(unittest.TestCase):
     def setUp(self):
         self.h = importlib.import_module("history")
-        initial = self.h.Sample("finished", "1", "confirmed", "1", "A", "organization")
+        initial = self.h.Sample("finished", "1", "confirmed", "1", "A", ("Organization/a",))
         corrected = replace(initial, code="B")
         self.sequence = [initial]*3 + [corrected]*2 + [replace(corrected, verification="entered-in-error")]
         self.control = [initial]*6
@@ -98,6 +112,25 @@ class Comparisons(unittest.TestCase):
             with self.assertRaises(assess.Refused):
                 self.h.marker({"code": value})
 
+    def test_verification_system_must_match(self):
+        field = {"code": "confirmed", "system": "http://terminology.hl7.org/CodeSystem/condition-ver-status"}
+        for value in ({"code": "confirmed"}, dict(field, system="other"), None):
+            with self.assertRaises(assess.Refused):
+                self.h.coding({"verificationStatus": {"coding": [value]}}, "verificationStatus")
+        self.assertEqual(self.h.coding({"verificationStatus": {"coding": [field]}},
+                                       "verificationStatus"), "confirmed")
+
+    def test_changed_organization_disqualifies_control(self):
+        def agent(ref):
+            return {"who": {"reference": "Organization/" + ref}}
+        who = self.h.organization({"agent": [agent("a")]})
+        trial = [replace(row, actor=who) for row in self.sequence]
+        for changed in ([agent("b")], [agent("a"), agent("a")]):
+            control = [replace(row, actor=who) for row in self.control]
+            with self.assertRaises(assess.Refused):
+                control[3] = replace(control[3], actor=self.h.organization({"agent": changed}))
+                self.h.compare(trial, control)
+
     def test_nondistinguishing_signals(self):
         self.assertEqual(self.h.compare(self.sequence, self.control), dict.fromkeys(
             ("finality", "confirmation", "provenance", "correction", "withdrawal"), "constant"))
@@ -108,12 +141,26 @@ class Comparisons(unittest.TestCase):
         self.assertEqual(result["provenance"], "unavailable")
         self.assertEqual(result["correction"], "constant")
 
+    def test_source_order_and_unchanged_reader(self):
+        from unittest.mock import patch
+        readers, events = [Mock(), Mock()], []
+        samples = iter(zip(self.sequence, self.control))
+        pairs = iter(row for pair in samples for row in pair)
+
+        def observe(reader):
+            events.append(readers.index(reader))
+            return next(pairs)
+        with patch.object(self.h, "sample", side_effect=observe), patch.object(assess, "check"):
+            self.h.exercise(readers, events.append)
+        self.assertEqual(events, [0, 1, "sign", 0, 1, "confirm", 0, 1, "correct", 0, 1, 0, 1,
+                                  "withdraw", 0, 1])
+
     def test_incomplete_comparison_cannot_qualify(self):
         cases = [(self.sequence[:-1], self.control),
                  (self.sequence, self.control[:-1]+[self.sequence[-1]])]
         for i, change in ((1, dict(status="in-progress")), (2, dict(verification="unknown")),
                           (3, dict(code="A")), (4, dict(version="2")),
-                          (5, dict(verification="inactive")), (0, dict(actor="unknown"))):
+                          (5, dict(verification="inactive")), (0, dict(actor=("Organization/b",)))):
             trial = list(self.sequence)
             trial[i] = replace(trial[i], **change)
             cases.append((trial, self.control))
@@ -123,12 +170,117 @@ class Comparisons(unittest.TestCase):
 
 
 class Receipt(unittest.TestCase):
+    def test_archive_digest_does_not_require_a_second_whole_copy(self):
+        import source
+        from unittest.mock import patch
+        from pathlib import Path
+        archive = Mock()
+        archive.is_symlink.return_value = False
+        archive.is_file.return_value = True
+        archive.stat.return_value.st_size = 231252857
+        archive.open.return_value = Path(__file__).open("rb")
+        self.addCleanup(archive.open.return_value.close)
+        with patch.object(source.subprocess, "run") as docker:
+            with self.assertRaisesRegex(ValueError, "^release$"):
+                source.exercise(archive)
+        archive.read_bytes.assert_not_called()
+        docker.assert_not_called()
+        self.assertTrue(archive.open.return_value.closed)
+
+    def test_stopped_worker_never_discloses_diagnostics(self):
+        import source
+        from unittest.mock import patch
+        for stage in (142, 1):
+            proc = Mock(returncode=stage, stdout=b"discard", stderr=b"discard")
+            with patch.object(source, "release", return_value=b""), \
+                    patch.object(source.subprocess, "run", return_value=proc), \
+                    patch.object(source, "removed", return_value=True):
+                result = source.exercise(None)
+            self.assertNotIn("discard", str(result))
+            self.assertFalse(result["report"]["complete"])
+            self.assertEqual(len(result["report"]["results"]), 8)
+            self.assertEqual(result["report"]["milliseconds"], {})
+
+    def test_missing_read_and_permission_control(self):
+        import source
+        import instance
+        from unittest.mock import patch
+        summary = dict(installed=True, discovery=True, issuer_verified=True,
+                       denied_without_grant=True, subjects=2, visits=2, registration="registered",
+                       authorized_histories=2, consent="authorized", consent_denied=True)
+        first, second = Mock(), Mock()
+        first.permission.side_effect = TimeoutError("discard")
+        for stage in ("history", "permission"):
+            comparison = dict.fromkeys(assess.CAPABILITIES[1:6], "constant")
+            with patch.object(instance.history, "exercise", return_value=comparison,
+                              side_effect=assess.Refused("control-history") if stage == "history" else None), \
+                    patch.object(consent.Reader, "measure_link_loss", return_value=1):
+                worker = instance.controls([first, second], Mock(), "client")
+            result = source.result_summary({**summary, **worker})
+            self.assertNotIn("discard", str(result))
+            report = result["report"]
+            self.assertFalse(report["complete"])
+            self.assertEqual(report["results"]["identity"], ("supported", "distinct"))
+            self.assertEqual(report["results"]["permission"][0], "unproven")
+            self.assertNotIn("permission", report["milliseconds"])
+            if stage == "permission":
+                self.assertEqual(report["results"]["permission"][1], "transport")
+                self.assertEqual(report["milliseconds"], {"link": 1, "baseline": 0})
+                self.assertEqual(report["results"]["finality"], ("unsupported", "constant"))
+
+    def test_three_clocks(self):
+        import instance
+        from unittest.mock import patch
+        first, other = Mock(), Mock()
+        first.permission.return_value = "denied"
+        with patch.object(instance.history, "exercise", return_value={"provenance": "unavailable"}), \
+                patch.object(consent.Reader, "measure_link_loss", return_value=0), \
+                patch.object(instance.time, "monotonic_ns", side_effect=(0, 3000000, 8000000, 13000000)):
+            receipt = instance.controls([first, other], Mock(), "client")
+        self.assertEqual([receipt[k] for k in ("baseline_ms", "permission_ms", "link_ms")], [3, 5, 0])
+
+    def test_interruption_cleanup_binds_instance_and_rechecks(self):
+        import source
+        from unittest.mock import patch
+        for persistent in (True, False):
+            with patch.object(source, "release", return_value=b""), \
+                    patch.object(source.subprocess, "run", side_effect=[KeyboardInterrupt()] + [None]*20) as run, \
+                    patch.object(source.subprocess, "check_output") as listed, patch.object(source.time, "sleep"):
+                listed.side_effect = ["fixture-id"] * 20 if persistent else ["fixture-id", ""]
+                with self.assertRaises(RuntimeError if persistent else KeyboardInterrupt):
+                    source.exercise(None)
+                launch = run.call_args_list[0].args[0]
+                name = launch[launch.index("--name")+1]
+                self.assertIn("ohh.assessment=" + name, launch)
+                for call in listed.call_args_list:
+                    self.assertIn("name=^/" + name + "$", call.args[0])
+                    self.assertIn("label=ohh.assessment=" + name, call.args[0])
+                self.assertGreaterEqual(listed.call_count, 2)
+                self.assertEqual(run.call_args_list[1].args[0], ["docker", "rm", "-f", "fixture-id"])
+
+    def test_cleanup_failure_is_closed_and_launch_timeout_is_redacted(self):
+        import source
+        import subprocess as sp
+        from unittest.mock import patch
+        with patch.object(source, "release", return_value=b""), \
+                patch.object(source.subprocess, "run", side_effect=sp.TimeoutExpired("discard", 1)) as run, \
+                patch.object(source.subprocess, "check_output") as listed:
+            listed.return_value = ""
+            result = source.exercise(None)
+            self.assertNotIn("discard", str(result))
+            self.assertFalse(result["report"]["complete"])
+            self.assertEqual(run.call_args.kwargs["stderr"], sp.DEVNULL)
+            self.assertEqual(listed.call_args.kwargs["stderr"], sp.DEVNULL)
+            listed.side_effect = sp.CalledProcessError(1, "discard")
+            with self.assertRaisesRegex(RuntimeError, "^cleanup$"):
+                source.exercise(None)
+
     def test_each_control_must_be_present_and_typed(self):
         import source
         summary = dict(installed=True, discovery=True, issuer_verified=True,
                        denied_without_grant=True, subjects=2, visits=2, registration="registered",
                        authorized_histories=2, consent="authorized", consent_denied=True, link_ms=0,
-                       permission_ms=8, decision="denied", assertions=2, targets=2, unaffected=True,
+                       baseline_ms=3, permission_ms=8, decision="denied", assertions=2, targets=2, unaffected=True,
                        compared=dict.fromkeys(assess.CAPABILITIES[1:6], "constant"))
         self.assertTrue(source.result_summary(summary)["report"]["complete"])
         rejected = dict(summary, targets=0, compared={**summary["compared"], "provenance": "unavailable"})
