@@ -125,12 +125,41 @@ class Entry(unittest.TestCase):
         clean([b"aggregate"], [b"forbidden"])
 
     def test_worker_reuse(self):
-        self.assertTrue((HERE / "inspection.py").exists(), "no reused-worker observation")
         from inspection import workers
-        for observed in ([], [1], [1,2,3]):
+        first, other = ("worker-1", 0), ("worker-2", 1)
+        for observed in ([], [first], [first, other, first, other], [first, ("worker-1", 1)]):
             with self.assertRaises(ValueError):
                 workers(observed)
-        workers([1,1,2])
+        workers([first, ("worker-1", 1), other])
+
+    def test_approval_needs_both_dispatches(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import inspection
+        self.assertTrue(hasattr(inspection, "paired"), "missing independent concurrent dispatch check")
+        pilot = SimpleNamespace(api=Mock(return_value=(200, {})))
+        with self.assertRaises(AssertionError):
+            with inspection.paired([pilot], [200, 404]):
+                pass
+        with self.assertRaises(AssertionError):
+            with inspection.paired([pilot], [200, 404], timeout=.05):
+                pilot.api()
+        pilot.api.assert_not_called()
+
+    def test_matching_race_outcomes(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import inspection
+        self.assertTrue(hasattr(inspection, "paired"), "missing independent Rust outcomes")
+        pilot = SimpleNamespace(api=Mock(side_effect=[(200, {}), (404, None)]))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            with inspection.paired([pilot], [200, 404]):
+                list(pool.map(lambda _: pilot.api(), range(2)))
+            pilot.api.side_effect = [(200, {}), (503, None)]
+            with self.assertRaises(AssertionError):
+                with inspection.paired([pilot], [200, 404]):
+                    list(pool.map(lambda _: pilot.api(), range(2)))
 
     def test_pinned(self):
         run = self.launcher()
