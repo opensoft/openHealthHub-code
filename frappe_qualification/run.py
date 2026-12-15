@@ -31,7 +31,8 @@ CLIENT = [APP / name for name in ("__init__.py", "api.py", "broker.py", "hooks.p
           "modules.txt", "exchange_admin/__init__.py", "session.py")]
 CONTROLLER_SCRIPT = "controller.py"
 SITE_SCRIPT = "site.py"
-FILES = [HERE / n for n in ("scenarios.py", CONTROLLER_SCRIPT, SITE_SCRIPT, "inspection.py")] + CLIENT
+INSPECTION_SCRIPT = "inspection.py"
+FILES = [HERE / n for n in ("scenarios.py", CONTROLLER_SCRIPT, SITE_SCRIPT, INSPECTION_SCRIPT)] + CLIENT
 BOOT = """
 import sys, os, json, base64, runpy
 from pathlib import Path
@@ -258,9 +259,9 @@ def run_cases(hub, app):
 def main():
     if sys.argv[1:]:
         raise SystemExit("no external inputs")
-    files = upload(CLIENT + [HERE / SITE_SCRIPT, HERE / "inspection.py"])
+    files = upload(CLIENT + [HERE / SITE_SCRIPT, HERE / INSPECTION_SCRIPT])
     files["retention.py"] = base64.b64encode(gate().encode()).decode()
-    tests = upload([HERE / CONTROLLER_SCRIPT, HERE / "scenarios.py"])
+    tests = upload([HERE / CONTROLLER_SCRIPT, HERE / "scenarios.py", HERE / INSPECTION_SCRIPT])
     sys.path.insert(0, str(ROOT / "ci"))
     import delivery
     image = delivery.build("exchange")

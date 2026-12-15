@@ -1,5 +1,8 @@
 """In-place checks. Only a pass or a fixed failure stage leaves the container."""
+from contextlib import contextmanager, ExitStack
 from pathlib import Path
+from threading import Barrier, BrokenBarrierError
+from unittest.mock import patch
 
 
 def clean(records, forbidden):
@@ -9,8 +12,39 @@ def clean(records, forbidden):
 
 
 def workers(observed):
-    if len(set(observed)) != 2 or len(observed) < 3:
+    tenants = {}
+    for worker, alias in observed:
+        tenants.setdefault(worker, set()).add(alias)
+    if len(tenants) != 2 or {0, 1} not in tenants.values():
         raise ValueError("worker coverage")
+
+
+def observed_call(api, barrier, statuses, expected):
+    def dispatch(role, path, body):
+        if any(body.get(k) != v for k, v in expected.items()):
+            raise AssertionError("unexpected management request")
+        try:
+            barrier.wait()
+        except BrokenBarrierError as exc:
+            raise AssertionError("missing concurrent dispatch") from exc
+        result = api(role, path, body)
+        statuses.append(result[0])
+        return result
+    return dispatch
+
+
+@contextmanager
+def paired(pilots, outcomes, timeout=2, **expected):
+    """Require both requests at the independent observer before either reaches Rust."""
+    barrier = Barrier(2, timeout=timeout)
+    statuses = []
+    with ExitStack() as stack:
+        for pilot in pilots:
+            observer = observed_call(pilot.api, barrier, statuses, expected)
+            stack.enter_context(patch.object(pilot, "api", observer))
+        yield
+    if sorted(statuses) != sorted(outcomes):
+        raise AssertionError("missing or unexpected service outcomes")
 
 
 def cached(client):

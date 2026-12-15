@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 SITE = "session.localhost"
+WORKERS = Path("/tmp/workers")
 DB = "/tmp/maria.sock"
 WIRE = os.fdopen(os.dup(1), 'w')
 os.dup2(2, 1)
@@ -105,24 +106,28 @@ def serve():
     frappe.app._site = SITE
     from frappe.app import application
     config = json.loads(sys.stdin.readline())
-    from exchange_admin.session import protect, SUBMIT
-    protected = protect(application, config)
+    from exchange_admin import session
+    protected = session.protect(application, config)
+    post = session.post
+    primary = next(iter(config["approved"].values()))["tenant_id"]
 
-    def observe(env, start):
-        if env.get("PATH_INFO") == SUBMIT:
-            with Path("/tmp/workers").open("a") as f:
-                f.write(threading.current_thread().name + "\n")
-        return protected(env, start)
+    def observe(binding, path, body):
+        # Retain only the worker and a run-local alias after authentication.
+        alias = int(binding["tenant_id"] != primary)
+        with WORKERS.open("a") as f:
+            f.write(json.dumps([threading.current_thread().name, alias]) + "\n")
+        return post(binding, path, body)
 
     class Silent(WSGIRequestHandler):
         def log(self, *args):
             pass
 
-    server = make_server("127.0.0.1", 8080, observe, threaded=True, request_handler=Silent)
+    server = make_server("127.0.0.1", 8080, protected, threaded=True, request_handler=Silent)
     pool = ThreadPoolExecutor(max_workers=2)
     server.process_request = lambda *args: pool.submit(server.process_request_thread, *args)
     reply("ready")
-    server.serve_forever()
+    with patch.object(session, "post", observe):
+        server.serve_forever()
 
 
 def control():
@@ -144,7 +149,7 @@ def control():
                 server.wait(timeout=5)
                 server = None
         if action == "reset":
-            Path("/tmp/workers").write_text("")
+            WORKERS.write_text("")
             config = command["users"]
             markers = [b"synthetic-rejected-argument", b'"operation":', b'"delivery_id":']
             markers.extend(value["key"].encode() for value in config.values())
@@ -170,7 +175,7 @@ def control():
             frappe.db.commit()
         elif action == "workers":
             from inspection import workers
-            workers(Path("/tmp/workers").read_text().splitlines())
+            workers(map(json.loads, WORKERS.read_text().splitlines()))
         elif action == "inspect":
             from inspection import inspect
             check(not frappe.db.count("Error Log"))

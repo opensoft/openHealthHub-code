@@ -7,6 +7,7 @@ import time
 import unittest
 from uuid import uuid4
 
+from inspection import paired
 from test_administration import command, FIELDS
 from test_exchange import EVENT, RECEIPT, STATUS, READ, proof, request
 
@@ -153,8 +154,10 @@ class Installed(unittest.TestCase):
         for client in (self.editor, self.other, self.editor, self.other):
             self.assertEqual(client.call("review"), first if client is self.editor else second)
         with ThreadPoolExecutor(max_workers=2) as pool:
-            values = list(pool.map(lambda c: c.call("review"), [self.editor, self.other] * 3))
-        self.assertEqual(values, [first, second] * 3)
+            for _ in range(3):
+                with paired([self.p, self.q], [200, 200], operation="review"):
+                    values = list(pool.map(lambda c: c.call("review"), [self.editor, self.other]))
+                self.assertEqual(values, [first, second])
         self.controller.fault = "lost"
         self.assertIsNone(self.editor.call("review"))
         self.assertEqual(self.other.call("review"), second)
@@ -173,7 +176,8 @@ class Installed(unittest.TestCase):
         self.assertIsNone(self.approver.call("publish", **approval(draft)))
         self.assertEqual(both, self.observe())
         with ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(pool.map(lambda _: self.approver.call("publish", **approval(both)), range(2)))
+            with paired([self.p], [200, 404], operation="publish", **approval(both)):
+                results = list(pool.map(lambda _: self.approver.call("publish", **approval(both)), range(2)))
         self.assertEqual(results.count(None), 1)
         self.assertIn(self.observe(), results)
         self.assertEqual(self.observe()["state"], "active")
