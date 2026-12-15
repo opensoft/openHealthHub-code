@@ -92,6 +92,7 @@ async function login(q) {
     await status(page, "ready");
     const cookies = await context.cookies();
     assert.equal(cookies.length, 1);
+    assert.ok(cookies[0].secure);
     protect(cookies[0].value);
     assert.ok(cookies[0].httpOnly && cookies[0].name === "sid" && cookies[0].sameSite === "Strict");
     assert.equal(await page.locator("#password").inputValue(), "");

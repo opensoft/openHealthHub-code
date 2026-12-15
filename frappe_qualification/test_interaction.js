@@ -23,6 +23,20 @@ async function settled(page) {
     return page.getAttribute("#status","data-state");
 }
 
+scenario("private staging before browser startup", async () => {
+    const info = require("node:fs").statSync(process.cwd());
+    assert.equal(info.uid, process.getuid());
+    assert.equal(info.mode & 0o077, 0);
+});
+scenario("native feedback and a named dialog", async page => {
+    await fixture(page, route => route.abort());
+    assert.equal(await page.getByRole("status").evaluate(el => el.localName), "output");
+    assert.ok((await page.locator("#approvalTitle").textContent()).trim());
+    await page.click("#review");
+    assert.equal(await settled(page), "unavailable");
+    assert.match(await page.getByRole("status").innerText(), /refresh/);
+});
+
 for (const [status, contentType] of [[202,"application/json"], [206,"application/json"], [200,"text/plain"]]) {
     scenario("uncertain " + status, async page => {
         await fixture(page, route => route.fulfill({status, contentType,

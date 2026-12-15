@@ -183,7 +183,8 @@ class Boundary(unittest.TestCase):
                           HTTP_SEC_FETCH_SITE="same-origin", HTTP_SEC_FETCH_MODE="same-origin",
                           HTTP_SEC_FETCH_DEST="empty", HTTP_COOKIE="sid=abc",
                           HTTP_X_FRAPPE_CSRF_TOKEN="opaque", CONTENT_TYPE="application/json",
-                          CONTENT_LENGTH="22", QUERY_STRING="")
+                          CONTENT_LENGTH="22", QUERY_STRING="", REMOTE_ADDR="127.0.0.1",
+                          **{"wsgi.url_scheme": "http"})
 
     def test_scope_and_header_contract(self):
         boundary = self.screen.adapt
