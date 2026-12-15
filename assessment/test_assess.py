@@ -295,13 +295,25 @@ class SourceGate(unittest.TestCase):
 class Installation(unittest.TestCase):
     """Opt-in integration check. A missing grant must never look like a pass."""
 
-    def test_disposable_source(self):
+    @classmethod
+    def setUpClass(cls):
         import os
         if "OPENEMR_ARCHIVE" not in os.environ:
-            self.skipTest("requires separately verified release archive")
+            raise unittest.SkipTest("requires separately verified release archive")
         from pathlib import Path
         source = importlib.import_module("source")
-        outcome = source.exercise(Path(os.environ["OPENEMR_ARCHIVE"]))
+        cls.outcome = source.exercise(Path(os.environ["OPENEMR_ARCHIVE"]))
+
+    def test_patient_authentication_and_consent(self):
+        outcome = self.outcome
+        self.assertEqual(outcome["consent"], "authorized")
+        self.assertEqual(outcome["authorized_histories"], 2)
+        self.assertTrue(outcome["consent_denied"])
+        self.assertEqual(outcome["report"]["results"]["identity"], ("supported", "distinct"))
+        self.assertTrue(outcome["removed"])
+
+    def test_disposable_source(self):
+        outcome = self.outcome
         self.assertTrue(outcome["installed"])
         self.assertTrue(outcome["discovery"])
         self.assertTrue(outcome["issuer_verified"])
