@@ -58,6 +58,9 @@ class ImagePreflight(unittest.TestCase):
 
 class ObserverBoundary(unittest.TestCase):
     def setUp(self):
+        self.populate_check()
+
+    def populate_check(self):
         self.check = instance.ObserverCheck(instance.ROOT)
         self.check("socket.connect", (None, ("127.0.0.1", 9443)))
         self.check("socket.connect", (None, ("127.0.0.1", 9080)))
@@ -73,8 +76,11 @@ class ObserverBoundary(unittest.TestCase):
         self.assertFalse(self.check.complete())
 
     def test_unexpected_file_activity_is_not_evidence(self):
-        self.check("open", (str(instance.ROOT / "data" / "fixture"),))
-        self.assertFalse(self.check.complete())
+        for path in ("data/fixture", "controller", "records", "openemr-8.6.0/example"):
+            with self.subTest(path=path):
+                self.populate_check()
+                self.check("open", (str(instance.ROOT / path),))
+                self.assertFalse(self.check.complete())
 
     def test_unexpected_socket_activity_is_not_evidence(self):
         self.check("socket.connect", (None, str(instance.ROOT / "db.sock")))
