@@ -22,6 +22,65 @@ def reply(missing=0):
     return response
 
 
+class ObserverBoundary(unittest.TestCase):
+    def setUp(self):
+        self.check = instance.ObserverCheck(instance.ROOT)
+        self.check("socket.connect", (None, ("127.0.0.1", 9443)))
+        self.check("socket.connect", (None, ("127.0.0.1", 9080)))
+        for stage in ("sign", "confirm", "correct", "withdraw", "revoke"):
+            self.apply(stage)
+
+    def apply(self, stage):
+        self.check("subprocess.Popen", ("php", ["php", str(instance.ROOT / "fixture.php"), stage]))
+
+    def test_complete_control_sequence(self):
+        self.assertTrue(self.check.complete())
+        self.apply("withdraw")
+        self.assertFalse(self.check.complete())
+
+    def test_unexpected_file_activity_is_not_evidence(self):
+        self.check("open", (str(instance.ROOT / "data" / "fixture"),))
+        self.assertFalse(self.check.complete())
+
+    def test_unexpected_socket_activity_is_not_evidence(self):
+        self.check("socket.connect", (None, str(instance.ROOT / "db.sock")))
+        self.assertFalse(self.check.complete())
+
+    def test_order_and_loopback_are_required(self):
+        self.check = instance.ObserverCheck(instance.ROOT)
+        for stage in ("confirm", "sign", "correct", "withdraw", "revoke"):
+            self.apply(stage)
+        self.assertFalse(self.check.complete())
+        for port in (9443, 9080):
+            self.check("socket.connect", (None, ("127.0.0.1", port)))
+        self.assertFalse(self.check.complete())
+
+
+class WorkerControl(unittest.TestCase):
+    def test_controller_does_not_absorb_process_exit(self):
+        stop = SystemExit(2)
+        with patch.object(instance.sp, "run", side_effect=stop):
+            with self.assertRaises(SystemExit) as caught:
+                instance.apply("sign")
+        self.assertIs(caught.exception, stop)
+
+    def test_failed_control_remains_inconclusive(self):
+        for status, body in ((47, b"verified"), (0, b"unverified")):
+            with self.subTest(status=status):
+                child = Mock(returncode=status, stdout=body, stderr=b"discard")
+                with patch.object(instance.sp, "run", return_value=child):
+                    with self.assertRaisesRegex(assess.Refused, "^control$"):
+                        instance.apply("sign")
+
+    def test_controller_stops_before_reporting_on_exit(self):
+        readers = [Mock(), Mock()]
+        with patch.object(instance.history, "exercise", side_effect=SystemExit(2)):
+            with self.assertRaises(SystemExit):
+                instance.controls(readers, Mock(), "client")
+        for reader in readers:
+            reader.read.assert_not_called()
+
+
 class ResponseBoundary(unittest.TestCase):
     def setUp(self):
         self.person = dict(patient="a", visit="e", assertion="i")
@@ -73,6 +132,14 @@ class ResponseBoundary(unittest.TestCase):
 
 
 class InitialReads(unittest.TestCase):
+    def test_conflicting_patient_grant_discards_initial_evidence(self):
+        def other_patient(*args):
+            return consent.grant({"patient": "other"}, "a")
+
+        with patch.object(instance, "authorized_histories", side_effect=other_patient):
+            status = instance.exercise(None, [], set())
+        self.assert_inconclusive(status, "ambiguous")
+
     def test_first_patient_and_encounter_failures_discard_all_credit(self):
         people = [dict(patient=s, visit="v"+s, assertion="i"+s) for s in ("a", "b")]
         metadata = dict(issuer=assess.ISSUER, authorization_endpoint=assess.ISSUER+"/authorize",
@@ -99,6 +166,9 @@ class InitialReads(unittest.TestCase):
             status = instance.exercise(None, people, set())
         self.assertEqual(reader.call_args.args[1], consent.FHIR + first + ("/a" if first == "Patient" else "/va"))
         compare.assert_not_called()
+        self.assert_inconclusive(status, reason)
+
+    def assert_inconclusive(self, status, reason):
         status["installed"] = True
         with patch.object(source, "observe_instance", return_value=source.result_summary(status)):
             outcome = source.exercise(None)

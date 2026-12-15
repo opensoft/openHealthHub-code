@@ -258,8 +258,27 @@ class Reporting(unittest.TestCase):
 class SourceGate(unittest.TestCase):
     def test_private_session_path(self):
         from pathlib import Path
-        config = Path(__file__).with_name("instance.py").read_text()
-        self.assertIn("session.save_path=/tmp/sessions", config)
+        from tempfile import TemporaryDirectory
+        import instance
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            instance.prepare_storage(root)
+            self.assertEqual((root / "sessions").stat().st_mode & 0o777, 0o700)
+            config = (root / "php/socket.ini").read_text().splitlines()
+            self.assertIn(f"session.save_path={root}/sessions", config)
+            self.assertIn(f"mysqli.default_socket={root}/db.sock", config)
+            self.assertIn(f"pdo_mysql.default_socket={root}/db.sock", config)
+
+    def test_requires_private_worker_directory(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import instance
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            root.chmod(0o755)
+            with self.assertRaises(SystemExit):
+                instance.prepare_storage(root)
+            self.assertEqual(list(root.iterdir()), [])
 
     def test_no_collection_request(self):
         from pathlib import Path
