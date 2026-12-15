@@ -118,6 +118,10 @@ class Browser(unittest.TestCase):
                          if "unexpected.invalid" in line and pattern in line]
                 self.assertIn("https://unexpected.invalid/", line)
 
+    def test_browser_never_skips_keyboard_navigation(self):
+        self.assertNotIn(".fill(", DRIVER)
+        self.assertIn("keyboard.insertText(", DRIVER)
+
     def test_exact_route_membership(self):
         self.assertIn("allowed.has(route.request().url())", DRIVER)
 

@@ -58,11 +58,11 @@ async function check(page) {
     assert.deepEqual(await page.evaluate(async () => [await indexedDB.databases(), await caches.keys()]), [[], []]);
 }
 
-async function login(q) {
+async function login(q, client = browser) {
     if (pages.has(q.slot)) await pages.get(q.slot).context().close();
     protect(q.user);
     protect(q.password);
-    const context = q.share != null ? pages.get(q.share).context() : await browser.newContext({serviceWorkers:"block", acceptDownloads:false,
+    const context = q.share != null ? pages.get(q.share).context() : await client.newContext({serviceWorkers:"block", acceptDownloads:false,
         viewport:{width:q.width, height:820}});
     if (q.share == null) await context.route("**/*", route => {
         if (allowed.has(route.request().url())) return route.continue();
@@ -314,5 +314,5 @@ async function main() {
     }
     await browser.close();
 }
-export {parseView, protect, diagnostic, action};
+export {parseView, protect, diagnostic, action, login, inspectAudit};
 if (import.meta.main) await main();

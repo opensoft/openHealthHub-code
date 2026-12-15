@@ -7,10 +7,10 @@ const start = "http://127.0.0.1:8080/screen";
 const active = {state:"active", digest:"e".repeat(64), revision:10, source:true, destination:true};
 const tests = [];
 function scenario(label, operation) { tests.push([label, operation]); }
-async function fixture(page, submit, role="operator") {
+async function fixture(page, submit, role="operator", loginStatus=200) {
     await page.route("**/*", route => {
         const path = route.request().url().slice(start.length);
-        if (path === "/login") return route.fulfill({json:{role},headers:{"X-Frappe-CSRF-Token":"temporary"}});
+        if (path === "/login") return route.fulfill({status:loginStatus,json:{role},headers:{"X-Frappe-CSRF-Token":"temporary"}});
         if (path === "/submit") return submit(route);
         if (!["",".js",".css"].includes(path)) return route.abort();
         return route.fulfill({path:"./screen"+(path||".html")});
@@ -19,13 +19,123 @@ async function fixture(page, submit, role="operator") {
     await page.fill("#email","operator@example.invalid");
     await page.fill("#password","temporary");
     await page.click("#login");
-    await page.waitForSelector('#status[data-state="ready"]');
+    await page.waitForFunction(() => !["loading","signed-out"].includes(document.querySelector("#status").dataset.state));
+    const state = await page.getAttribute("#status", "data-state");
+    if (loginStatus === 200 && typeof role === "string") assert.equal(state, "ready");
+    return state;
 }
 async function settled(page) {
     await page.waitForFunction(() => document.querySelector("#status").dataset.state !== "pending");
     return page.getAttribute("#status","data-state");
 }
 
+for (const [status, role, expected] of [[503,"editor","unavailable"], [403,"editor","refused"],
+        [200,["editor"],"unavailable"]]) {
+    scenario("invalid sign-in " + status, async page => {
+        const state = await fixture(page, route => route.abort(), role, status);
+        assert.equal(state, expected);
+        assert.equal(await page.locator("[data-operation]:enabled").count(), 0);
+        assert.ok(await page.isHidden("#workspace"));
+    });
+}
+scenario("close rejected browser context", async () => {
+    let closed = false;
+    const failing = {
+        route: async () => true,
+        newPage: async () => { throw new Error("page unavailable"); },
+        close: async () => { closed = true; }
+    };
+    const client = {newContext:async () => failing};
+    const request = {user:"unavailable@example.invalid", password:"temporary", slot:12, width:360};
+    await assert.rejects(driver.login(request, client), /page unavailable/);
+    assert.ok(closed);
+});
+scenario("no same-origin replay after redirect", async page => {
+    let calls = 0;
+    const submissions = [];
+    page.on("request", request => {
+        if (request.url() === start + "/submit") submissions.push(request.method());
+    });
+    await fixture(page, route => {
+        calls++;
+        if (calls === 1) return route.fulfill({status:307,headers:{Location:"/screen/submit"}});
+        return route.fulfill({json:{message:{...active,state:"paused"}}});
+    });
+    await page.click("#pause");
+    assert.equal(await settled(page), "unknown");
+    assert.equal(calls, 1);
+    assert.deepEqual(submissions, ["POST"]);
+});
+scenario("audit boundaries and invalid field values", async page => {
+    const row = {time:1, run:"local", role:"operator", revision:2, operation:"pause", outcome:"allowed", counts:1};
+    let rows = Array(64).fill(row);
+    await fixture(page, route => route.fulfill({json:{message:rows}}), "auditor");
+    await page.click("#audit");
+    assert.equal(await settled(page), "confirmed");
+    assert.equal(await page.locator("#rows tr").count(), 64);
+    for (const invalid of [Array(65).fill(row), [row,{...row,role:"admin"}],
+            [row,{...row,operation:"<img src=x>"}]]) {
+        rows = invalid;
+        await page.click("#audit");
+        assert.equal(await settled(page), "unavailable");
+        assert.equal(await page.locator("#rows tr, img").count(), 0);
+    }
+});
+for (const defect of ["blank", "duplicate"]) {
+    scenario("invalid audit cell " + defect, async page => {
+        const row = {time:0, run:"local", role:"operator", revision:2, operation:"pause", outcome:"allowed", counts:1};
+        await fixture(page, route => route.fulfill({json:{message:[row]}}), "auditor");
+        await page.evaluate(kind => {
+            const insert = HTMLTableSectionElement.prototype.insertRow;
+            HTMLTableSectionElement.prototype.insertRow = function () {
+                const tr = insert.call(this);
+                queueMicrotask(() => {
+                    if (kind === "blank") tr.cells[0].textContent = "";
+                    else tr.append(tr.cells[0].cloneNode(true));
+                });
+                return tr;
+            };
+        }, defect);
+        await assert.rejects(driver.inspectAudit(page), /Invalid audit cell/);
+    });
+}
+scenario("retry remains pending across failed pause and review", async page => {
+    let calls = 0;
+    const first = Promise.withResolvers();
+    await fixture(page, route => {
+        const op = route.request().postDataJSON().operation;
+        if (op === "retry") {
+            calls++;
+            if (calls === 1) {
+                first.resolve(route);
+                return;
+            }
+        }
+        if (op === "review") return route.fulfill({json:{message:active}});
+        return route.fulfill({status:409});
+    });
+    const delivery = "00000000-0000-0000-0000-000000000002";
+    await page.click("#review");
+    await settled(page);
+    await page.fill("#delivery", delivery);
+    await page.click("#retry");
+    const original = await first.promise;
+    await page.click("#pause");
+    assert.equal(await settled(page), "unknown");
+    await page.click("#review");
+    assert.equal(await settled(page), "confirmed");
+    await page.fill("#delivery", delivery);
+    await page.locator("#retry").evaluate(button => button.click());
+    const disabled = await page.isDisabled("#retry");
+    const delivered = page.waitForResponse(r => r.url().endsWith("/submit") && r.status() === 200);
+    await original.fulfill({json:{message:{outcome:"allowed"}}});
+    await (await delivered).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(calls, 1);
+    assert.ok(disabled);
+    assert.equal(await page.innerText("#state"),"Active");
+    assert.match(await page.innerText("#status"),/Review updated/);
+});
 scenario("private staging before browser startup", async () => {
     const info = statSync(process.cwd());
     assert.equal(info.uid, process.getuid());
@@ -148,7 +258,7 @@ for (const width of [360,1280]) {
         });
     }
 }
-scenario("late retry after emergency pause", async page => {
+async function delayedRetry(page, refused) {
     const waiting = Promise.withResolvers();
     await fixture(page, route => {
         const op = route.request().postDataJSON().operation;
@@ -156,6 +266,7 @@ scenario("late retry after emergency pause", async page => {
             waiting.resolve(route);
             return;
         }
+        if (refused && op === "pause") return route.fulfill({status:403});
         return route.fulfill({json:{message:op === "pause" ? {...active,state:"paused"} : active}});
     });
     await page.click("#review");
@@ -164,14 +275,21 @@ scenario("late retry after emergency pause", async page => {
     await page.click("#retry");
     const retry = await waiting.promise;
     await page.click("#pause");
-    assert.equal(await settled(page),"confirmed");
+    assert.equal(await settled(page), refused ? "refused" : "confirmed");
     const received = page.waitForResponse(r => r.url().endsWith("/submit"));
     await retry.fulfill({json:{message:{outcome:"allowed"}}});
     await (await received).finished();
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    assert.equal(await page.innerText("#state"),"Paused");
-    assert.match(await page.innerText("#status"),/Reconcile/);
-});
+    if (refused) {
+        assert.ok(await page.isHidden("#workspace"));
+        assert.equal(await page.locator("[data-operation]:enabled").count(), 0);
+    } else {
+        assert.equal(await page.innerText("#state"), "Paused");
+    }
+    assert.match(await page.innerText("#status"), /Reconcile/);
+}
+scenario("late retry after emergency pause", page => delayedRetry(page, false));
+scenario("late retry after refused pause", page => delayedRetry(page, true));
 scenario("no redirect after mutation", async page => {
     let escaped = false;
     await fixture(page, route => route.fulfill({status:307,headers:{"Location":"https://unexpected.invalid/"}}));
