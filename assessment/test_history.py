@@ -37,6 +37,7 @@ class Boundary(unittest.TestCase):
 
     def test_unavailable_provenance_is_no_target(self):
         denial = {"validationErrors": {"patient": "Patient-scoped access to this resource is not permitted."}}
+        self.assertEqual(self.reader.provenance_refusals, 0)
         for status, body in ((400, denial), (400, {}), (200, None), (500, denial)):
             self.send.side_effect = [(200, json.dumps(self.condition), ""), (status, json.dumps(body), "")]
             if status == 400 and body == denial:
@@ -44,6 +45,20 @@ class Boundary(unittest.TestCase):
             else:
                 with self.assertRaises(assess.Refused):
                     self.reader.probe()
+
+        self.assertEqual(self.reader.provenance_refusals, 1)
+
+    def test_ended_binding_does_not_count_even_an_exact_refusal(self):
+        def reply(method, path, **kwargs):
+            if "/Provenance/" in path:
+                self.reader.end()
+                return 400, json.dumps({"validationErrors": {
+                    "patient": "Patient-scoped access to this resource is not permitted."}}), ""
+            return 200, json.dumps(self.condition), ""
+        self.send.side_effect = reply
+        with self.assertRaisesRegex(assess.Refused, "^binding$"):
+            self.reader.probe()
+        self.assertEqual(self.reader.provenance_refusals, 0)
 
     def test_mismatches_checked_locally_for_each_authorized_pair(self):
         from unittest.mock import patch
@@ -364,7 +379,8 @@ class Receipt(unittest.TestCase):
         partial = source.result_summary(rejected)["report"]
         self.assertFalse(partial["complete"])
         self.assertEqual(partial["results"]["provenance"], ("unproven", "missing-control"))
-        denied = dict(rejected, compared={**summary["compared"], "provenance": "patient-scope-denied"})
+        denied = dict(rejected, trial_refusals=6, control_refusals=6,
+                      compared={**summary["compared"], "provenance": "patient-scope-denied"})
         partial = source.result_summary(denied)["report"]
         self.assertFalse(partial["complete"])
         self.assertEqual(partial["results"]["provenance"], ("unproven", "patient-scope-denied"))

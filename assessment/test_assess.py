@@ -333,8 +333,13 @@ class Installation(unittest.TestCase):
         self.assertEqual(outcome["visits"], 2)
         self.assertTrue(outcome["removed"])
         self.assertEqual(outcome["registration"], "registered")
-        self.assertTrue(outcome["report"]["complete"], "controlled patient reads incomplete")
-        self.assertEqual(outcome.get("targets"), 2)
+        # The approved experiment can finish while the direct evidence gate stays closed.
+        self.assertIs(outcome.get("assessment_complete"), True)
+        self.assertEqual(outcome["disposition"], "ineligible")
+        self.assertIs(outcome["clinical_eligible"], False)
+        self.assertIs(outcome["report"]["complete"], False)
+        self.assertEqual(outcome["targets"], 0)
+        self.assertEqual(outcome["provenance_refusals"], 12)
 
     def test_scoped_clinical_controls(self):
         self.assertEqual(self.outcome.get("assertions"), 2)
@@ -360,6 +365,5 @@ class Installation(unittest.TestCase):
         report = self.outcome["report"]
         self.assertEqual(set(report["milliseconds"]), {"permission", "link", "baseline"})
         self.assertEqual(report["results"]["link"], ("supported", "denied"))
-        self.assertIn(report["results"]["permission"],
-                      (("supported", "denied"), ("unsupported", "still-allowed")))
+        self.assertEqual(report["results"]["permission"], ("supported", "denied"))
         self.assertTrue(self.outcome.get("unaffected"))
