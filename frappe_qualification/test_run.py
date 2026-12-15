@@ -44,6 +44,21 @@ class Entry(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 run.expiry(status, marker, elapsed)
 
+    def test_envelope(self):
+        path = HERE.parent / "exchange_admin/exchange_admin"
+        sys.path.insert(0, str(path.parent))
+        self.assertIsNotNone(importlib.util.find_spec("exchange_admin.session"),
+                             "no pre-normalization boundary for installed requests")
+        from exchange_admin.session import arguments
+        self.assertEqual(arguments(b'{"operation":"review"}'), {"operation":"review"})
+        for body in (b'{"operation":"review","operation":"review"}', b'[]', b'{"cmd":null}',
+                     b'{"operation":"review","principal":"other"}',
+                     b'{"operation":"draft","revision":true}', b'{"operation":"pause","role":"editor"}',
+                     b'{"operation":"pause","digest":null}', b'{"operation":"grant"}',
+                     b'{"operation":"retry","revision":1,"delivery_id":"not-id"}'):
+            with self.assertRaises(ValueError):
+                arguments(body)
+
     def test_installed_entry_point(self):
         self.assertTrue((HERE.parent / "exchange_admin/exchange_admin/session.py").is_file(),
                         "installed request binding absent")
