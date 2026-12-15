@@ -123,15 +123,29 @@ def runtimes(name):
         run.cleanup(list(reversed(active.items())))
 
 
-BOOT = """
-import sys, os, io, tarfile
+PRIVATE_STAGE = """
+import sys, os, io, tarfile, tempfile
 from pathlib import Path
 os.umask(0o077)
+os.chdir(tempfile.mkdtemp(prefix='screen-'))
+os.environ['HOME'] = os.getcwd()
+os.environ['XDG_CACHE_HOME'] = str(Path.cwd() / 'cache')
 payload = sys.stdin.buffer
+"""
+
+BOOT = PRIVATE_STAGE + """
 with tarfile.open(fileobj=io.BytesIO(payload.read(3070084)),mode='r:gz') as tar:
-    tar.extractall('/tmp',filter='data')
+    tar.extractall(filter='data')
 Path('browser.js').write_bytes(payload.read(int(os.environ['SCRIPT_SIZE'])))
 os.execlp('node','node','browser.js')
+"""
+
+INTERACTION_BOOT = PRIVATE_STAGE + """
+with tarfile.open(fileobj=payload,mode='r|') as tar:
+    tar.extractall(filter='data')
+with tarfile.open('driver.tgz',mode='r:gz') as tar:
+    tar.extractall(filter='data')
+os.execlp('node','node','test_interaction.js')
 """
 
 
@@ -151,19 +165,24 @@ def write_input(proc, data, timeout=20):
         pending = pending[size:]
 
 
+def read_greeting(stream, deadline):
+    line = bytearray()
+    while len(line) < 256:
+        run.wait(stream, selectors.EVENT_READ, deadline)
+        data = os.read(stream.fileno(), 1)
+        if not data:
+            raise RuntimeError("browser stopped")
+        if data == b"\n":
+            return bytes(line)
+        line.extend(data)
+    raise RuntimeError("oversized browser greeting")
+
+
 def handshake(proc, timeout=50):
     deadline = time.monotonic() + timeout
     for prefix in (b"Loopback verified", b"Fresh trust rejects prior signature.", b'"sandbox"'):
-        line = bytearray()
-        while len(line) < 256:
-            run.wait(proc.stdout, selectors.EVENT_READ, deadline)
-            data = os.read(proc.stdout.fileno(), 1)
-            if not data:
-                raise RuntimeError("browser stopped")
-            if data == b"\n":
-                break
-            line.extend(data)
-        if len(line) == 256 or not line.startswith(prefix):
+        line = read_greeting(proc.stdout, deadline)
+        if not line.startswith(prefix):
             raise RuntimeError("invalid browser startup")
         if prefix.startswith(b"Fresh") and not line.endswith(b"boundaries verified."):
             raise RuntimeError("browser preflight")
@@ -205,8 +224,8 @@ def interactions(driver, profile):
                 raise ValueError("unexpected interaction source")
             archive.add(path, arcname=path.name)
     args = browser_args(None, profile)
-    sp.run([*args, "-i", IMAGE, "timeout", "-s", "KILL", "75", "sh", "-ec",
-            "tar xf - && tar xzf driver.tgz && node test_interaction.js"],
+    sp.run([*args, "-i", IMAGE, "timeout", "-s", "KILL", "75",
+            "python3", "-IBu", "-c", INTERACTION_BOOT],
            input=buf.getvalue(), timeout=90, check=True)
 
 

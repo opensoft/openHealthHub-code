@@ -17,8 +17,8 @@
     };
     const fields = ["state", "revision", "source", "destination", "digest"];
     const columns = ["time", "run", "role", "revision", "operation", "outcome", "counts"];
-    const actions = ["draft","review","publish","pause","resume","retry","audit","grant","revoke","restore","exchange","invalid"];
-    const actors = [...Object.keys(roles),"source","destination","worker","unknown","recovery"];
+    const actions = new Set(["draft","review","publish","pause","resume","retry","audit","grant","revoke","restore","exchange","invalid"]);
+    const actors = new Set([...Object.keys(roles),"source","destination","worker","unknown","recovery"]);
     const number = x => Number.isSafeInteger(x) && x >= 0;
     const exact = (value, names) => value && typeof value === "object" &&
         Object.keys(value).length === names.length && names.every(name => Object.hasOwn(value, name));
@@ -26,7 +26,7 @@
     const channel = new BroadcastChannel("exchange-session");
     let userRole, token, review, confirmation;
     let generation = 0;
-    let pending = false;
+    let pending = "";
 
     function status(state, message) {
         el("status").dataset.state = state;
@@ -58,8 +58,8 @@
         delivery.setAttribute("aria-invalid", String(malformed));
         text("retryHint", malformed ? "Enter exactly 36 characters in lowercase UUID format, including hyphens." :
             "Enter the original lowercase UUID with hyphens. A retry cannot release work on hold.");
-        el("delivery").disabled = pending || state !== "active";
-        el("login").disabled = pending;
+        el("delivery").disabled = Boolean(pending) || state !== "active";
+        el("login").disabled = Boolean(pending);
     }
 
     function cancel() {
@@ -83,7 +83,7 @@
 
     function clearSession(state = "signed-out", message = "Signed out. Sign in to start a new session.") {
         generation++;
-        pending = false;
+        pending = "";
         userRole = token = null;
         clearView();
         el("signin").reset();
@@ -115,7 +115,7 @@
         event.preventDefault();
         if (pending || userRole) return;
         const turn = ++generation;
-        pending = true;
+        pending = "login";
         controls();
         status("loading", "Signing in…");
         const body = {usr:el("email").value, pwd:el("password").value};
@@ -132,7 +132,7 @@
             channel.postMessage("changed");
             userRole = info.role;
             token = csrf;
-            pending = false;
+            pending = "";
             const auditOnly = userRole === "auditor";
             text("role", userRole[0].toUpperCase() + userRole.slice(1));
             text("title", auditOnly ? "Route audit" : "Assigned route");
@@ -154,11 +154,11 @@
 
     async function logout() {
         const old = token;
-        const changing = pending;
+        const changing = Boolean(pending);
         clearSession("pending", "Signing out…");
         const turn = generation;
         channel.postMessage("changed");
-        pending = true;
+        pending = "logout";
         controls();
         let closed = false;
         try {
@@ -180,7 +180,7 @@
     }
 
     function renderReview(row) {
-        if (!validReview(row)) throw new TypeError();
+        if (!validReview(row)) throw new TypeError("Invalid route view");
         review = Object.freeze(row);
         text("state", row.state[0].toUpperCase() + row.state.slice(1));
         text("revision", row.revision);
@@ -193,12 +193,12 @@
 
     function validDecision(row) {
         return exact(row, columns) && number(row.time) && number(row.revision) && number(row.counts) &&
-            row.run === "local" && actors.includes(row.role) && actions.includes(row.operation) &&
+            row.run === "local" && actors.has(row.role) && actions.has(row.operation) &&
             ["allowed","denied"].includes(row.outcome);
     }
 
     function renderAudit(rows) {
-        if (!Array.isArray(rows) || rows.length > 64 || !rows.every(validDecision)) throw new TypeError();
+        if (!Array.isArray(rows) || rows.length > 64 || !rows.every(validDecision)) throw new TypeError("Invalid audit rows");
         const tbody = el("rows");
         for (const row of rows) {
             const tr = tbody.insertRow();
@@ -214,10 +214,10 @@
     }
 
     function result(op, response, body) {
-        if (!exact(response, ["message"])) throw new TypeError();
+        if (!exact(response, ["message"])) throw new TypeError("Invalid response envelope");
         const value = response.message;
         if (op === "retry") {
-            if (!exact(value, ["outcome"]) || value.outcome !== "allowed") throw new TypeError();
+            if (!exact(value, ["outcome"]) || value.outcome !== "allowed") throw new TypeError("Invalid retry result");
             status("confirmed", "Retry request accepted. Check the receiver separately to confirm delivery.");
             return;
         }
@@ -229,8 +229,8 @@
         const expected = {draft:"draft", publish:"active", resume:"active", pause:"paused"};
         if (op !== "review" && (value?.state !== expected[op] ||
             (body.digest && value.digest !== body.digest) ||
-            (number(body.revision) && value.revision !== body.revision + 1))) throw new TypeError();
-        if (op === "draft" && (value.source || value.destination)) throw new TypeError();
+            (number(body.revision) && value.revision !== body.revision + 1))) throw new TypeError("Unexpected route transition");
+        if (op === "draft" && (value.source || value.destination)) throw new TypeError("Unexpected draft grants");
         renderReview(value);
         status("confirmed", {review:"Review updated.", draft:"Draft saved. Both participants must opt in.",
             publish:"Route published.", pause:"Route paused. Releases are blocked.", resume:"Route resumed."}[op]);
@@ -252,7 +252,7 @@
                 clearSession("refused", "Access refused. Sign in again to check your assignment.");
                 return;
             }
-            if (!validReply(reply)) throw new TypeError();
+            if (!validReply(reply)) throw new TypeError("Unexpected response status or type");
             const data = await reply.json();
             if (turn !== generation) return;
             result(op, data, body);
@@ -267,7 +267,7 @@
             }
         } finally {
             if (turn === generation) {
-                pending = false;
+                pending = "";
                 controls();
                 if (document.activeElement === document.body) el("status").focus();
             }
@@ -288,14 +288,14 @@
             el("approval").showModal();
             return;
         }
-        submit(body);
+        void submit(body);
     }
 
     el("signin").addEventListener("submit", signin);
     el("logout").addEventListener("click", logout);
     el("delivery").addEventListener("input", controls);
     for (const button of document.querySelectorAll("[data-operation]")) button.addEventListener("click", act);
-    el("confirm").addEventListener("click", () => { if (confirmation) submit(confirmation); });
+    el("confirm").addEventListener("click", () => { if (confirmation) void submit(confirmation); });
     el("cancel").addEventListener("click", cancel);
     el("approval").addEventListener("cancel", cancel);
     channel.onmessage = () => clearSession();

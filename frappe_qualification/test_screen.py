@@ -58,7 +58,7 @@ class Launcher(unittest.TestCase):
                     raise RuntimeError("implicit commit during inspection")
                 return db.execute(query.replace("%s", "?"), params)
             with patch.dict(sys.modules, redis=fake), patch.object(inspection, "cached",
-                    lambda client: cache.values()), patch.object(Path, "rglob", return_value=[]):
+                    return_value=cache.values()), patch.object(Path, "rglob", return_value=[]):
                 for _ in range(2):
                     db.commit()
                     inspection.inspect(SimpleNamespace(sql=sql), "synthetic", [b"forbidden"])
@@ -100,8 +100,9 @@ class Launcher(unittest.TestCase):
             start = time.monotonic()
             with self.assertRaises(RuntimeError):
                 self.launch.handshake(client, .05)
+            oversized = bytes(3_100_000)
             with self.assertRaises(RuntimeError):
-                self.launch.write_input(client, bytes(3_100_000), .05)
+                self.launch.write_input(client, oversized, .05)
             self.assertLess(time.monotonic() - start, 2)
 
     def test_fixed_browser_sources_only(self):
@@ -137,8 +138,9 @@ class Launcher(unittest.TestCase):
         self.assertTrue(hasattr(self.launch, "interactions"))
         from subprocess import CalledProcessError
         with patch.object(self.launch.sp, "run", side_effect=CalledProcessError(1, "fixture")) as execute:
+            profile = Path("profile")
             with self.assertRaises(CalledProcessError):
-                self.launch.interactions(b"driver", Path("/tmp/profile"))
+                self.launch.interactions(b"driver", profile)
             args = execute.call_args
             self.assertIn("--network=none", args.args[0])
             self.assertTrue(args.kwargs["check"])
@@ -168,10 +170,14 @@ class Launcher(unittest.TestCase):
         self.assertFalse(complete(cases, ["denied"]))
 
     def test_interrupted_launch_checks_all_three_removals(self):
-        with patch.object(self.launch.run, "cleanup") as cleanup:
-            with self.assertRaises(TimeoutError), self.launch.runtimes("isolated") as active:
+        def interrupt():
+            with self.launch.runtimes("isolated") as active:
                 active["isolated"] = "started"
                 raise TimeoutError
+
+        with patch.object(self.launch.run, "cleanup") as cleanup:
+            with self.assertRaises(TimeoutError):
+                interrupt()
         cleanup.assert_called_once_with([("isolated-browser", None),
                                          ("isolated-web", None), ("isolated", "started")])
 
@@ -199,13 +205,16 @@ class Boundary(unittest.TestCase):
                          HTTP_X_FORWARDED_HOST="other", HTTP_SEC_FETCH_DEST="iframe",
                          PATH_INFO="/screen/other", CONTENT_TYPE="text/plain",
                          REQUEST_METHOD="GET", QUERY_STRING="role=operator").items():
+            candidate = dict(self.valid, **{k: v})
             with self.subTest(k=k), self.assertRaises(ValueError):
-                boundary(dict(self.valid, **{k: v}))
+                boundary(candidate)
 
     def test_no_missing_origin_or_metadata(self):
         for k in ("HTTP_ORIGIN", "HTTP_SEC_FETCH_MODE", "HTTP_SEC_FETCH_DEST", "HTTP_SEC_FETCH_SITE"):
+            candidate = self.valid.copy()
+            del candidate[k]
             with self.subTest(k=k), self.assertRaises(ValueError):
-                self.screen.adapt({n: v for n, v in self.valid.items() if n != k})
+                self.screen.adapt(candidate)
 
     def test_second_profile_preserves_session_fields(self):
         from exchange_admin.session import arguments

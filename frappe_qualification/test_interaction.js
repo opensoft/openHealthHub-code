@@ -1,5 +1,8 @@
-const {chromium} = require("/tmp/package");
-const assert = require("node:assert/strict");
+import { chromium } from "./package/index.mjs";
+import assert from "node:assert/strict";
+import { statSync } from "node:fs";
+import * as driver from "./browser.js";
+
 const start = "http://127.0.0.1:8080/screen";
 const active = {state:"active", digest:"e".repeat(64), revision:10, source:true, destination:true};
 const tests = [];
@@ -10,7 +13,7 @@ async function fixture(page, submit, role="operator") {
         if (path === "/login") return route.fulfill({json:{role},headers:{"X-Frappe-CSRF-Token":"temporary"}});
         if (path === "/submit") return submit(route);
         if (!["",".js",".css"].includes(path)) return route.abort();
-        return route.fulfill({path:"/tmp/screen"+(path||".html")});
+        return route.fulfill({path:"./screen"+(path||".html")});
     });
     await page.goto(start);
     await page.fill("#email","operator@example.invalid");
@@ -24,7 +27,7 @@ async function settled(page) {
 }
 
 scenario("private staging before browser startup", async () => {
-    const info = require("node:fs").statSync(process.cwd());
+    const info = statSync(process.cwd());
     assert.equal(info.uid, process.getuid());
     assert.equal(info.mode & 0o077, 0);
 });
@@ -171,8 +174,8 @@ scenario("late retry after emergency pause", async page => {
 });
 scenario("no redirect after mutation", async page => {
     let escaped = false;
-    await fixture(page, route => route.fulfill({status:307,headers:{"Location":"http://unexpected.invalid/"}}));
-    await page.route("http://unexpected.invalid/**", route => {
+    await fixture(page, route => route.fulfill({status:307,headers:{"Location":"https://unexpected.invalid/"}}));
+    await page.route("https://unexpected.invalid/**", route => {
         escaped = true;
         return route.abort();
     });
@@ -181,7 +184,6 @@ scenario("no redirect after mutation", async page => {
     assert.equal(escaped, false);
 });
 scenario("reject incorrect rendered evidence", async () => {
-    const driver = require("./browser.js");
     const fields = {state:"Active",revision:"0",digest:active.digest,source:"Granted",destination:"Pending"};
     const parse = values => driver.parseView(id => values[id]);
     assert.equal(parse(fields).destination, false);
@@ -190,7 +192,6 @@ scenario("reject incorrect rendered evidence", async () => {
     }
 });
 scenario("reject retained marker after reset", async () => {
-    const driver = require("./browser.js");
     driver.protect("example-value");
     driver.diagnostic("console example-value");
     await assert.rejects(driver.action({browser:"reset"}));
@@ -210,4 +211,4 @@ async function main() {
     await browser.close();
     process.exitCode = failures ? 1 : 0;
 }
-main().catch(()=>process.exit(1));
+await main();

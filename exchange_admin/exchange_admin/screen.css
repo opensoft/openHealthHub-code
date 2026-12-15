@@ -44,7 +44,7 @@ button:disabled { cursor:default; background:#e6edec; color:#536769 }
 dd { font-weight:600; overflow-wrap:anywhere; margin-top:6px }
 #digest,code { display:block; overflow-wrap:anywhere; font:14px/1.65 monospace; background:#eef5f4; border-radius:6px; padding:10px 13px; margin:10px 0 }
 #retryHint { font-size:14px; margin-top:8px }
-#status { padding:13px 17px; border-radius:8px; background:#e6eeee; color:#25484b }
+#status { display:block; margin:16px 0; padding:13px 17px; border-radius:8px; background:#e6eeee; color:#25484b }
 #status[data-state=confirmed] { background:#d9f3e5; color:#17533e }
 #status:is([data-state=refused],[data-state=unavailable],[data-state=unknown]) { background:#ffedd4; color:#77370e }
 footer { color:var(--muted); font-size:13px; margin-top:18px }

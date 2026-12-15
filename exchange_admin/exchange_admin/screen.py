@@ -2,6 +2,7 @@
 from contextvars import ContextVar
 from http.cookies import SimpleCookie
 from pathlib import Path
+from urllib.parse import urlunsplit
 import json
 import re
 
@@ -15,12 +16,12 @@ ASSETS = {PREFIX: ("screen.html", "text/html"), PREFIX + ".css": ("screen.css", 
           PREFIX + ".js": ("screen.js", "application/javascript")}
 ROLES = {"editor", "operator", "approver", "auditor"}
 BROWSER = ContextVar("screen_request", default=None)
-TOKEN = "X-Frappe-CSRF-Token"
-META = {"HTTP_ORIGIN": "http://" + HOST, "HTTP_SEC_FETCH_MODE": "same-origin",
+CSRF_HEADER = "X-Frappe-CSRF-Token"
+META = {"HTTP_SEC_FETCH_MODE": "same-origin",
         "HTTP_SEC_FETCH_SITE": "same-origin", "HTTP_SEC_FETCH_DEST": "empty"}
 OPTIONAL = {"HTTP_ACCEPT_LANGUAGE", "HTTP_SEC_CH_UA", "HTTP_SEC_CH_UA_MOBILE",
             "HTTP_SEC_CH_UA_PLATFORM", "HTTP_PRIORITY", "HTTP_CACHE_CONTROL", "HTTP_PRAGMA"}
-ALLOWED = session.ALLOWED_HEADERS | set(META) | OPTIONAL
+ALLOWED = session.ALLOWED_HEADERS | set(META) | OPTIONAL | {"HTTP_ORIGIN"}
 
 
 def mapped_role(user, approved, current):
@@ -54,6 +55,11 @@ def validate_target(env):
 
 def adapt(env):
     path = validate_target(env)
+    # This fixed, unproxied loopback fixture is the only permitted transport.
+    scheme = env.get("wsgi.url_scheme")
+    if (env.get("REMOTE_ADDR") != "127.0.0.1" or scheme != "http"
+            or env.get("HTTP_ORIGIN") != urlunsplit((scheme, HOST, "", "", ""))):
+        raise ValueError
     if (path not in ENDPOINTS or env.get("REQUEST_METHOD") != "POST"
             or env.get("CONTENT_TYPE") != "application/json"
             or any(env.get(k) != v for k, v in META.items())
@@ -67,7 +73,7 @@ def adapt(env):
     if path == LOGIN and "HTTP_X_FRAPPE_CSRF_TOKEN" in env:
         raise ValueError
     # A new password login always starts as a guest, including after a reload.
-    clean = {k: v for k, v in env.items() if k not in META and k not in OPTIONAL}
+    clean = {k: v for k, v in env.items() if k != "HTTP_ORIGIN" and k not in META and k not in OPTIONAL}
     if path == LOGIN:
         clean.pop("HTTP_COOKIE", None)
     for key in ("PATH_INFO", "REQUEST_URI", "RAW_URI"):
@@ -89,7 +95,7 @@ def secure(response):
 
 def login_result(reply, role):
     from werkzeug.wrappers import Response
-    tokens = reply.headers.getlist(TOKEN)
+    tokens = reply.headers.getlist(CSRF_HEADER)
     cookies = []
     for header in reply.headers.getlist("Set-Cookie"):
         parsed = SimpleCookie()
@@ -100,8 +106,8 @@ def login_result(reply, role):
             or cookies[0] == "Guest" or not re.fullmatch("[a-zA-Z0-9]+", cookies[0])):
         raise ValueError
     response = Response(json.dumps({"role": role}), content_type="application/json")
-    response.headers[TOKEN] = tokens[0]
-    response.set_cookie("sid", cookies[0], path=PREFIX, httponly=True, samesite="Strict")
+    response.headers[CSRF_HEADER] = tokens[0]
+    response.set_cookie("sid", cookies[0], path=PREFIX, secure=True, httponly=True, samesite="Strict")
     return response
 
 
@@ -120,7 +126,7 @@ def delegate(client, env):
             return login_result(reply, tracked.get("role"))
         if path == LOGOUT:
             response = Response(b"", status=204)
-            response.delete_cookie("sid", path=PREFIX, httponly=True, samesite="Strict")
+            response.delete_cookie("sid", path=PREFIX, secure=True, httponly=True, samesite="Strict")
             return response
         return reply
     finally:

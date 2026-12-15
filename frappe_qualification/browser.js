@@ -1,7 +1,6 @@
-"use strict";
-const { chromium } = require("/tmp/package");
-const assert = require("node:assert/strict");
-const { createInterface } = require("node:readline");
+import { chromium } from "./package/index.mjs";
+import assert from "node:assert/strict";
+import { createInterface } from "node:readline";
 
 const origin = "http://127.0.0.1:8080";
 const url = origin + "/screen";
@@ -11,7 +10,7 @@ const roles = {
     approver: ["publish", "resume", "review"], auditor: ["audit"]
 };
 const send = value => process.stdout.write(JSON.stringify(value) + "\n");
-const allowed = [url, url + ".css", url + ".js", url + "/login", url + "/submit", url + "/logout"];
+const allowed = new Set([url, url + ".css", url + ".js", url + "/login", url + "/submit", url + "/logout"]);
 let browser, sandbox;
 let problem = false;
 const tokens = new WeakMap();
@@ -52,7 +51,7 @@ async function check(page) {
         const doc = document.documentElement;
         return !localStorage.length && !sessionStorage.length && !document.cookie &&
             doc.scrollWidth <= innerWidth && !document.body.innerText.includes("@example.invalid") &&
-            document.querySelector('[role=status]') && !document.querySelector("iframe,object,embed") &&
+            document.querySelector('output#status[aria-live=polite]') && !document.querySelector("iframe,object,embed") &&
             [...document.querySelectorAll("button, dd, label, output, td, code, strong, dialog")].every(el =>
                 !el.clientWidth || el.scrollWidth <= el.clientWidth + 1);
     }));
@@ -66,7 +65,7 @@ async function login(q) {
     const context = q.share != null ? pages.get(q.share).context() : await browser.newContext({serviceWorkers:"block", acceptDownloads:false,
         viewport:{width:q.width, height:820}});
     if (q.share == null) await context.route("**/*", route => {
-        if (allowed.includes(route.request().url())) return route.continue();
+        if (allowed.has(route.request().url())) return route.continue();
         problem = true;
         return route.abort();
     });
@@ -105,7 +104,7 @@ async function login(q) {
 
 function parseView(text) {
     const revision = text("revision");
-    assert.match(revision, /^(0|[1-9][0-9]*)$/);
+    assert.match(revision, /^(0|[1-9]\d*)$/);
     assert.ok(Number.isSafeInteger(Number(revision)));
     function granted(field) {
         const label = text(field);
@@ -206,19 +205,23 @@ async function inspectAudit(page) {
     return rows;
 }
 
+// Runs in the page realm, without access to the driver's credentials.
+async function attempt({data, csrf}) {
+    const headers = {"Content-Type":"application/json"};
+    if (csrf) headers["X-Frappe-CSRF-Token"] = csrf;
+    const result = await fetch("/screen/submit", {method:"POST",mode:"same-origin",
+        headers, referrerPolicy:"no-referrer", signal:AbortSignal.timeout(6500),
+        body:JSON.stringify(data)});
+    return (await result.text()) === "" ? result.status : 0;
+}
+
 async function negative(page, body) {
-    const outcomes = await page.evaluate(async ({body, token}) => {
-        async function attempt(data, csrf) {
-            const headers = {"Content-Type":"application/json"};
-            if (csrf) headers["X-Frappe-CSRF-Token"] = csrf;
-            const result = await fetch("/screen/submit", {method:"POST",mode:"same-origin",
-                headers, referrerPolicy:"no-referrer", signal:AbortSignal.timeout(6500),
-                body:JSON.stringify(data)});
-            return (await result.text()) === "" ? result.status : 0;
-        }
-        return [await attempt(body), await attempt({...body,role:"synthetic-rejected-argument"}, token),
-            await attempt(body, token)];
-    }, {body, token:tokens.get(page)});
+    const csrf = tokens.get(page);
+    const outcomes = [
+        await page.evaluate(attempt, {data:body}),
+        await page.evaluate(attempt, {data:{...body, role:"synthetic-rejected-argument"}, csrf}),
+        await page.evaluate(attempt, {data:body, csrf})
+    ];
     assert.deepEqual(outcomes, [403, 403, 409]);
     await check(page);
     return {};
@@ -304,12 +307,12 @@ async function main() {
             send({ok});
         }
         catch (error) {
-            const where = String(error.stack).match(/browser\.js:(\d+)/);
-            const code = /^screen status ([0-9]{3})$/.exec(error.message);
+            const where = /browser\.js:(\d+)/.exec(String(error.stack));
+            const code = /^screen status (\d{3})$/.exec(error.message);
             send({failure:where ? Number(where[1]) : 0, status:code ? Number(code[1]) : 0});
         }
     }
     await browser.close();
 }
-if (require.main === module) main().catch(()=>process.exit(1));
-else module.exports = {parseView, protect, diagnostic, action};
+export {parseView, protect, diagnostic, action};
+if (import.meta.main) await main();
