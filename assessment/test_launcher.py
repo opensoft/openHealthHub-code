@@ -2,6 +2,8 @@
 from contextlib import redirect_stderr, redirect_stdout
 import io
 from pathlib import Path
+import runpy
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -27,6 +29,17 @@ class ReleaseBoundary(unittest.TestCase):
     def test_parent_traversal_cannot_select_another_archive(self):
         self.check_redirect(self.root / self.archive.name, self.archive.parent / ".." / self.archive.name)
 
+    def test_directory_instead_of_archive_does_not_leak_descriptors(self):
+        self.archive.mkdir()
+        descriptors = Path("/proc/self/fd")
+        before = set(descriptors.iterdir())
+        with patch.object(source.hashlib, "file_digest") as digest:
+            for _ in range(3):
+                with self.assertRaisesRegex(ValueError, "^release$"):
+                    source.release(self.archive)
+            digest.assert_not_called()
+        self.assertEqual(set(descriptors.iterdir()), before)
+
     def test_symlinked_cache_cannot_redirect_release(self):
         actual = self.root / "alternate"
         self.archive.parent.rename(actual)
@@ -48,6 +61,18 @@ class ReleaseBoundary(unittest.TestCase):
 
 
 class AssessmentControls(unittest.TestCase):
+    def test_cli_rejects_mixed_modes_before_archive_access_or_launch(self):
+        path = str(source.ARCHIVE)
+        for args in ([path, "--preflight"], ["--preflight", path], [path, "extra"], []):
+            with self.subTest(args=args), patch.object(sys, "argv", [source.__file__, *args]), \
+                    patch.object(sys, "path", sys.path.copy()), \
+                    patch.object(source.os, "open", side_effect=OSError) as lookup, \
+                    patch.object(source.subprocess, "run") as launch:
+                with self.assertRaisesRegex(SystemExit, "^assessment could not be verified$"):
+                    runpy.run_path(source.__file__, run_name="__main__")
+                lookup.assert_not_called()
+                launch.assert_not_called()
+
     def test_preflight_binds_each_probe_and_cleanup_at_creation(self):
         pending = []
         with patch.object(source, "probe_image") as probe, patch.object(source, "removed") as remove:
