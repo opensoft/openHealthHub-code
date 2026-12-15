@@ -25,6 +25,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Check offline OpenEMR assessment controls (no instance)
+        run: python3 -IB -m unittest discover -s assessment
       - name: Check interrupted launcher cleanup
         run: python3 -IB ci/test_delivery.py
       - name: Run locked durable delivery acceptance with isolated PostgreSQL
