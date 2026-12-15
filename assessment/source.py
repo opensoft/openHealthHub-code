@@ -55,7 +55,7 @@ def removed(name):
 def payload(data):
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as tar:
-        for name in ("instance.py", "fixture.php", "router.php", "assess.py"):
+        for name in ("instance.py", "fixture.php", "router.php", "assess.py", "consent.py"):
             tar.add(HERE / name, arcname=name, recursive=False)
         for name in ("preflight.py", "retention.py"):
             tar.add(HERE.parent / "ci" / name, arcname=name, recursive=False)
@@ -83,20 +83,21 @@ def exercise(path):
         status = json.loads(result.stdout)
     except ValueError:
         raise RuntimeError("unexpected-instance-output") from None
-    flags = ("installed", "discovery", "denied_without_grant", "issuer_verified")
-    if (not isinstance(status, dict) or set(status) != {*flags, "subjects", "visits", "registration", "consent", "consent_http"}
-            or type(status["consent_http"]) is not int or not 0 <= status["consent_http"] < 600
-            or status["consent"] not in ("unavailable", "interaction-required", "issuer-mismatch",
-                                         "rejected", "redirect-unverified")
-            or status["registration"] not in assess.REGISTRATION
-            or any(type(status[key]) is not bool for key in flags)
-            or any(type(status[k]) is not int or status[k] not in range(3)
-                   for k in ("subjects", "visits"))):
+    return result_summary(status)
+
+
+def result_summary(status):
+    """Admit only a complete set of typed observations from the disposable worker."""
+    expected = dict(installed=True, discovery=True, issuer_verified=True, denied_without_grant=True,
+                    subjects=2, visits=2, registration="registered", authorized_histories=2,
+                    consent="authorized", consent_denied=True)
+    if (not isinstance(status, dict) or set(status) != {*expected, "link_ms"}
+            or any(type(status[k]) is not type(v) or status[k] != v for k, v in expected.items())
+            or type(status["link_ms"]) is not int or not 0 <= status["link_ms"] <= 600_000):
         raise RuntimeError("unexpected-instance-output")
-    status["removed"] = True
-    reason = "no-grant" if status["issuer_verified"] else "missing-control"
-    status["report"] = assess.report({"identity": ("unproven", reason)}, {}, True)
-    return status
+    results = {"identity": ("supported", "distinct"), "link": ("supported", "denied")}
+    return {**{k: status[k] for k in expected}, "removed": True,
+            "report": assess.report(results, {"link": status["link_ms"]}, True)}
 
 
 if __name__ == "__main__":

@@ -12,10 +12,10 @@ import subprocess as sp
 import sys
 import threading
 import time
-from urllib.parse import urlencode, urlsplit
 
 sys.path.insert(0, "/tmp")
 import assess
+import consent
 
 
 def require(ok, stage):
@@ -58,40 +58,87 @@ class Front(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        if self.path != "/oauth2/default/registration":
+        if self.path not in consent.POST:
             self.send_error(404)
             return
-        body = self.rfile.read(int(self.headers["Content-Length"]))
-        if json.loads(body) != assess.registration():
+        length = int(self.headers.get("Content-Length", "0"))
+        if not 0 < length <= 65536:
+            self.send_error(400)
+            return
+        body = self.rfile.read(length)
+        if self.path == consent.BASE + "/registration" and json.loads(body) != assess.registration():
             self.send_error(400)
             return
         self.forward(body)
 
     def do_GET(self):
-        if urlsplit(self.path).path not in ("/apis/default/fhir/metadata", self.server.patient_path,
-                                           "/oauth2/default/.well-known/openid-configuration",
-                                           "/oauth2/default/authorize"):
+        if not (self.path in consent.GET or self.path.startswith(consent.BASE + "/authorize?")
+                or consent.allowed_read(self.path, self.server.paths)):
             self.send_error(404)
             return
         self.forward(None)
 
     def forward(self, body):
+        headers = {"Host": "127.0.0.1:9443", "Accept": self.headers.get("Accept", "application/json")}
+        if body:
+            headers["Content-Type"] = self.headers["Content-Type"]
+        if self.path.startswith(consent.BASE + "/") and "Cookie" in self.headers:
+            headers["Cookie"] = self.headers["Cookie"]
+        if consent.allowed_read(self.path, self.server.paths) and "Authorization" in self.headers:
+            headers["Authorization"] = self.headers["Authorization"]
         with contextlib.closing(http.client.HTTPConnection("127.0.0.1", 9080, timeout=15)) as client:
-            headers = {"Host": "127.0.0.1:9443", "Accept": assess.accept(self.path)}
-            if body:
-                headers["Content-Type"] = "application/json"
             client.request(self.command, self.path, body=body, headers=headers)
             response = client.getresponse()
-            data = response.read(2_000_000)
+            data = response.read(2_000_001)
             self.send_response(response.status)
-            if response.getheader("Location"):
-                self.send_header("Location", response.getheader("Location"))
+            for key, value in response.getheaders():
+                if key.lower() in ("set-cookie", "location", "content-type"):
+                    self.send_header(key, value)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
 
 
-def discover(patient):
+def exercise(trust, people, paths):
+    send = consent.transport(trust, paths)
+    status, body, _ = send("GET", consent.FHIR + "metadata")
+    consent.require(status == 200 and json.loads(body).get("resourceType") == "CapabilityStatement",
+                    "discovery")
+    status, body, _ = send("GET", consent.BASE + "/.well-known/openid-configuration")
+    consent.require(status == 200 and assess.verified_issuer(json.loads(body)), "issuer")
+    observations = dict(discovery=True, issuer_verified=True,
+                        subjects=len({p["patient"] for p in people}),
+                        visits=len({p["visit"] for p in people}))
+    for person in people:
+        status, _, _ = send("GET", consent.FHIR + "Patient/" + person["patient"])
+        consent.require(status in (401, 403), "ungranted")
+    observations["denied_without_grant"] = True
+    status, body, _ = send("POST", consent.BASE + "/registration", assess.registration())
+    result = json.loads(body)
+    consent.require(assess.registration_result(status, result) == "registered", "registration")
+    observations["registration"] = assess.registration_result(status, result)
+    client = result["client_id"]
+    # A refusal must produce no code before either positive exercise.
+    denied = consent.authorize(trust, client, people[0], deny=True) is None
+    consent.require(denied, "denial")
+    readers = []
+    for person in people:
+        token = consent.authorize(trust, client, person)
+        bound = {consent.FHIR + "Patient/" + person["patient"],
+                 consent.FHIR + "Encounter/" + person["visit"]}
+        reader = consent.Reader(token, consent.transport(trust, bound), encounter=person["visit"])
+        reader.read("Patient", person["patient"])
+        reader.read("Encounter", person["visit"])
+        readers.append(reader)
+    consent.require(readers[0].token.bearer != readers[1].token.bearer, "repeat")
+    # Drop the first binding between a read and potential use. The other remains valid.
+    elapsed = readers[0].measure_link_loss()
+    readers[1].read("Patient", people[1]["patient"])
+    return dict(observations, authorized_histories=len(readers), consent_denied=denied,
+                consent="authorized", link_ms=elapsed)
+
+
+def discover(people):
     run("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1",
         "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
         "-keyout", "/tmp/key", "-out", "/tmp/cert", stage=40)
@@ -99,50 +146,15 @@ def discover(patient):
     ctx.load_cert_chain("/tmp/cert", "/tmp/key")
     trust = ssl.create_default_context(cafile="/tmp/cert")
     with http.server.HTTPServer(("127.0.0.1", 9443), Front) as server:
-        server.patient_path = "/apis/default/fhir/Patient/" + patient
+        server.paths = {consent.FHIR + kind + "/" + person[key]
+                        for person in people for kind, key in (("Patient", "patient"), ("Encounter", "visit"))}
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
 
-        def get(path):
-            connection = http.client.HTTPSConnection("127.0.0.1", 9443, context=trust, timeout=20)
-            with contextlib.closing(connection):
-                connection.request("GET", path)
-                response = connection.getresponse()
-                return response.status, response.read(2_000_000), response.getheader("Location", "")
-
-        code, body, _ = get("/apis/default/fhir/metadata")
-        require(code == 200, {400: 41, 401: 42, 403: 43, 404: 44, 500: 45}.get(code, 46))
-        require(json.loads(body).get("resourceType") == "CapabilityStatement", 47)
-        code, _, _ = get("/apis/default/fhir/Patient/" + patient)
-        status, configuration, _ = get("/oauth2/default/.well-known/openid-configuration")
-        metadata = json.loads(configuration) if status == 200 else {}
-        verified = assess.verified_issuer(metadata)
-        if not verified:
+        try:
+            return exercise(trust, people, server.paths)
+        finally:
             server.shutdown()
-            return code in (401, 403), "unavailable", False, "issuer-mismatch", 0
-        with contextlib.closing(http.client.HTTPSConnection("127.0.0.1", 9443,
-                                                          context=trust, timeout=20)) as client:
-            client.request("POST", "/oauth2/default/registration", json.dumps(assess.registration()),
-                           headers={"Content-Type": "application/json"})
-            reply = client.getresponse()
-            try:
-                result = json.loads(reply.read(65536))
-            except ValueError:
-                result = {}
-            registration = assess.registration_result(reply.status, result)
-        consent = "unavailable"
-        status = 0
-        if registration == "registered":
-            request, _ = assess.consent_request(result["client_id"])
-            status, data, location = get("/oauth2/default/authorize?" + urlencode(request))
-            if status == 200 and any(tag in data.lower() for tag in (b"<form", b"login", b"sign in")):
-                consent = "interaction-required"
-            elif 300 <= status < 400:
-                consent = assess.login_redirect(status, location)
-            elif 400 <= status < 500:
-                consent = "rejected"
-        server.shutdown()
-        return code in (401, 403), registration, verified, consent, status
 
 
 def main():
@@ -164,24 +176,41 @@ def main():
         "--auth-root-authentication-method=socket", "--auth-root-socket-user=nobody",
         "--skip-test-db", stage=14)
     db = start("/usr/sbin/mariadbd", "--no-defaults", "--datadir=/tmp/data", "--skip-networking",
-               "--socket=/tmp/db.sock", "--pid-file=/tmp/db.pid", "--innodb-buffer-pool-size=128M", "--innodb-flush-log-at-trx-commit=2")
+               "--socket=/tmp/db.sock", "--pid-file=/tmp/db.pid", "--innodb-buffer-pool-size=128M",
+               "--innodb-flush-log-at-trx-commit=2")
     ready(db, lambda: Path("db.sock").exists(), 15)
     os.chdir("openemr-8.6.0")
     require(run("php", "/tmp/fixture.php", "install", stage=20).endswith(b"installed"), 25)
     rows = run("php", "/tmp/fixture.php", "patients", stage=30)
-    subjects, visits = json.loads(rows)
-    require(visits == 2 and len(set(subjects)) == 2 and all(assess.valid(u) for u in subjects), 31)
+    people = json.loads(rows)
+    consent.histories([(p["patient"], p["visit"]) for p in people])
     web = start("php", "-S", "127.0.0.1:9080", "/tmp/router.php")
+
     def listening():
         with socket.create_connection(("127.0.0.1", 9080), 1):
             return True
 
     ready(web, listening, 32)
-    denied, registration, issuer_verified, consent, consent_http = discover(subjects[0])
-    print(json.dumps(dict(installed=True, subjects=2, visits=2, discovery=True,
-                          denied_without_grant=denied, registration=registration,
-                          issuer_verified=issuer_verified, consent=consent, consent_http=consent_http)))
+    outcome = discover(people)
+    outcome['installed'] = True
+    print(json.dumps(outcome))
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except assess.Refused as exc:
+        reasons = (
+            "histories", "callback", "denial", "approval",
+            "form", "action", "form-token", "patient-login",
+            "consent-button", "scope-field", "scope-extra", "scope-missing",
+            "patient-mismatch", "grant-scope", "grant", "audience",
+            "patient-read", "visit-read", "destination", "separation",
+            "oversize", "start", "login-page", "login",
+            "consent-page", "decision", "exchange", "binding",
+            "reference", "transport", "registration", "discovery",
+            "issuer", "ungranted", "repeat", "control",
+            "unexpected-refresh", "scope-absent", "scope-additional", "clinical-missing",
+            "scope-context",
+        )
+        raise SystemExit(100 + reasons.index(str(exc)) if str(exc) in reasons else 180) from None

@@ -73,12 +73,17 @@ class Consent(unittest.TestCase):
         with self.assertRaises(assess.Refused):
             self.auth.consent_form(form.replace('value="r"', 'value="c"') + "</form>", False)
 
-        categories = ["http://hl7.org/fhir/us/core/CodeSystem/condition-category|health-concern","http://terminology.hl7.org/CodeSystem/condition-category|encounter-diagnosis","http://terminology.hl7.org/CodeSystem/condition-category|problem-list-item"]
+        categories = [
+            "http://hl7.org/fhir/us/core/CodeSystem/condition-category|health-concern",
+            "http://terminology.hl7.org/CodeSystem/condition-category|encounter-diagnosis",
+            "http://terminology.hl7.org/CodeSystem/condition-category|problem-list-item",
+        ]
         name = "grant[patient-Condition][categories][]"
         fields = [f'<input type="checkbox" name="{name}" value="{c}" checked>' for c in categories]
         data = self.auth.consent_form(form + "".join(fields) + "</form>", False)
         self.assertEqual(data[name], categories)
-        for subset in (fields[:2], fields + fields[:1], [fields[0].replace("health-concern", "other"), *fields[1:]]):
+        changed = [fields[0].replace("health-concern", "other"), *fields[1:]]
+        for subset in (fields[:2], fields + fields[:1], changed):
             with self.assertRaises(assess.Refused):
                 self.auth.consent_form(form + "".join(subset) + "</form>", False)
 
@@ -104,7 +109,7 @@ class Consent(unittest.TestCase):
         for drift in (fields | {"offline_access"}, fields - {"patient/Condition.r"},
                       fields | {"api:oemr"}, fields | {"patient/Patient.rs"},
                       fields | {"patient/Patient.c"}, fields | {"user/Encounter.r"}):
-            with self.assertRaises(self.auth.assess.Refused):
+            with self.assertRaises(assess.Refused):
                 self.auth.grant(dict(data, scope=" ".join(drift)), "alpha")
 
     def test_link_ends_after_success_before_use(self):
@@ -130,8 +135,7 @@ class Consent(unittest.TestCase):
                                 "alpha")
         send = Mock(return_value=(200, b'{"resourceType":"Encounter","id":"other",'
                                       b'"subject":{"reference":"Patient/alpha"}}', ""))
-        reader = self.auth.Reader(token, send)
-        reader.encounter = "first"
+        reader = self.auth.Reader(token, send, encounter="first")
         for resource, key in (("Encounter", "other"), ("Patient", "bravo")):
             with self.assertRaises(assess.Refused):
                 reader.read(resource, key)

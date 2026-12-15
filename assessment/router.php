@@ -1,9 +1,13 @@
 <?php
 // Mirror the release's API rewrite for the isolated TLS front end.
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
-if (($path === '/oauth2/default/registration' && $_SERVER['REQUEST_METHOD'] === 'POST')
-    || (in_array($path, ['/oauth2/default/.well-known/openid-configuration',
-                        '/oauth2/default/authorize'], true) && $_SERVER['REQUEST_METHOD'] === 'GET')) {
+$routes = [
+    'GET' => ['.well-known/openid-configuration', 'authorize', 'provider/login', 'scope-authorize-confirm'],
+    'POST' => ['registration', 'login', 'device/code', 'token'],
+];
+$prefix = '/oauth2/default/';
+if (str_starts_with($path, $prefix)
+    && in_array(substr($path, strlen($prefix)), $routes[$_SERVER['REQUEST_METHOD']] ?? [], true)) {
     $_SERVER['HTTPS'] = 'on';
     $_SERVER['SERVER_PORT'] = '9443';
     $_SERVER['SCRIPT_NAME'] = '/oauth2/authorize.php';
@@ -13,7 +17,7 @@ if (($path === '/oauth2/default/registration' && $_SERVER['REQUEST_METHOD'] === 
     require 'authorize.php';
     exit;
 }
-if ($_SERVER['REQUEST_METHOD'] !== 'GET' || !str_starts_with($path, '/apis/default/fhir/')) {
+if ($_SERVER['REQUEST_METHOD'] !== 'GET' || !preg_match('~^/apis/default/fhir/(metadata|(Patient|Encounter)/[a-zA-Z0-9.-]+)$~D', $path)) {
     http_response_code(404);
     exit;
 }
