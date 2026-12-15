@@ -70,8 +70,9 @@ class Consent(unittest.TestCase):
             form += f'<input name="grant[patient-{kind}][actions][]" type="checkbox" value="r" checked>'
         data = self.auth.consent_form(form + "</form>", False)
         self.assertEqual(data["grant[patient-Patient][actions][]"], "r")
+        changed_actions = form.replace('value="r"', 'value="c"') + "</form>"
         with self.assertRaises(assess.Refused):
-            self.auth.consent_form(form.replace('value="r"', 'value="c"') + "</form>", False)
+            self.auth.consent_form(changed_actions, False)
 
         categories = [
             "http://hl7.org/fhir/us/core/CodeSystem/condition-category|health-concern",
@@ -84,8 +85,9 @@ class Consent(unittest.TestCase):
         self.assertEqual(data[name], categories)
         changed = [fields[0].replace("health-concern", "other"), *fields[1:]]
         for subset in (fields[:2], fields + fields[:1], changed):
+            incomplete = form + "".join(subset) + "</form>"
             with self.assertRaises(assess.Refused):
-                self.auth.consent_form(form + "".join(subset) + "</form>", False)
+                self.auth.consent_form(incomplete, False)
 
     def test_bearer_is_bound_to_the_generated_patient(self):
         good = dict(patient="alpha", scope=assess.registration()["scope"],
@@ -109,8 +111,9 @@ class Consent(unittest.TestCase):
         for drift in (fields | {"offline_access"}, fields - {"patient/Condition.r"},
                       fields | {"api:oemr"}, fields | {"patient/Patient.rs"},
                       fields | {"patient/Patient.c"}, fields | {"user/Encounter.r"}):
+            changed = dict(data, scope=" ".join(drift))
             with self.assertRaises(assess.Refused):
-                self.auth.grant(dict(data, scope=" ".join(drift)), "alpha")
+                self.auth.grant(changed, "alpha")
 
     def test_link_ends_after_success_before_use(self):
         token = self.auth.grant(dict(patient="alpha", scope=assess.registration()["scope"],

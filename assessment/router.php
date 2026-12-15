@@ -14,7 +14,7 @@ if (str_starts_with($path, $prefix)
     $_SERVER['SCRIPT_FILENAME'] = getcwd() . '/oauth2/authorize.php';
     $_REQUEST['_REWRITE_COMMAND'] = $_GET['_REWRITE_COMMAND'] = substr($path, strlen('/oauth2/'));
     chdir('oauth2');
-    require 'authorize.php';
+    require_once 'authorize.php';
     exit;
 }
 if ($_SERVER['REQUEST_METHOD'] !== 'GET' || !preg_match('~^/apis/default/fhir/(metadata|(Patient|Encounter|Condition|Provenance)/[a-zA-Z0-9.-]{1,64})$~D', $path)) {
@@ -27,4 +27,4 @@ $_SERVER['SCRIPT_NAME'] = '/apis/dispatch.php';
 $_SERVER['SCRIPT_FILENAME'] = getcwd() . '/apis/dispatch.php';
 $_REQUEST['_REWRITE_COMMAND'] = $_GET['_REWRITE_COMMAND'] = substr($path, strlen('/apis/'));
 chdir('apis');
-require 'dispatch.php';
+require_once 'dispatch.php';

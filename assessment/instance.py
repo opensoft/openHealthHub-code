@@ -13,7 +13,10 @@ import sys
 import threading
 import time
 
-sys.path.insert(0, "/tmp")
+ROOT = Path(__file__).resolve().parent
+FIXTURE = str(ROOT / "fixture.php")
+ARCHIVE = ROOT / "source.tgz"
+sys.path.insert(0, str(ROOT))
 import assess
 import consent
 import history
@@ -26,7 +29,9 @@ def require(ok, stage):
 
 def run(*args, stage, data=None):
     proc = sp.run(args, input=data, capture_output=True, timeout=150)
-    if stage in (20, 30, 35) and proc.returncode:
+    if stage == 35:
+        consent.require(proc.returncode == 0, "control")
+    if stage in (20, 30) and proc.returncode:
         if 21 <= proc.returncode <= 51 or 60 <= proc.returncode <= 72:
             raise SystemExit(proc.returncode)
         for index, phrase in enumerate((b"Fatal error", b"Parse error", b"Permission denied",
@@ -107,7 +112,7 @@ class Front(http.server.BaseHTTPRequestHandler):
 
 def failure_reason(error):
     if isinstance(error, assess.Refused):
-        if str(error) in ("reference", "binding"):
+        if str(error) in ("reference", "binding", "patient-mismatch"):
             return "ambiguous"
         if str(error) != "transport":
             return "missing-control"
@@ -129,9 +134,9 @@ def authorized_histories(trust, people, paths):
                     "discovery")
     status, body, _ = send("GET", consent.BASE + "/.well-known/openid-configuration")
     consent.require(status == 200 and assess.verified_issuer(consent.decode(body)), "issuer")
-    observations = dict(discovery=True, issuer_verified=True,
-                        subjects=len({p["patient"] for p in people}),
-                        visits=len({p["visit"] for p in people}))
+    observations = {"discovery": True, "issuer_verified": True,
+                    "subjects": len({p["patient"] for p in people}),
+                    "visits": len({p["visit"] for p in people})}
     for person in people:
         status, _, _ = send("GET", consent.FHIR + "Patient/" + person["patient"])
         consent.require(status in (401, 403), "ungranted")
@@ -161,10 +166,7 @@ def authorized_histories(trust, people, paths):
 
 
 def apply(action, data=None):
-    try:
-        result = run("php", "/tmp/fixture.php", action, stage=35, data=data)
-    except SystemExit:
-        raise assess.Refused("control") from None
+    result = run("php", FIXTURE, action, stage=35, data=data)
     consent.require(result == b"verified", "control")
 
 
@@ -208,52 +210,110 @@ def controls(readers, controller, client):
     return observed
 
 
+class ObserverCheck:
+    """Count observed operations only. This does not isolate OS identities."""
+    stages = ("sign", "confirm", "correct", "withdraw", "revoke")
+
+    def __init__(self, root):
+        self.fixture = str(root / "fixture.php")
+        self.private = (root / "data", root / "db.sock", root / "openemr-8.6.0")
+        self.front = self.backend = self.steps = 0
+        self.unexpected = False
+        self.active = True
+
+    def __call__(self, event, args):
+        if not self.active:
+            return
+        if event == "socket.connect":
+            if args[1] == ("127.0.0.1", 9443):
+                self.front += 1
+            elif args[1] == ("127.0.0.1", 9080):
+                self.backend += 1
+            else:
+                self.unexpected = True
+        elif event == "open" and isinstance(args[0], (str, bytes)):
+            path = Path(os.path.abspath(os.fsdecode(args[0])))
+            if any(path.is_relative_to(root) for root in self.private):
+                self.unexpected = True
+        elif event == "subprocess.Popen":
+            if self.steps < len(self.stages) and tuple(args[1]) == ("php", self.fixture, self.stages[self.steps]):
+                self.steps += 1
+            else:
+                self.unexpected = True
+
+    def complete(self):
+        return not self.unexpected and self.front > 0 and self.backend > 0 and self.steps == len(self.stages)
+
+
+def checked_exercise(trust, people, paths):
+    check = ObserverCheck(ROOT)
+    sys.addaudithook(check)
+    try:
+        outcome = exercise(trust, people, paths)
+    finally:
+        check.active = False
+    # Incomplete runs may lack later transitions. Never credit an unexpected operation.
+    if check.unexpected or ("stopped" not in outcome and not check.complete()):
+        return {"stopped": "initial", "reason": "missing-control"}
+    return outcome
+
+
 def discover(people):
+    key, cert = str(ROOT / "key"), str(ROOT / "cert")
     run("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1",
         "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
-        "-keyout", "/tmp/key", "-out", "/tmp/cert", stage=40)
+        "-keyout", key, "-out", cert, stage=40)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain("/tmp/cert", "/tmp/key")
-    trust = ssl.create_default_context(cafile="/tmp/cert")
+    ctx.load_cert_chain(cert, key)
+    trust = ssl.create_default_context(cafile=cert)
     with http.server.HTTPServer(("127.0.0.1", 9443), Front) as server:
         server.paths = set().union(*(consent.paths(person) for person in people))
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
 
         try:
-            return exercise(trust, people, server.paths)
+            return checked_exercise(trust, people, server.paths)
         finally:
             server.shutdown()
 
 
+def prepare_storage(root):
+    metadata = root.stat()
+    require(metadata.st_uid == os.geteuid() and metadata.st_mode & 0o777 == 0o700, 10)
+    (root / "php").mkdir(mode=0o700)
+    (root / "sessions").mkdir(mode=0o700)
+    (root / "php/socket.ini").write_text(
+        f"session.save_path={root}/sessions\nmysqli.default_socket={root}/db.sock\n"
+        f"pdo_mysql.default_socket={root}/db.sock\n"
+        "memory_limit=1024M\nmax_execution_time=0\ndisplay_errors=Off\n")
+
+
 def main():
-    os.environ.update(HOME="/tmp", PHP_INI_SCAN_DIR=":/tmp/php")
-    gate = Path("retention.py").read_text().replace('"/preflight.py"', '"/tmp/preflight.py"')
+    require(Path.cwd() == ROOT and ROOT.parent == Path("/tmp"), 10)
+    prepare_storage(ROOT)
+    os.environ.update(HOME=str(ROOT), PHP_INI_SCAN_DIR=f":{ROOT}/php")
+    gate = Path("retention.py").read_text().replace('"/preflight.py"', repr(str(ROOT / "preflight.py")))
     run("python3", "-IB", "-c", gate, stage=10)
     require(hashlib.sha256(run("dpkg-query", "-W", stage=11)).hexdigest()
             == "eee48bc4c2b755788c933063d5b5b5cc5f4df2247f1f3d054609d11193aa1868", 11)
-    with open("source.tgz", "rb") as stream:
+    with ARCHIVE.open("rb") as stream:
         require(hashlib.file_digest(stream, "sha256").hexdigest() == assess.RELEASE, 12)
-    run("tar", "xzf", "source.tgz", "--no-same-owner", stage=13)
-    Path("source.tgz").unlink()
-    Path("php").mkdir()
-    Path("sessions").mkdir(mode=0o700)
-    Path("php/socket.ini").write_text("session.save_path=/tmp/sessions\nmysqli.default_socket=/tmp/db.sock\n"
-                                      "pdo_mysql.default_socket=/tmp/db.sock\n"
-                                      "memory_limit=1024M\nmax_execution_time=0\ndisplay_errors=Off\n")
-    run("mariadb-install-db", "--no-defaults", "--datadir=/tmp/data",
+    run("tar", "xzf", str(ARCHIVE), "--no-same-owner", stage=13)
+    ARCHIVE.unlink()
+    data_dir = f"--datadir={ROOT}/data"
+    run("mariadb-install-db", "--no-defaults", data_dir,
         "--auth-root-authentication-method=socket", "--auth-root-socket-user=nobody",
         "--skip-test-db", stage=14)
-    db = start("/usr/sbin/mariadbd", "--no-defaults", "--datadir=/tmp/data", "--skip-networking",
-               "--socket=/tmp/db.sock", "--pid-file=/tmp/db.pid", "--innodb-buffer-pool-size=128M",
+    db = start("/usr/sbin/mariadbd", "--no-defaults", data_dir, "--skip-networking",
+               f"--socket={ROOT}/db.sock", f"--pid-file={ROOT}/db.pid", "--innodb-buffer-pool-size=128M",
                "--innodb-flush-log-at-trx-commit=2")
     ready(db, lambda: Path("db.sock").exists(), 15)
     os.chdir("openemr-8.6.0")
-    require(run("php", "/tmp/fixture.php", "install", stage=20).endswith(b"installed"), 25)
-    rows = run("php", "/tmp/fixture.php", "patients", stage=30)
+    require(run("php", FIXTURE, "install", stage=20).endswith(b"installed"), 25)
+    rows = run("php", FIXTURE, "patients", stage=30)
     people = json.loads(rows)
     consent.histories([(p["patient"], p["visit"]) for p in people])
-    web = start("php", "-S", "127.0.0.1:9080", "/tmp/router.php")
+    web = start("php", "-S", "127.0.0.1:9080", str(ROOT / "router.php"))
 
     def listening():
         with socket.create_connection(("127.0.0.1", 9080), 1):

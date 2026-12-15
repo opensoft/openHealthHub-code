@@ -31,8 +31,9 @@ class Boundary(unittest.TestCase):
     def test_negative_probe_does_not_relax_exact_observer(self):
         self.send.side_effect = [(200, json.dumps(row), "") for row in (self.condition, self.target)]
         self.assertEqual(self.reader.probe(), (self.condition, self.target))
+        get = Mock()
         with self.assertRaises(assess.Refused):
-            assess.observe(self.reader.binding, self.reader.current, Mock(), "Provenance",
+            assess.observe(self.reader.binding, self.reader.current, get, "Provenance",
                            "Condition-PSK-i", "Condition/i")
 
     def test_unavailable_provenance_is_no_target(self):
@@ -103,8 +104,9 @@ class Boundary(unittest.TestCase):
         raw = json.dumps(self.condition)
         for bad in (raw.replace('"subject":', '"subject": {}, "subject":'),
                     raw.replace('"Patient/a"', '"Patient/b","reference":"Patient/a"')):
+            payload = bad.encode()
             with self.assertRaises(assess.Refused):
-                consent.decode(bad.encode())
+                consent.decode(payload)
         self.assertEqual(consent.decode(raw), self.condition)
 
     def test_link_lost_during_target_read(self):
@@ -175,8 +177,8 @@ class Comparisons(unittest.TestCase):
         trial = [replace(row, actor=who) for row in self.sequence]
         for changed in ([agent("b")], [agent("a"), agent("a")]):
             control = [replace(row, actor=who) for row in self.control]
+            control[3] = replace(control[3], actor=self.h.organization({"agent": changed}))
             with self.assertRaises(assess.Refused):
-                control[3] = replace(control[3], actor=self.h.organization({"agent": changed}))
                 self.h.compare(trial, control)
 
     def test_nondistinguishing_signals(self):
@@ -253,8 +255,9 @@ class Receipt(unittest.TestCase):
         row = ("unproven", "patient-scope-denied")
         class Label(str):
             pass
+        label = Label("patient-scope-denied")
         with self.assertRaises(assess.Refused):
-            assess.report({"provenance": ("unproven", Label("patient-scope-denied"))}, {}, True)
+            assess.report({"provenance": ("unproven", label)}, {}, True)
         report = assess.report({"provenance": row}, {}, True)
         self.assertFalse(report["complete"])
         self.assertEqual(report["results"]["provenance"], row)
@@ -390,8 +393,9 @@ class Receipt(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 source.result_summary({**denied, **change})
         for key in summary:
+            incomplete = {k: v for k, v in summary.items() if k != key}
             with self.assertRaises(RuntimeError):
-                source.result_summary({k: v for k, v in summary.items() if k != key})
+                source.result_summary(incomplete)
         for change in (dict(subject="discard"), dict(permission_ms=True), dict(permission_ms=600001),
                        dict(verified=True), dict(unaffected=1), dict(compared={}),
                        dict(compared={**summary["compared"], "provenance": "exact"}),

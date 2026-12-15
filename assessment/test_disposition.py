@@ -46,8 +46,9 @@ class Disposition(unittest.TestCase):
 
     def test_each_history_requires_six_observed_refusals(self):
         for trial, control in ((5, 7), (7, 5), (5, 6), (None, 6), (6, False), (6.0, 6), (6, "6")):
+            invalid = dict(receipt(), trial_refusals=trial, control_refusals=control)
             with self.subTest(trial=trial, control=control), self.assertRaises(RuntimeError):
-                self.run_receipt(dict(receipt(), trial_refusals=trial, control_refusals=control))
+                self.run_receipt(invalid)
         for field in ("trial_refusals", "control_refusals", "baseline_ms", "unaffected",
                       "decision", "consent_denied", "targets", "rejected_bindings"):
             row = receipt()
@@ -81,17 +82,20 @@ class Disposition(unittest.TestCase):
     def test_worker_cannot_supply_a_decision_or_attest_to_its_own_cleanup(self):
         for change in (dict(assessment_complete=True), dict(disposition="ineligible"),
                        dict(clinical_eligible=True), dict(removed=True), dict(targets=2)):
+            invalid = dict(receipt(), **change)
             with self.assertRaises(RuntimeError):
-                self.run_receipt(dict(receipt(), **change))
+                self.run_receipt(invalid)
         for cleaned in (False, None, 1):
+            row = receipt()
             with self.assertRaisesRegex(RuntimeError, "^cleanup$"):
-                self.run_receipt(receipt(), cleaned=cleaned)
+                self.run_receipt(row, cleaned=cleaned)
 
     def test_conflicting_counts_or_evidence_are_rejected(self):
         raw = json.dumps(receipt())
         for field in ('"trial_refusals"', '"provenance"'):
+            duplicate = raw.replace(field, field + ': null, ' + field).encode()
             with self.assertRaisesRegex(RuntimeError, "^unexpected-instance-output$"):
-                self.run_receipt(raw.replace(field, field + ': null, ' + field).encode())
+                self.run_receipt(duplicate)
 
     def test_duplicate_verdict_never_becomes_readable_evidence(self):
         row = receipt()
@@ -99,8 +103,9 @@ class Disposition(unittest.TestCase):
         row["targets"] = 2
         row["compared"]["provenance"] = "constant"
         raw = json.dumps(row).replace('"provenance":', '"provenance": "unavailable", "provenance":')
+        duplicate = raw.encode()
         with self.assertRaisesRegex(RuntimeError, "^unexpected-instance-output$"):
-            self.run_receipt(raw.encode())
+            self.run_receipt(duplicate)
 
     def test_cleanup_requires_boolean_verification(self):
         with self.assertRaisesRegex(RuntimeError, "^cleanup$"):

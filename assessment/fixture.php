@@ -1,8 +1,10 @@
 <?php
 // CLI controller only. No patient or clinician state is returned to the reader.
 declare(strict_types=1);
-require 'vendor/autoload.php';
-require 'version.php';
+const OHH_ORIGINAL_TITLE = 'Synthetic observation A';
+const OHH_REVISED_TITLE = 'Synthetic observation B';
+require_once 'vendor/autoload.php';
+require_once 'version.php';
 if (PHP_SAPI !== 'cli' || "$v_major.$v_minor.$v_patch" !== '8.6.0' || $v_tag !== '') {
     exit(21);
 }
@@ -29,7 +31,7 @@ if ($argv[1] === 'install') {
         }
         exit(22);
     }
-    if (!file_put_contents('/tmp/controller', $settings['iuserpass'])) {
+    if (!file_put_contents(__DIR__ . '/controller', $settings['iuserpass'])) {
         exit(26);
     }
     echo 'installed';
@@ -40,14 +42,14 @@ if ($argv[1] === 'install') {
 $_GET['site'] = 'default';
 $ignoreAuth = true;
 $sessionAllowWrite = true;
-$oeGlobals = require 'interface/globals.php';
+$oeGlobals = require_once 'interface/globals.php';
 require_once 'library/ESign/Api.php';
 use OpenEMR\Common\Acl\AclMain;
 use OpenEMR\Common\Uuid\UuidRegistry;
 
 // Authenticate the test controller separately from the two public patient contexts.
 $auth = new OpenEMR\Common\Auth\AuthUtils('api');
-$password = file_get_contents('/tmp/controller');
+$password = file_get_contents(__DIR__ . '/controller');
 if (!$auth->confirmPassword('fixtureadmin', $password)) {
     exit(41);
 }
@@ -65,7 +67,7 @@ function checkIssue(array $record, string $diagnosis, string $verification): voi
     $id = new OpenEMR\Services\Search\TokenSearchValue((string) $record['id']);
     $field = new OpenEMR\Services\Search\TokenSearchField('id', [$id]);
     $saved = $issues->search(['id' => $field])->getFirstDataResult();
-    if (!$saved || $saved['title'] !== ($diagnosis === 'ICD10:R05.9' ? 'Synthetic observation A' : 'Synthetic observation B')
+    if (!$saved || $saved['title'] !== ($diagnosis === 'ICD10:R05.9' ? OHH_ORIGINAL_TITLE : OHH_REVISED_TITLE)
         || (int) $saved['pid'] !== (int) $record['pid']
         || $saved['type'] !== 'medical_problem' || $saved['diagnosis'] !== $diagnosis
         || !array_key_exists('verification', $saved) || (string) $saved['verification'] !== $verification) {
@@ -86,7 +88,7 @@ function checkSignature(int $encounter, bool $signed): void
 
 $action = $argv[1];
 if ($action !== 'patients') {
-    [$primary, $control] = json_decode(file_get_contents('/tmp/records'), true, flags: JSON_THROW_ON_ERROR);
+    [$primary, $control] = json_decode(file_get_contents(__DIR__ . '/records'), true, flags: JSON_THROW_ON_ERROR);
     $enc = $primary['encounter'];
     $record = $primary['issue'];
     if ($action === 'revoke') {
@@ -109,15 +111,17 @@ if ($action !== 'patients') {
         }
         checkIssue($record, 'ICD10:R05.9', '');
     } else {
+        if (!in_array($action, ['confirm', 'correct', 'withdraw'], true)) {
+            exit(48);
+        }
         [$before, $prior, $after, $status] = match ($action) {
             'confirm' => ['R05.9', '', 'R05.9', 'confirmed'],
             'correct' => ['R05.9', 'confirmed', 'R51.9', 'confirmed'],
             'withdraw' => ['R51.9', 'confirmed', 'R51.9', 'entered-in-error'],
-            default => exit(48)
         };
         checkIssue($record, 'ICD10:' . $before, $prior);
         $issues->updateIssue($record + [
-            'title' => $after === 'R05.9' ? 'Synthetic observation A' : 'Synthetic observation B',
+            'title' => $after === 'R05.9' ? OHH_ORIGINAL_TITLE : OHH_REVISED_TITLE,
             'diagnosis' => 'ICD10:' . $after, 'verification' => $status, 'user' => 'fixtureadmin',
         ]);
         checkIssue($record, 'ICD10:' . $after, $status);
@@ -170,7 +174,7 @@ foreach (['Alpha', 'Bravo'] as $label) {
     $number = (int) $visit->getFirstDataResult()['encounter'];
     checkSignature($number, false);
     $issue = $issues->createIssue([
-        'type' => 'medical_problem', 'pid' => $pid, 'title' => 'Synthetic observation A',
+        'type' => 'medical_problem', 'pid' => $pid, 'title' => OHH_ORIGINAL_TITLE,
         'diagnosis' => 'ICD10:R05.9', 'activity' => 1, 'user' => 'fixtureadmin',
         'date' => date('Y-m-d H:i:s'), 'begdate' => date('Y-m-d'),
         'uuid' => UuidRegistry::getRegistryForTable('lists')->createUuid(),
@@ -182,7 +186,7 @@ foreach (['Alpha', 'Bravo'] as $label) {
     $subjects[] = ['assertion' => UuidRegistry::uuidToString($link), 'patient' => $uuid, 'visit' => $encounter, 'login' => $login,
                    'password' => $password, 'email' => $email];
 }
-if (!file_put_contents('/tmp/records', json_encode($records, JSON_THROW_ON_ERROR))) {
+if (!file_put_contents(__DIR__ . '/records', json_encode($records, JSON_THROW_ON_ERROR))) {
     exit(49);
 }
 echo json_encode($subjects, JSON_THROW_ON_ERROR);

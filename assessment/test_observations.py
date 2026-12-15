@@ -109,8 +109,9 @@ class WorkerControl(unittest.TestCase):
     def test_controller_stops_before_reporting_on_exit(self):
         readers = [Mock(), Mock()]
         with patch.object(instance.history, "exercise", side_effect=SystemExit(2)):
+            controller = Mock()
             with self.assertRaises(SystemExit):
-                instance.controls(readers, Mock(), "client")
+                instance.controls(readers, controller, "client")
         for reader in readers:
             reader.read.assert_not_called()
 

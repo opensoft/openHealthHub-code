@@ -17,7 +17,9 @@ BASE = "/oauth2/default"
 FHIR = "/apis/default/fhir/"
 GET = {BASE + path for path in ("/authorize", "/provider/login", "/scope-authorize-confirm",
                                "/.well-known/openid-configuration")} | {FHIR + "metadata"}
-POST = {BASE + path for path in ("/registration", "/login", "/device/code", "/token")}
+LOGIN = "/login"
+DECISION = "/device/code"
+POST = {BASE + path for path in ("/registration", LOGIN, DECISION, "/token")}
 CALLBACK = assess.ORIGIN + "/callback"
 CATEGORIES = {
     "http://hl7.org/fhir/us/core/CodeSystem/condition-category|health-concern",
@@ -115,14 +117,14 @@ class Form(HTMLParser):
 
 
 def login_form(html, user, password, email):
-    form = Form(html, "/login")
+    form = Form(html, LOGIN)
     require(("user_role", "portal-api") in form.buttons, "patient-login")
-    return dict(csrf_token_form=form.csrf, username=user, password=password,
-                email=email, user_role="portal-api")
+    return {"csrf_token_form": form.csrf, "username": user, "password": password,
+            "email": email, "user_role": "portal-api"}
 
 
 def consent_form(html, deny):
-    form = Form(html, "/device/code")
+    form = Form(html, DECISION)
     action = "deny" if deny else "proceed"
     require((action, "1") in form.buttons, "consent-button")
     data = {"csrf_token_form": form.csrf, action: "1"}
@@ -276,33 +278,37 @@ def read_body(response):
     return raw
 
 
+def prepare_request(method, path, data, bearer, paths, interactive):
+    login = method == "GET" and (path in GET or path.startswith(BASE + "/authorize?"))
+    submit = method == "POST" and path in POST
+    resource = method == "GET" and allowed_read(path, paths)
+    require((login or submit or resource) and (not bearer or resource), "destination")
+    require(not (resource and interactive), "separation")
+    headers = {"Accept": "text/html" if interactive else assess.accept(path)}
+    if bearer:
+        headers["Authorization"] = "Bearer " + bearer
+    body = None
+    if submit:
+        if path == BASE + "/registration":
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(data).encode()
+        else:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+            body = urlencode(data, doseq=True).encode()
+    return Request(assess.ORIGIN + path, data=body, headers=headers, method=method)
+
+
 def transport(trust, paths, *, interactive=False):
     # Cookie custody is per synthetic browser. Resource reads use a separate, cookieless client.
     jar = CookieJar() if interactive else None
 
     def send(method, path, data=None, *, bearer=None):
-        login = method == "GET" and (path in GET or path.startswith(BASE + "/authorize?"))
-        submit = method == "POST" and path in POST
-        resource = method == "GET" and allowed_read(path, paths)
-        require((login or submit or resource) and (not bearer or resource), "destination")
-        require(not (resource and interactive), "separation")
-        headers = {"Accept": "text/html" if interactive else assess.accept(path)}
-        if bearer:
-            headers["Authorization"] = "Bearer " + bearer
-        body = None
-        if submit:
-            if path == BASE + "/registration":
-                headers["Content-Type"] = "application/json"
-                body = json.dumps(data).encode()
-            else:
-                headers["Content-Type"] = "application/x-www-form-urlencoded"
-                body = urlencode(data, doseq=True).encode()
-        request = Request(assess.ORIGIN + path, data=body, headers=headers, method=method)
+        request = prepare_request(method, path, data, bearer, paths, interactive)
         if jar is not None:
             jar.add_cookie_header(request)
         client = HTTPSConnection("127.0.0.1", 9443, context=trust, timeout=20)
         try:
-            client.request(method, path, body=body, headers=dict(request.header_items()))
+            client.request(method, path, body=request.data, headers=dict(request.header_items()))
             response = client.getresponse()
             raw = read_body(response)
             if jar is not None:
@@ -321,19 +327,19 @@ def authorize(trust, client, person, deny=False):
     status, html, _ = browser("GET", BASE + "/provider/login")
     require(status == 200, "login-page")
     form = login_form(html.decode(), person["login"], person["password"], person["email"])
-    status, _, location = browser("POST", BASE + "/login", form)
+    status, _, location = browser("POST", BASE + LOGIN, form)
     confirm = BASE + "/scope-authorize-confirm"
     require(status in (302, 303, 307) and location in (confirm, assess.ORIGIN + confirm), "login")
     status, html, _ = browser("GET", confirm)
     require(status == 200, "consent-page")
     fields = consent_form(html.decode(), deny)
-    status, _, location = browser("POST", BASE + "/device/code", fields)
+    status, _, location = browser("POST", BASE + DECISION, fields)
     require(status in (302, 303, 307), "decision")
     code = callback(location, request["state"], deny)
     if deny:
         return None
-    exchange = dict(grant_type="authorization_code", client_id=client, code=code,
-                    redirect_uri=CALLBACK, code_verifier=verifier)
+    exchange = {"grant_type": "authorization_code", "client_id": client, "code": code,
+                "redirect_uri": CALLBACK, "code_verifier": verifier}
     status, body, _ = transport(trust, set())("POST", BASE + "/token", exchange)
     require(status == 200, "exchange")
     return grant(decode(body), person["patient"])

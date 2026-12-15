@@ -113,8 +113,9 @@ class Observer(unittest.TestCase):
                 read.assert_called_once_with(AUDIENCE + "/Condition/fact")
 
     def test_uncertain_grant(self):
+        current = Mock(side_effect=ValueError("private"))
         with self.assertRaisesRegex(self.a.Refused, "^binding$"):
-            self.a.observe(self.bound, Mock(side_effect=ValueError("private")), self.get, "Patient", "a")
+            self.a.observe(self.bound, current, self.get, "Patient", "a")
         self.get.assert_not_called()
 
     def test_no_search_or_foreign_patient(self):
@@ -245,8 +246,9 @@ class Reporting(unittest.TestCase):
     def test_interruption(self):
         source = importlib.import_module("source")
         cleanup = Mock(return_value=True)
+        interrupted = Mock(side_effect=KeyboardInterrupt)
         with self.assertRaises(KeyboardInterrupt):
-            source.guarded(Mock(side_effect=KeyboardInterrupt), cleanup)
+            source.guarded(interrupted, cleanup)
         cleanup.assert_called_once_with()
 
     def test_unverified_teardown(self):
@@ -337,8 +339,9 @@ class SourceGate(unittest.TestCase):
     def test_bad_archive_never_launches(self):
         source = importlib.import_module("source")
         from pathlib import Path
+        invalid = Path(__file__)
         with self.assertRaisesRegex(ValueError, "^release$"):
-            source.release(Path(__file__))
+            source.release(invalid)
 
     def test_no_mount_or_network(self):
         source = importlib.import_module("source")

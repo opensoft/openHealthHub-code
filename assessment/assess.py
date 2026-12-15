@@ -90,7 +90,7 @@ def observe(binding, current, get, kind, key, parent=None, *, encounter=None):
         if not belongs(row, kind, key, binding.subject, parent):
             raise Refused("reference")
         return row
-    except (OSError, TimeoutError):
+    except OSError:
         raise Refused("transport") from None
 
 
