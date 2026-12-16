@@ -1,0 +1,109 @@
+"""Independent probes for the disposable supervisor, without any site traffic."""
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rehearse
+import schedule
+from probe import item, new_route, receipt
+
+
+class Supervisor(unittest.TestCase):
+    def setUp(self):
+        self.binding = new_route()
+        self.task = item(self.binding)
+        self.runbook = rehearse.Runbook([object(), object()], self.binding, object())
+
+    def test_failed_rehearsal_stops_remaining_phases(self):
+        calls = []
+
+        class Broken(unittest.TestCase):
+            def test_loss(self):
+                calls.append("lost")
+                self.fail("required stop")
+
+            def test_transfer(self):
+                calls.append("forbidden")
+
+        with self.assertRaises(RuntimeError):
+            rehearse.run_cases(Broken, ("test_loss", "test_transfer"))
+        self.assertEqual(calls, ["lost"])
+
+    def test_receiver_boundary_discards_transient_response(self):
+        import importlib
+        with patch.dict(sys.modules, {"fixture": Mock(), "frappe": Mock(), "committed": Mock(),
+                                      "siteio": Mock()}):
+            site = importlib.import_module("guarded")
+            tx = Mock()
+            tx.peer.role = "practice"
+            frame = {"version": "2.0"}
+            tx.peer.module.return_value.receive.return_value = "transient"
+            self.assertEqual(site.interrupt_receiver(tx, frame, "before"), {"boundary": "before"})
+
+    def test_failed_phase_never_continues(self):
+        calls = []
+
+        class Broken(unittest.TestCase):
+            def test_a(self):
+                calls.append("unsafe")
+                self.skipTest("missing evidence")
+
+            def test_b(self):
+                calls.append("sent")
+
+        with self.assertRaises(RuntimeError):
+            rehearse.run_cases(Broken, ("test_a", "test_b"))
+        self.assertEqual(calls, ["unsafe"])
+
+    def test_observation_counts_toward_wait(self):
+        costs = []
+
+        def observe(*args):
+            costs.append(18)
+            return 60
+
+        with self.assertRaises(TimeoutError):
+            schedule.await_ready(observe, sleep=costs.append, clock=lambda: sum(costs))
+        self.assertLessEqual(sum(costs), 60)
+
+    def test_second_native_retry(self):
+        row = ("pending", 2, "ready", "retry", 220)
+        self.assertEqual(schedule.remaining("pending", [row], 100, attempt=2), 120)
+        with self.assertRaises(ValueError):
+            schedule.remaining("pending", [row], 100, attempt=1)
+
+    def test_queue_after_two_absences(self):
+        run = self.runbook
+        run.relay.call = Mock(return_value=True)
+        run.lease = dict(delivery=self.task["event"]["delivery_id"], attempt=2)
+        run.request = Mock(return_value=4)
+        run.sweep = Mock(return_value=[self.task, item(self.binding)])
+        with patch.object(rehearse.time, "sleep") as wait:
+            run.retry(self.task)
+            self.assertEqual(wait.call_args.args, (4,))
+
+    def test_actions_from_original_notice(self):
+        for notice, action in (("correction", "read_corrected_facts"),
+                               ("withdrawal", "review_withdrawal")):
+            self.task["event"]["change"]["type"] = notice
+            self.assertEqual(receipt(self.task)["action"], action)
+
+    def test_sequence_from_committed_position(self):
+        run = self.runbook
+        row = self.task["event"]
+        run.relay.call = Mock(return_value=[dict(event=row, sequence=2)])
+        with patch.object(rehearse.sites, "authority", return_value=True):
+            self.assertEqual(run.sweep(), [dict(event=row, sequence=2)])
+
+    def test_block_effect_on_retirement(self):
+        run = self.runbook
+        run.request = Mock(return_value={"result": "denied", "path": "paused"})
+        with patch.object(rehearse.sites, "authority", return_value=True):
+            self.assertFalse(run.authorize_commit({"expires": 1}, "hub"))
+            self.assertFalse(run.authorize_commit({"expires": 1}, "direct"))
+
+
+if __name__ == "__main__":
+    unittest.main()
