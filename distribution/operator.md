@@ -62,3 +62,75 @@ See [initialization and limits](migration.md). Destroy keys, databases,
 witnesses and disposable copies at teardown or within 24 hours, whichever
 is earlier. Retain only redacted aggregates for at most 30 days. Do not
 log plans, native packets, role material, service replies or site evidence.
+
+## Configure and start
+
+Use a fresh hostname for every target. Prefix `ohh-` to a lowercase
+32-hex random UUID4 without separators. The target identifier is SHA-256
+of the compact ASCII JSON array containing this name followed by the four
+readlink values from /proc/self/ns/net, pid, mnt and ipc, in that order.
+Obtain these values inside the target through a separate trusted observer.
+Protect the operator pipe. No other process may own the installation
+directory or have access to its input. Run `timeout -s KILL 600 sleep 630`
+as PID 1 with independent automatic container removal.
+
+1. Replace every placeholder in example.json. Check schema.json and use
+   unique lowercase UUID4 values for each party, route, link and reference.
+   Require the approved bilateral scope from the installed sites. Use ASCII
+   JSON, integral numeric tokens, no repeated fields and at most 16384 bytes.
+   A valid file alone confers no authority.
+2. Independently provision a private store with exactly four fields.
+   `target` identifies the isolated target. `plan` hashes the exact supplied
+   plan bytes. `release` is the approved archive digest. `keys` maps every
+   role reference to a different fresh 32-byte value encoded in lowercase
+   hex. Keep the master and separate role signing authority outside the
+   distribution. Never accept patient authority from this store.
+3. Start an operator process inside the target with `python3 -IBu` and
+   the separately trusted seal.py as the program. Use a fresh invocation
+   per action. Send one ASCII JSON line sorted by key with no spaces and
+   LF termination. Use only the exact fields in the following table.
+   Append, in order, the raw archive, plan and store. Do not add delimiters.
+
+| Field | Operator-supplied value |
+|---|---|
+| action | One operation from the next section |
+| digest, signer | Independent approval digest and DER public key, lowercase hex |
+| signature | Detached signature, lowercase hex |
+| inputs | Exact external inventory confirmed independently against manifest.inputs |
+| size, plan, store | Respective byte lengths of archive, configuration and credentials |
+
+## Lifecycle commands
+
+Use `preflight` on an empty dedicated target first. Expect planned state
+for billing, schema 1 and version 0.12.0. Use `apply` to install or continue
+the same installation. Expect installed state with no active route.
+Repeating that same request leaves the existing state unchanged. An altered
+release, signer, plan or credential requires a separately reviewed transition.
+
+Use `status` while stopped. To control each step, use `walk` instead of apply.
+After each reserved, staged, initialized or installed reply, verify the
+stage and send the ASCII line `continue` with LF termination. An interruption
+at one of those completed steps leaves a recoverable marker. Recheck status
+and use apply to finish or remove to reverse. Hold on damaged markers,
+unexpected resources, missing witnesses or unproven state. Do not improvise
+a repair or remove other files. The independent supervisor must discard
+an ambiguous disposable target and its credentials.
+
+Use `start` to reopen an installed ledger. Wait for a private ready frame.
+Send authenticated UTF-8 JSON lines of at most 4194304 bytes including LF,
+one at a time. Use the channel adapter with the latest revision, generation
+and challenge, the assigned command signer and separate fresh source,
+destination and pause decisions. Keep authentication keys, private responses
+and the signed body off command lines and logs. The editor drafts, each
+participant acts independently and a distinct approver publishes. Stop
+on any uncertainty. No reader may sign on behalf of another role.
+
+Close the input pipe for a controlled stop. Require process exit zero before
+using status or starting a new foreground session. Check the same generation,
+revision, original expiry, decisions and receipts after reopening. Use
+`remove` only after stopping. Use `walk-remove` for inspected removal,
+then acknowledge removing with the same continue line. If interrupted
+there, finish with remove. Confirm empty state, unchanged unrelated files,
+loss of all credentials and complete independent container removal.
+A nonzero exit or error category blocks further action until the operator
+has verified ownership, inputs, dependencies and recovery evidence.
