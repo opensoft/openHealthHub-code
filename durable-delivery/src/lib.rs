@@ -95,6 +95,7 @@ impl EventData {
 }
 /// The sequence belongs to the authenticated source journal, outside the v1 hash.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Item {
     pub sequence: u64,
     pub event: EventData,
@@ -248,7 +249,7 @@ fn versions(points: &[Target], encounter: Uuid) -> Result<BTreeMap<(Kind, Uuid),
     Ok(index)
 }
 impl Item {
-    fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         let e = &self.event;
         let target = versions(e.change.targets(), e.encounter_ref)?;
         if self.sequence == 0 {
@@ -277,7 +278,7 @@ impl Item {
         }
         Ok(())
     }
-    fn follows(&self, prior: &Self) -> Result<bool> {
+    pub fn follows(&self, prior: &Self) -> Result<bool> {
         if self.event.route != prior.event.route
             || self.event.encounter_ref != prior.event.encounter_ref
             || prior.sequence.checked_add(1) != Some(self.sequence)
