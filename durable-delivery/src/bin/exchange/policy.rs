@@ -108,10 +108,12 @@ pub enum Grant {
 pub struct Ended {
     pub original: Uuid,
     pub withdrawal: Uuid,
+    source_event: Uuid,
+    message: Uuid,
 }
 
 struct Scope {
-    withdrawal: Uuid,
+    grant: Ended,
     prior: ra::Publication,
 }
 
@@ -217,10 +219,7 @@ impl Actors {
                 })
                 .collect(),
         };
-        *self.ended.lock().map_err(|_| 404u16)? = Some(Scope {
-            withdrawal: grant.withdrawal,
-            prior,
-        });
+        *self.ended.lock().map_err(|_| 404u16)? = Some(Scope { grant, prior });
         Ok(())
     }
 
@@ -264,14 +263,17 @@ impl Actors {
         let mut publication = None;
         if let Ok(scope) = self.ended.lock() {
             linked = scope.is_none();
-            if let Some(s) = scope.as_ref().filter(|s| s.withdrawal == known.delivery) {
+            if let Some(s) = scope
+                .as_ref()
+                .filter(|s| s.grant.withdrawal == known.delivery)
+            {
                 historical = Some(ra::History {
                     binding: b.clone(),
                     original_event: s.prior.event,
                     encounter: s.prior.encounter,
-                    withdrawal: known.event,
-                    message: known.message,
-                    delivery: s.withdrawal,
+                    withdrawal: s.grant.source_event,
+                    message: s.grant.message,
+                    delivery: s.grant.withdrawal,
                     targets: s.prior.targets.clone(),
                 });
                 publication = Some(s.prior.clone());

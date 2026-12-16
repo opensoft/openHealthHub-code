@@ -26,7 +26,8 @@ class DeliveryAdapter:
                 if not self.peer("prior", event=withdrawal):
                     return False
                 if id == self.binding["route_id"]:
-                    return dict(original=published["delivery_id"], withdrawal=withdrawal["delivery_id"])
+                    return dict(original=published["delivery_id"], withdrawal=withdrawal["delivery_id"],
+                                source_event=withdrawal["source_event_id"], message=withdrawal["message_id"])
                 return id == withdrawal["delivery_id"]
             if not (id == self.binding["route_id"] or current or id in self.accepted):
                 return False

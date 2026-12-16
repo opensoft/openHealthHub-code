@@ -149,7 +149,8 @@ class Protocol(unittest.TestCase):
         event = self.b.event("withdrawal")
         event["change"]["targets"] = deepcopy(self.e["change"]["targets"])
         self.b.items[event["delivery_id"]]["event"] = deepcopy(event)
-        grant = dict(original=self.e["delivery_id"], withdrawal=event["delivery_id"])
+        grant = dict(original=self.e["delivery_id"], withdrawal=event["delivery_id"],
+                     source_event=event["source_event_id"], message=event["message_id"])
         backend = self.b.call
 
         def limited(op, id, request_id=None):
@@ -179,6 +180,14 @@ class Protocol(unittest.TestCase):
     def test_unconfirmed_original(self):
         event, _ = self.historical(acknowledged=False)
         self.assertEqual(self.api("publisher", EVENT, event), (404, None))
+        self.assertEqual(self.b.dispatches, 1)
+
+    def test_historical_grant_binds_both_identities(self):
+        event, _ = self.historical()
+        for field in ("source_event_id", "message_id"):
+            wrong = dict(event, **{field: uid()})
+            self.b.items[event["delivery_id"]]["event"] = deepcopy(wrong)
+            self.assertEqual(self.api("publisher", EVENT, wrong), (404, None))
         self.assertEqual(self.b.dispatches, 1)
 
     def test_wrong_historical_target(self):
