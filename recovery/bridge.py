@@ -93,6 +93,9 @@ class Installed(Service):
                              consumed=fields["reads"], held=[])["result"]
         if action == "consume":
             return self.call("destination", "consume", **fields)["result"]
+        if action == "invalidate":
+            self.ok("operator", "pause")
+            return "denied"
         if action == "resume":
             check(fields["identity"] in ("approver", "operator"))
             return self.call(fields["identity"], "resume")["result"]

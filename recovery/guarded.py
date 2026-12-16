@@ -230,7 +230,7 @@ def response(stream, payload):
 
 
 def receive(stream):
-    frame = stream.readline(65536)
+    frame = stream.readline(4_194_304)
     check(frame.endswith(b"\n"))
     return json.loads(frame)
 

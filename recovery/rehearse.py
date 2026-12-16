@@ -10,7 +10,7 @@ sys.path[:0] = [str(HERE.parent), str(HERE)]
 from installed import run as sites
 from installed_cases import InstalledRestart
 import qualify
-from probe import receipt
+from probe import encoded, receipt
 from installed_history import InstalledHistory
 from schedule import await_ready
 
@@ -25,6 +25,7 @@ class Runbook:
         self.used = []
         self.waiting = {}
         self.voting = False
+        self.compared = None
 
     def worker_loss(self, task):
         self.lease = self.request("assign", task=task, stop=True)
@@ -110,10 +111,11 @@ class Runbook:
             sites.require(self.relay.handle(0, "finish", accepted=False) == 0)
             self.waiting[mid] = self.waiting.get(mid, 0)+1
             return "refused" if boundary == "fence" else "absent"
+        if boundary == "restore":
+            self.pause_restore()
         outcome = self.relay.handle(0, "confirm", event=event)
         sites.require(outcome == receipt(task)["action"])
         if boundary == "restore":
-            self.pause_restore()
             self.request("confirm", task=task)
         else:
             method = "resolve" if boundary == "after" else "complete"
@@ -161,13 +163,24 @@ class Runbook:
         sites.require(outcome["diagnosis_count"] == 1)
         return nonce
 
-    def compare(self, mismatch=False):
+    def observe_peers(self):
         source, practice = (self.relay.call(p, "observe", tasks=self.settled) for p in self.peers[:2])
         sites.require(source["receipts"] == practice and len(practice) == len(self.settled))
         sites.require(sorted(source["reads"]) == sorted(self.used))
-        return self.request("compare", tasks=self.settled, reads=source["reads"], mismatch=mismatch)
+        return encoded([self.settled, practice, sorted(source["reads"])])
+
+    def compare(self, mismatch=False):
+        self.compared = None
+        observed = self.observe_peers()
+        result = self.request("compare", tasks=self.settled, reads=self.used, mismatch=mismatch)
+        if result == "ok":
+            self.compared = observed
+        return result
 
     def resume(self, identity):
+        previous, self.compared = self.compared, None
+        if previous is not None and self.observe_peers() != previous:
+            return self.request("invalidate")
         return self.request("resume", identity=identity)
 
     def pause_restore(self):

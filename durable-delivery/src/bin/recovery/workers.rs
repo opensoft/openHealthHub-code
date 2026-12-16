@@ -54,6 +54,9 @@ impl Job {
     }
 
     fn accept(&mut self, proof: Proof) -> Outcome {
+        if !self.sent {
+            return Outcome::denied();
+        }
         if self.item.proof(Disposition::Accepted).as_ref() != Ok(&proof) {
             self.hold();
             return Outcome::denied();
@@ -188,12 +191,7 @@ impl State {
                 self.missing(delivery, attempt, now)
             }
             (Role::Destination, Command::Complete { lease, proof }) => {
-                self.use_lease(lease, now, true, |job| {
-                    if !job.sent {
-                        return Outcome::denied();
-                    }
-                    job.accept(proof)
-                })
+                self.use_lease(lease, now, true, |job| job.accept(proof))
             }
             (Role::Destination, Command::Resolve { lease, proof }) => {
                 self.use_lease(lease, now, false, |job| job.accept(proof))

@@ -84,6 +84,8 @@ class Ownership(unittest.TestCase):
     def test_receiver_verification_is_independent(self):
         peer = self.peer
         lease = self.acquire()
+        peer.denied("destination", "resolve", lease=lease, proof=receipt(self.job))
+        peer.ok("worker", "dispatch", lease=lease)
         peer.denied("operator", "resolve", lease=lease, proof=receipt(self.job))
         peer.unavailable = "destination"
         peer.denied("destination", "resolve", lease=lease, proof=receipt(self.job))
