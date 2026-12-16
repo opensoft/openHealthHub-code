@@ -108,6 +108,15 @@ class Evidence(unittest.TestCase):
             obj.command("remove")
         self.assertFalse(obj.plan or obj.keys)
 
+    def test_no_carryover_between_reservations(self):
+        obj = synthetic()
+        self.assertTrue(hasattr(obj, "fingerprints"))
+        previous = obj.fingerprints()
+        self.assertEqual(len(previous), 10)
+        obj.discard()
+        obj.provision(binding())
+        self.assertTrue(previous.isdisjoint(obj.fingerprints()))
+
     def test_archive_adapters_checked(self):
         self.assertTrue(hasattr(drill, "verify_adapters"))
         directory = Path(__file__).parent
