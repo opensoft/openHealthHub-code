@@ -20,6 +20,22 @@ class Confirmation(unittest.TestCase):
         fields = dict(pending=False, expired=False, staged=False, exact=True)
         return self.observer.confirmed(self.bound, self.action, rows, **(fields | changes))
 
+    def test_count_matches_actual_notification(self):
+        for kind, action in (("correction", "read_corrected_facts"),
+                             ("withdrawal", "review_withdrawal")):
+            change = dict(type=kind, targets=["one", "two"])
+            positive = dict(action=action, count=2)
+            if kind == "withdrawal":
+                positive.update(reason="withdrawn", reconcile=False)
+            else:
+                change["previous"] = ["prior", "other"]
+            for count in (1, 3, True, 2):
+                answer = dict(positive, count=count)
+                row = (*self.bound, answer, self.record[-1])
+                self.assertIs(self.observer.confirmed(
+                    self.bound, answer, [row], pending=False, expired=False, staged=False,
+                    exact=True, change=change), count == 2)
+
     def test_durable_counts(self):
         same = self.observer.effects
         observed = dict(accepted=1, receipts=1, outbound=0, billing=0, batches=0,

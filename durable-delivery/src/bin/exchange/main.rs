@@ -8,7 +8,7 @@ use openhealthhub_durable_delivery::{
     Error, EventData, Fault, Item, Lease, Ledger, Notice, Proof, State,
 };
 use openhealthhub_route_authorization::{self as ra, transport::Peer, Operation::*};
-use policy::{Actors, Adapter};
+use policy::{Actors, Adapter, Grant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, net::TcpListener};
@@ -100,7 +100,25 @@ impl Exchange {
             return Ok((200, Value::Null));
         }
         let b = self.actors.binding();
-        self.adapter.live("grant", b.route_id)?;
+        let grant = self
+            .adapter
+            .ask::<Grant>(json!({"op":"grant","id":b.route_id}))?;
+        match grant {
+            Grant::Ordinary(true) => self.actors.ordinary()?,
+            Grant::Ordinary(false) => return Err(404),
+            Grant::Historical(scope) => {
+                if !matches!(r.path.as_str(), "/v1/events" | "/v1/receipts") {
+                    return Err(404);
+                }
+                let prior = self.entries.get(&scope.original).ok_or(404u16)?;
+                if prior.proof.is_none()
+                    || self.db.status(&prior.item).map_err(storage)? != State::Acknowledged
+                {
+                    return Err(404);
+                }
+                self.actors.restrict(scope, &prior.item.event)?;
+            }
+        }
         match r.path.as_str() {
             "/v1/capabilities" => {
                 self.actors
@@ -270,7 +288,9 @@ impl Exchange {
         }
         self.adapter.send(json!({"op":operation,"id":id}))?;
         drop(guard);
-        let proof = self.adapter.answer::<Option<Proof>>()?.ok_or(503u16)?;
+        let response = self.adapter.answer::<Option<Proof>>()?;
+        self.control.check(self.revision)?;
+        let proof = response.ok_or(503u16)?;
         if entry.item.proof(proof.status).map_err(storage)? != proof {
             return Err(422);
         }

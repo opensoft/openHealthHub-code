@@ -1,6 +1,7 @@
 """Only verified opaque items cross the Rust adapter pipe."""
 from test_exchange import EVENT, RECEIPT, STATUS, READ, digest, request
 from test_administration import command
+from observer import effects
 
 
 class DeliveryAdapter:
@@ -10,6 +11,7 @@ class DeliveryAdapter:
         self.sends = self.lookups = 0
         self.fault = None
         self.accepted = set()
+        self.history = None
         self.query = None
         self.observed = False
 
@@ -19,6 +21,13 @@ class DeliveryAdapter:
         if op in ("read", "release"):
             return self.read_authority(op, id, request_id)
         if op == "grant":
+            if self.history:
+                withdrawal, published = self.history
+                if not self.peer("prior", event=withdrawal):
+                    return False
+                if id == self.binding["route_id"]:
+                    return dict(original=published["delivery_id"], withdrawal=withdrawal["delivery_id"])
+                return id == withdrawal["delivery_id"]
             if not (id == self.binding["route_id"] or current or id in self.accepted):
                 return False
             return self.rpc(authority=self.binding) is True
@@ -29,6 +38,8 @@ class DeliveryAdapter:
             projection = self.peer("source", mid=event["message_id"])
             return item if self.binding | projection == event else None
         if op == "dispatch":
+            if self.fault in ("source", "destination"):
+                self.revoke(self.fault)
             if self.sends or not self.fenced():
                 return None
             self.sends += 1
@@ -84,7 +95,10 @@ class Exchange:
         b.fault = fault
         b.sends = b.lookups = 0
         b.pending = dict(event=event, sequence=1 if event["change"]["type"] == "final" else 2)
-        b.fenced = lambda: (self.journal() == (current[0]+1, current[1]) and
+        revision = self.observe() if self.p.proc.poll() is None else None
+        b.revoke = lambda side: self.decide(side, "revoke")
+        b.fenced = lambda: (self.observe() == revision and revision["state"] == "active" and
+                            self.journal() == (current[0]+1, current[1]) and
                             self.ledger(0) == baseline)
         self.assertIs(b.peer("start", mid=event["message_id"]), True)
         accepted = False
@@ -94,6 +108,10 @@ class Exchange:
                 status, value = self.p.api("publisher", EVENT, event)
             except ConnectionRefusedError:
                 self.assertIsNotNone(self.p.proc.poll())
+                return False
+            if fault in ("source", "destination"):
+                self.assertEqual((status, value), (404, None))
+                self.assertEqual(self.journal(), (current[0]+1, current[1]))
                 return False
             if fault in ("lost", "unproven"):
                 self.assertEqual(status, 503)
@@ -109,7 +127,10 @@ class Exchange:
             if proof is None:
                 return False
             self.assertEqual(self.p.api("recipient", RECEIPT, proof), (204, None))
-            self.assertEqual(self.p.api("publisher", STATUS+key)[1]["state"], "acknowledged")
+            if fault == "history":
+                self.assertEqual(self.p.api("publisher", STATUS+key), (404, None))
+            else:
+                self.assertEqual(self.p.api("publisher", STATUS+key)[1]["state"], "acknowledged")
             self.assertEqual(self.journal(), (current[0]+1, current[1]+1))
             b.accepted.add(key)
             accepted = True
@@ -117,6 +138,27 @@ class Exchange:
         finally:
             b.pending = None
             self.assertEqual(b.peer("finish", accepted=accepted), int(accepted))
+            if accepted:
+                self.assertTrue(effects(baseline, self.ledger(0)))
+
+    def end_link(self):
+        self.assertIs(self.b.peer("end_link"), True)
+
+    def withdraw(self, visit, **args):
+        result = self.b.peer("withdraw", visit=visit, **args)
+        return self.b.binding | result if result else None
+
+    def allow_history(self, event, published):
+        self.assertIn(published["delivery_id"], self.b.accepted)
+        self.assertIs(self.b.peer("authorize_history", event=event, published=published), True)
+        self.b.history = (event, published)
+
+    def history_proof(self):
+        result = self.b.call("grant", self.b.binding["route_id"])
+        return result if type(result) is dict else None
+
+    def submitted_advice(self, prior):
+        return self.b.peer("submitted", revision=prior["revision"])
 
     def deliver(self, event, fault=None):
         self.assertIs(self.attempt(event, fault), True)

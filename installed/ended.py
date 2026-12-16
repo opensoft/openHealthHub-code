@@ -1,0 +1,87 @@
+"""Private installed historical authority for an exact, confirmed prior publication."""
+from uuid import uuid4
+
+import frappe
+
+from fixture import check
+from observer import same_versions
+
+
+class Ended:
+    permit = None
+
+    def end_link(self):
+        peer = self.peer
+        event = str(uuid4())
+        args = dict(uid=peer.uid, event=event, reason="peer_request")
+        check(self.endpoint.post("revoke", args) == event)
+        frappe.db.rollback()
+        try:
+            check(self.channel.authorize() == "paused")
+        finally:
+            frappe.db.rollback()
+        return True
+
+    def enable_history(self):
+        peer = self.peer
+        link = peer.cfg["links"][peer.uid]
+        link["historical_withdrawals"] = True
+        peer.configure()
+        check(self.channel.authorize() == "revoked")
+        frappe.db.rollback()
+        return True
+
+    def withdraw(self, visit, permitted, wrong=False):
+        check(self.peer.role == "chart")
+        encounter = self.encounters[visit]
+        points = [dict(resource_type="Encounter", id=encounter, version=1),
+                  dict(resource_type="Condition", id=encounter+"-DX", version=2 if wrong else 1)]
+        fields = dict(encounter=encounter, event=str(uuid4()), targets=points)
+        mid = self.endpoint.post("withdraw", fields, denied=wrong or not permitted)
+        return self.source(mid) if mid else None
+
+    def authorize_history(self, event, published):
+        check(self.permit is None and published["change"]["type"] == "final")
+        check(event["change"]["type"] == "withdrawal")
+        check(event["encounter_ref"] == published["encounter_ref"])
+        check(same_versions(published["change"]["targets"], event["change"]["targets"]))
+        check(self.peer.authority(published, historical=True))
+        if self.peer.role == "chart":
+            verified = self.source(event["message_id"])
+            check(all(event[key] == value for key, value in verified.items()))
+        else:
+            check(self.publication and self.publication[0] == published)
+        self.permit = (event, published)
+        return self.prior(event)
+
+    def prior(self, event):
+        if not self.permit or self.permit[0] != event or not self.peer.authority(event, historical=True):
+            return False
+        published = self.permit[1]
+        frappe.db.rollback()
+        try:
+            frappe.db.sql("START TRANSACTION READ ONLY")
+            if self.peer.role == "chart":
+                rows = frappe.db.sql("""SELECT status FROM ehr_outbox
+                    WHERE pair=%s AND scope=%s AND source_event=%s AND message_id=%s
+                    AND envelope IS NULL AND accepted IS NOT NULL""",
+                    (self.peer.gate.pair_id(self.peer.cfg), self.channel.scope,
+                     published["source_event_id"], published["message_id"]))
+                return rows == (("accepted",),)
+            bound = self.publication[1]
+            rows = frappe.db.sql("""SELECT content FROM ehr_receipts
+                WHERE issuer=%s AND event=%s AND accepted IS NOT NULL""", bound[:2])
+            return rows == ((bound[2],),)
+        finally:
+            frappe.db.rollback()
+
+    def submitted(self, revision):
+        # Ask the real practice's advisory policy about this saved review.
+        # Never create a claim or mark any case as submitted.
+        api = self.peer.module("ehr_site")
+        reader = api.Receiver(self.channel, api.SiteLedger(),
+                              authorize_review=lambda scope: scope == self.channel.scope)
+        try:
+            return reader.review_action(revision, submitted=True)
+        finally:
+            frappe.db.rollback()

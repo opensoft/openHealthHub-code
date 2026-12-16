@@ -15,6 +15,7 @@ from screen_cases import InstalledScreen
 from test_activation import Activation
 from test_delivery import Delivery
 from test_review import Review
+from test_withdrawal import Withdrawal
 from handoff import DeliveryAdapter, Exchange
 from test_administration import command
 from test_exchange import uid
@@ -66,7 +67,7 @@ class Adapter(DeliveryAdapter):
                     change=dict(type="final", targets=[dict(kind="Encounter", ref=ref, version=1)]))
 
 
-class Installed(Activation, Delivery, Review, Exchange, unittest.TestCase):
+class Installed(Activation, Delivery, Review, Withdrawal, Exchange, unittest.TestCase):
     ui = InstalledScreen.ui
     screen = InstalledScreen.screen
     login = InstalledScreen.login
@@ -83,7 +84,7 @@ class Installed(Activation, Delivery, Review, Exchange, unittest.TestCase):
 
     def setUp(self):
         self.c = c = self.controller
-        self.bindings = bindings = rpc(bindings=True)
+        self.bindings = bindings = rpc(bindings=self._testMethodName)
         self.p, self.q = (self.start(binding) for binding in bindings[:2])
         self.assertNotEqual(self.p.schema, self.q.schema)
         self.b = self.p.adapter

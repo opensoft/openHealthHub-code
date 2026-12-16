@@ -9,6 +9,7 @@ from frappe.utils.password import decrypt
 
 from fixture import check
 from fresh import Fresh
+from ended import Ended
 from observer import confirmed, opaque
 from siteio import Endpoint, packet
 
@@ -32,9 +33,10 @@ def snapshot(encounter):
                                period=dict(start="2026-12-12T10:00:00Z")))
 
 
-class Transactions(Fresh):
+class Transactions(Fresh, Ended):
     def __init__(self, peer):
         self.peer = peer
+        self.publication = None
         self.endpoint = Endpoint(peer)
         self.channel = peer.module("ehr_transport").channel(peer.cfg, peer.uid, "2.0", dispatching=True)
         self.wire = peer.module("ehr_wire")
@@ -124,7 +126,9 @@ class Transactions(Fresh):
         # commit a staged transition. Read only independently committed rows.
         peer = self.peer
         channel = self.channel
-        check(peer.role == "practice" and peer.authority(event))
+        history = event["change"]["type"] == "withdrawal"
+        check(peer.role == "practice")
+        check(self.prior(event) if history else peer.authority(event))
         msg = channel.unpack("notify", packet(self.endpoint.packet))
         match = self.project(msg)
         check(all(event[key] == value for key, value in match.items()))
@@ -138,11 +142,16 @@ class Transactions(Fresh):
             pending = sql("SELECT 1 FROM ehr_pending_deliveries WHERE issuer=%s AND event=%s", bound[:2])
             expired = sql("SELECT 1 FROM ehr_expired_corrections WHERE issuer=%s AND event=%s", bound[:2])
             staged = sql("SELECT 1 FROM ehr_staged WHERE pair=%s", (peer.gate.pair_id(peer.cfg),))
-            ok = confirmed(bound, signed, data, pending=bool(pending), expired=bool(expired),
-                           staged=bool(staged), exact=channel.authorize() == "active")
+            ok = confirmed(bound, signed, data, change=match["change"],
+                           pending=bool(pending), expired=bool(expired),
+                           staged=bool(staged), exact=channel.authorize() == ("revoked" if history else "active"))
+            if ok and signed["action"] == "read_final_facts":
+                self.publication = (event, bound)
             return signed["action"] if ok else None
 
     def handle(self, action, data):
+        if action in ("end_link", "enable_history", "withdraw", "authorize_history", "prior", "submitted"):
+            return getattr(self, action)(**data)
         if action in ("begin_review", "read", "current", "disturb", "history", "status"):
             return getattr(self, action)(**data)
         if action == "ledger":

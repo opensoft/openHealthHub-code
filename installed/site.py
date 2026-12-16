@@ -176,7 +176,7 @@ class Peer:
                     **{key: os.readlink("/proc/self/ns/"+ns) for key, ns in
                        (("network", "net"), ("pid", "pid"), ("mount", "mnt"), ("ipc", "ipc"))})
 
-    def authority(self, binding):
+    def authority(self, binding, *, historical=False):
         cfg = self.cfg
         if (cfg != json.loads(self.path.read_text())["ehr_exchange"]
                 or (cfg["tenant"], cfg["chart"], cfg["practice"], self.uid, "billing",
@@ -196,7 +196,11 @@ class Peer:
                     or frappe.db.sql("SELECT 1 FROM ehr_staged WHERE pair=%s", (pair,))):
                 return False
             channel = self.module("ehr_transport").channel(cfg, self.uid, "2.0", dispatching=True)
-            return channel.pin == FACTS and channel.authorize() == "active"
+            if historical and not frappe.db.sql(
+                    "SELECT 1 FROM ehr_revoked WHERE pair=%s AND uid=%s", (pair, self.uid)):
+                return False
+            expected = "revoked" if historical else "active"
+            return channel.pin == FACTS and channel.authorize() == expected
         finally:
             frappe.db.rollback()
 
@@ -229,7 +233,7 @@ def main():
         frames = []
         while trace:
             path = Path(trace.tb_frame.f_code.co_filename)
-            if path.name in ("site.py", "committed.py", "siteio.py", "fresh.py") and path.parent == Path("/tmp/source"):
+            if path.name in ("site.py", "committed.py", "siteio.py", "fresh.py", "ended.py") and path.parent == Path("/tmp/source"):
                 frames.append((path.stem, trace.tb_lineno))
             trace = trace.tb_next
         name, line = frames[-1] if frames else ("site", 0)

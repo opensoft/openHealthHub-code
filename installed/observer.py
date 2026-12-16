@@ -12,27 +12,29 @@ def opaque(key, kind, value):
     return str(UUID(bytes=digest[:16], version=4))
 
 
-def settled(outcome):
+def settled(outcome, change):
     if not isinstance(outcome, dict):
         return False
-    if outcome == {"action": "read_final_facts"}:
-        return True
+    if change is None or change.get("type") == "final":
+        return outcome == {"action": "read_final_facts"}
     count = outcome.get("count")
     if type(count) is not int or count < 1:
         return False
-    if outcome == {"action": "read_corrected_facts", "count": count}:
-        return True
-    return (outcome.get("reconcile") is False and
+    if change.get("type") == "correction":
+        return (outcome == {"action": "read_corrected_facts", "count": count}
+                and count == len(change["previous"]) == len(change["targets"]))
+    return (change.get("type") == "withdrawal" and count == len(change["targets"])
+            and outcome.get("reconcile") is False and
             outcome == {"action": "review_withdrawal", "reason": "withdrawn",
                         "count": count, "reconcile": False})
 
 
-def confirmed(bound, outcome, rows, *, pending, expired, staged, exact):
+def confirmed(bound, outcome, rows, *, pending, expired, staged, exact, change=None):
     if (pending is not False or expired is not False or staged is not False
-            or exact is not True or len(rows) != 1 or not settled(outcome)):
+            or exact is not True or len(rows) != 1 or not settled(outcome, change)):
         return False
     row = rows[0]
-    if len(row) != 5 or tuple(row[:3]) != bound or row[3] != outcome or not settled(row[3]):
+    if len(row) != 5 or tuple(row[:3]) != bound or row[3] != outcome or not settled(row[3], change):
         return False
     try:
         return datetime.fromisoformat(row[4]).utcoffset() is not None
@@ -56,3 +58,13 @@ def first_attempt(expected, rows, now):
         return False
     mid, status, attempts, due = rows[0]
     return mid == expected and status == "ready" and attempts == 0 and due <= now
+
+
+def effects(before, after):
+    delta = {"accepted": 1, "receipts": 1, "outbound": -1,
+             "billing": 0, "batches": 0, "events": 0, "deliveries": 0,
+             "encounters": 0, "evidence": 0}
+    return (before.keys() == after.keys() == delta.keys()
+            and all(type(value) is int and value >= 0
+                    for row in (before, after) for value in row.values())
+            and all(after[k] == before[k] + v for k, v in delta.items()))

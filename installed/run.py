@@ -18,9 +18,12 @@ import screen_run as browser
 from inputs import (FACTS, LINK, MAPPING, PACKAGES, IMAGE, LAYERS,
                     check_sites, package, require, verify_package)
 
+from abandon import interruption, verify as verify_abandonment
+
 CASES = {"test_activation", "test_foreign_relationship", "test_current_eligibility",
          "test_atomic_final", "test_lost_reply", "test_y_unproven", "test_z_no_shortcut",
-         "test_current_facts", "test_stopped_read", "test_grant_ends", "test_x_missing_predecessor"}
+         "test_current_facts", "test_stopped_read", "test_grant_ends", "test_x_missing_predecessor",
+         "test_outage", "test_za_stop_destination", "test_zb_stop_source", "test_zz_historical"}
 ROLES = ("chart", "practice")
 WEB = [*launcher.WEB, "--network=none"]
 GATE = b64encode(launcher.gate().encode()).decode()
@@ -64,7 +67,7 @@ def receive(proc, seconds=180):
             return result
         require(set(result) == {"file", "fault"})
         stage = result.get("file")
-        require(stage in ("site", "committed", "siteio", "fresh"))
+        require(stage in ("site", "committed", "siteio", "fresh", "ended"))
         raise Failure(stage, int(result["fault"]))
     return result
 
@@ -96,7 +99,7 @@ def send_all(sites, action, bodies):
 
 def install(active, label, packages):
     pairs = agreements(active, label)
-    files = upload("site.py", "inputs.py", "committed.py", "siteio.py", "observer.py", "fresh.py")
+    files = upload("site.py", "inputs.py", "committed.py", "siteio.py", "observer.py", "fresh.py", "ended.py")
     files["fixture.py"] = launcher.upload([launcher.HERE/"site.py"])["site.py"]
     files["retention.py"] = GATE
     sites = []
@@ -162,6 +165,15 @@ class Handoff:
     def handle(self, index, operation, **data):
         require(type(index) is int and index in (0, 2))
         source, practice = self.sites[2*index:2*index+2]
+        if operation in ("end_link", "enable_history", "authorize_history", "prior"):
+            votes = [self.call(peer, operation, **data) for peer in (source, practice)]
+            return all(vote is True for vote in votes)
+        if operation == "submitted":
+            return self.call(practice, operation, **data)
+        if operation == "withdraw":
+            if data["permitted"]:
+                require(self.handle(index, "enable_history"))
+            return self.call(source, operation, **data)
         if operation == "begin_review":
             require(index not in self.reads)
             query = self.call(practice, operation, **data)
@@ -233,8 +245,16 @@ def relay(hub, admin, client, name, bindings, sites):
             launcher.send(hub, handoff.handle(**request))
         elif set(request) == {"authority"}:
             launcher.send(hub, authority(sites, bindings, request["authority"]))
-        elif request == {"bindings": True}:
-            launcher.send(hub, bindings)
+        elif set(request) == {"bindings"}:
+            require(not handoff.frames and not handoff.reads)
+            case = request["bindings"]
+            require(case in CASES and case not in passed)
+            if case.startswith(("test_za_", "test_zb_", "test_zz_")):
+                handoff = Handoff(sites[2:4]+sites[:2]+sites[4:])
+                launcher.send(hub, [bindings[1], bindings[0], bindings[2]])
+            else:
+                handoff = Handoff(sites)
+                launcher.send(hub, bindings)
         else:
             browser.site_request(admin, hub, request)
     require(not handoff.frames and not handoff.reads)
@@ -258,7 +278,8 @@ def qualify(active, label, sites, bindings):
     require(len(sites) == 6 and all(site.poll() is None for site in sites))
     tests = launcher.upload([launcher.HERE/name for name in
                              ("controller.py", "scenarios.py", "inspection.py")])
-    tests.update(upload("test_activation.py", "test_delivery.py", "test_review.py", "control.py", "handoff.py"))
+    tests.update(upload("test_activation.py", "test_delivery.py", "test_review.py", "control.py", "handoff.py",
+                        "test_withdrawal.py", "observer.py"))
     tests["screen_cases.py"] = b64encode(browser.browser_files()[0]).decode()
     participant = upload("client.py", "session.py", "transport.py", folder=CODE/"participant")
     tests.update({"participant/"+key: val for key, val in participant.items()})
@@ -289,6 +310,7 @@ def qualify(active, label, sites, bindings):
 def main(peers):
     label = "ohh-010-"+uuid4().hex
     packages = inputs(peers)
+    verify_abandonment(launcher, WEB, GATE)
     with pool() as active:
         sites, bindings = install(active, label, packages)
         passed = qualify(active, label, sites, bindings)

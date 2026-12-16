@@ -72,15 +72,19 @@ class Endpoint:
         for server in (web, origin):
             threading.Thread(target=server.serve_forever, daemon=True).start()
 
-    def post(self, method, fields, *, integration=False):
+    def post(self, method, fields, *, integration=False, denied=False):
         peer = self.peer
         headers = {"Host": peer.site, "Accept": "application/json",
                    "Authorization": "token "+(peer.integration if integration else peer.operator)}
-        url = "http://127.0.0.1:17900/api/method/"+peer.app+".ehr_site."+method
+        module = ".ehr_links." if method == "revoke" else ".ehr_site."
+        url = "http://127.0.0.1:17900/api/method/"+peer.app+module+method
         with requests.Session() as client:
             client.trust_env = False
             response = client.post(url, headers=headers, json=fields, timeout=(2, 16),
                                    allow_redirects=False)
+        if denied:
+            check(response.status_code >= 400 and response.json().get("exc_type") == "Refused")
+            return None
         if method == "review" and response.status_code >= 400:
             check(response.json().get("exc_type") == "Refused")
             return None
