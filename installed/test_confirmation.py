@@ -36,6 +36,15 @@ class Confirmation(unittest.TestCase):
         for rows in ([], [self.record]*2):
             self.assertIs(self.valid(rows), False)
 
+    def test_scoped_projection(self):
+        project = self.observer.opaque
+        value = project("a"*64, "Condition", "SYN-reference")
+        self.assertNotIn("SYN", value)
+        self.assertEqual(value, project("a"*64, "Condition", "SYN-reference"))
+        self.assertNotEqual(value, project("a"*64, "Encounter", "SYN-reference"))
+        self.assertNotEqual(value, project("b"*64, "Condition", "SYN-reference"))
+        self.assertNotEqual(value, project("a"*64, "Condition", "SYN-other"))
+
     def test_wrong_identity(self):
         for n in range(3):
             row = list(self.record)
