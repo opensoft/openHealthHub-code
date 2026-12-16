@@ -128,7 +128,7 @@ def active_change(bundle, entry):
         marker = machine.snapshot()["exchange/owner"]
         with machine.start() as child:
             check(target.read(child)["result"] == "ready", "missing service")
-            machine.view("p=root/'exchange/data/"+entry+"'\np.write_bytes(b'# unowned')\nout(True)")
+            machine.view("p=root/'exchange/"+entry+"'\np.write_bytes(b'# unowned')\nout(True)")
             check(target.stop_client(child, 35) == 1, "adopted foreign state")
             check(child.stdout.read() == b'{"error":"ownership"}\n', "unverified change")
         after = machine.snapshot()
@@ -139,7 +139,7 @@ def active_change(bundle, entry):
 
 def conflicts(bundle):
     reject_mount(bundle)
-    for entry in ("base/other", "postgresql.conf"):
+    for entry in ("data/base/other", "data/postgresql.conf", "journal/witness.new", "journal/checkpoint"):
         active_change(bundle, entry)
     with target.private(*bundle, drill.dependencies()) as machine:
         machine.provision(binding())

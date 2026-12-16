@@ -146,6 +146,25 @@ class Publication(unittest.TestCase):
         with patch.object(service, "checked", return_value=b"base/5/16389|24576\n"):
             self.assertEqual(service.overflow_map(), {"base/5/16389_fsm": 24576})
 
+    def test_foreign_journal_entries(self):
+        self.initialized()
+        self.owner.publish("installed")
+        prior = (self.home/"owner").read_bytes()
+        for name in ("witness.new", "checkpoint.staged", "pending", "checkpoint",
+                     "restored", "pending.new", "checkpoint.new", "restored.new"):
+            path = self.home/"journal"/name
+            with self.subTest(name=name):
+                try:
+                    with patch.object(service, "supervise", side_effect=lambda *_: path.write_bytes(b"foreign")), \
+                            self.assertRaises(seal.Refusal):
+                        self.advance("start")
+                    with self.assertRaises(seal.Refusal):
+                        self.advance("remove")
+                    self.assertTrue(path.is_file())
+                finally:
+                    path.unlink(missing_ok=True)
+                    (self.home/"owner").write_bytes(prior)
+
     def test_unrelated_data_during_session(self):
         self.altered_session("data/base/other")
 
