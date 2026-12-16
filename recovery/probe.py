@@ -15,8 +15,11 @@ import uuid
 RUNNER = Path("/suite/recovery")
 ROLES = ("editor", "source", "destination", "approver", "operator", "worker", "auditor", "direct",
          "pause")
-PSQL = ("psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-h", "/tmp/socket", "-d", "postgres")
-ARGS = ("-o", "-k /tmp/socket -h '' -c log_min_messages=fatal "
+PRIVATE = Path(__file__).absolute().parent
+DATA = PRIVATE / "data"
+SOCKET = PRIVATE / "socket"
+PSQL = ("psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-h", str(SOCKET), "-d", "postgres")
+ARGS = ("-o", f"-k {SOCKET} -h '' -c log_min_messages=fatal "
         "-c log_min_error_statement=panic -c shared_buffers=16MB", "-l", "/dev/null")
 
 
@@ -31,13 +34,15 @@ def execute(*args):
 
 def pg(verb):
     options = ARGS if verb == "start" else ("-m", "fast")
-    execute("pg_ctl", "-D", "/tmp/data", *options, "-w", verb)
+    execute("pg_ctl", "-D", DATA, *options, "-w", verb)
 
 
 def database():
     os.umask(0o077)
-    Path("/tmp/socket").mkdir(mode=0o700)
-    execute("initdb", "-D", "/tmp/data", "--auth-local=peer", "--auth-host=reject",
+    check(PRIVATE.resolve() == PRIVATE and PRIVATE.stat().st_uid == os.geteuid())
+    check(PRIVATE.stat().st_mode & 0o777 == 0o700)
+    SOCKET.mkdir(mode=0o700)
+    execute("initdb", "-D", DATA, "--auth-local=peer", "--auth-host=reject",
             "--no-locale", "-E", "UTF8")
     pg("start")
 
@@ -99,9 +104,9 @@ class Service:
         self.binding = binding
         self.proc = None
         self.keys = {name: list(secrets.token_bytes(32)) for name in ROLES}
-        self.boot = dict(binding=binding, secret=list(secrets.token_bytes(32)), principals=self.keys)
+        self.boot = {"binding": binding, "secret": list(secrets.token_bytes(32)), "principals": self.keys}
         self.unavailable = None
-        self.folder = tempfile.TemporaryDirectory(dir="/tmp")
+        self.folder = tempfile.TemporaryDirectory(dir=PRIVATE)
         self.origin = Path.cwd()
         os.chdir(self.folder.name)
 
@@ -170,12 +175,12 @@ class Service:
         return hmac.digest(bytes(self.boot["secret"]), material, "sha256")
 
     def envelope(self, actor, op, **kwargs):
-        payload = encoded(dict(generation=self.generation, revision=self.revision,
-                               challenge=self.challenge, command=dict(op=op, **kwargs)))
-        return dict(payload=payload.decode(), signature=signature(self.credential(actor), payload),
-                    current=[signature(self.credential(k), b"current/" + payload)
-                             if k != self.unavailable else ""
-                             for k in ("source", "destination", "pause")])
+        payload = encoded({"generation": self.generation, "revision": self.revision,
+                           "challenge": self.challenge, "command": {"op": op, **kwargs}})
+        current = [signature(self.credential(k), b"current/" + payload)
+                   if k != self.unavailable else "" for k in ("source", "destination", "pause")]
+        return {"payload": payload.decode(), "signature": signature(self.credential(actor), payload),
+                "current": current}
 
     def submit(self, actor, op, **kwargs):
         send(self.proc, self.envelope(actor, op, **kwargs))

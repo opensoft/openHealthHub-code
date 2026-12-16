@@ -7,13 +7,13 @@ import subprocess
 import sys
 import time
 
-from probe import Service, database, new_route, check
+from probe import DATA, PRIVATE, Service, database, new_route, check
 
 
 def abandon():
     subprocess.run([sys.executable, "-IB", "/retention.py"], check=True, stdout=subprocess.DEVNULL)
     database()
-    parent = Path.cwd()
+    parent = PRIVATE
     ready = parent / "ready"
     child = os.fork()
     if child == 0:
@@ -35,10 +35,10 @@ def abandon():
     os.kill(child, signal.SIGKILL)
     check(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == -signal.SIGKILL)
     working = Path(ready.read_text())
-    check(working.parent == Path("/tmp"))
+    check(working.resolve() == working and working.parent == PRIVATE)
     check((working / "checkpoint").read_bytes() == (working / "restored").read_bytes())
     check((working / "witness").stat().st_size > 0)
-    check(Path("/tmp/data/PG_VERSION").is_file())
+    check((DATA / "PG_VERSION").is_file())
     print(json.dumps({"abandoned": True}), flush=True)
     time.sleep(50)
     raise SystemExit("recovery watchdog absent")

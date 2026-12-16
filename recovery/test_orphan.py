@@ -25,7 +25,7 @@ class Orphan(unittest.TestCase):
             launcher.removed(name)
         self.assertEqual(observed.returncode, 137)
         self.assertTrue(19 <= time.monotonic()-started < 50)
-        self.assertEqual(observed.stdout == b'{"abandoned": true}\n', True)
+        self.assertEqual(observed.stdout, b'{"abandoned": true}\n')
         self.assertFalse(observed.stderr)
         self.assertFalse(launcher.listed(name))
 

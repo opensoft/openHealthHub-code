@@ -1,5 +1,8 @@
 """Installed process-boundary qualification on synthetic sites only."""
+import json
+import os
 from pathlib import Path
+import selectors
 import sys
 import time
 from uuid import uuid4
@@ -15,12 +18,35 @@ from installed_history import InstalledHistory
 from schedule import await_ready
 
 
+class RecoveryRelay(sites.Handoff):
+    @staticmethod
+    def call(site, action, **data):
+        if action != "sweep":
+            return sites.Handoff.call(site, action, **data)
+        sites.launcher.send(site, {"action": "sweep"})
+        deadline = time.monotonic()+20
+        limit = 4_194_304
+        frame = bytearray()
+        while len(frame) < limit:
+            sites.launcher.wait(site.stdout, selectors.EVENT_READ, deadline)
+            part = os.read(site.stdout.fileno(), min(65536, limit-len(frame)))
+            sites.require(part)
+            frame.extend(part)
+            if frame.endswith(b"\n"):
+                rows = json.loads(frame)
+                sites.require(isinstance(rows, list))
+                return rows
+        raise RuntimeError("excessive backlog")
+
+
 class Runbook:
     def __init__(self, peers, binding, hub):
         self.hub = hub
         self.peers = peers
         self.binding = binding
-        self.relay = sites.Handoff(peers)
+        self.relay = RecoveryRelay(peers)
+        self.held = []
+        self.uncertain = {}
         self.settled = []
         self.used = []
         self.waiting = {}
@@ -28,7 +54,14 @@ class Runbook:
         self.compared = None
 
     def worker_loss(self, task):
+        # The native sender owns the head row. Lose the worker while
+        # that sender awaits its answer, without forwarding to the practice.
+        mid = task["event"]["message_id"]
+        sites.require(self.relay.handle(0, "start", mid=mid) is True)
         self.lease = self.request("assign", task=task, stop=True)
+        self.uncertain[mid] = self.lease
+        sites.require(self.relay.handle(0, "finish", accepted=False) == 0)
+        self.waiting[mid] = 1
 
     def unresolved(self, task):
         sites.require(self.request("unresolved", delivery=task["event"]["delivery_id"]) is True)
@@ -38,21 +71,23 @@ class Runbook:
 
         def observe(budget):
             start = time.monotonic()
-            sites.launcher.send(source, dict(action="due", mid=mid, attempt=attempt))
+            sites.launcher.send(source, {"action": "due", "mid": mid, "attempt": attempt})
             return sites.receive(source, min(20, max(0, budget-time.monotonic()+start)))
 
         await_ready(observe, attempt=attempt)
 
     def retry(self, task):
         event = task["event"]
-        sites.require(self.lease["delivery"] == event["delivery_id"])
+        lease = self.uncertain.get(event["message_id"], self.lease)
+        sites.require(lease["delivery"] == event["delivery_id"])
         time.sleep(30.1)
         sites.require(self.relay.call(self.peers[1], "absent", event=event) is True)
-        delay = self.request("absent", lease=self.lease)
-        attempt = self.lease["attempt"]
+        delay = self.request("absent", lease=lease)
+        attempt = lease["attempt"]
         sites.require(attempt in (1, 2) and delay == 2**attempt)
         time.sleep(delay)
         mid = event["message_id"]
+        self.uncertain.pop(mid, None)
         if mid in self.waiting:
             self.wait_source(mid, self.waiting[mid])
         sites.require(self.sweep().count(task) == 1)
@@ -78,8 +113,8 @@ class Runbook:
         practice = self.peers[1]
         stop = {"restore": "after", "fence": "ordinary"}.get(boundary, boundary)
         frame = self.relay.frames[0]
-        sites.launcher.send(practice, dict(action="crash_receive", frame=frame,
-                                           boundary=stop, event=event))
+        sites.launcher.send(practice, {"action": "crash_receive", "frame": frame,
+                                      "boundary": stop, "event": event})
         result = sites.receive(practice, 6)
         if stop == "before":
             sites.require(result == "stopped")
@@ -109,6 +144,7 @@ class Runbook:
         if not self.forward(event, boundary, path):
             sites.require(self.relay.call(self.peers[1], "absent", event=event) is True)
             sites.require(self.relay.handle(0, "finish", accepted=False) == 0)
+            self.uncertain[mid] = self.lease
             self.waiting[mid] = self.waiting.get(mid, 0)+1
             return "refused" if boundary == "fence" else "absent"
         if boundary == "restore":
@@ -163,16 +199,25 @@ class Runbook:
         sites.require(outcome["diagnosis_count"] == 1)
         return nonce
 
+    def hold(self, task):
+        sites.require(self.request("hold", delivery=task["event"]["delivery_id"]) == "ok")
+        self.held.append(task)
+
+    def blocked(self, task):
+        return self.request("blocked", delivery=task["event"]["delivery_id"])
+
     def observe_peers(self):
-        source, practice = (self.relay.call(p, "observe", tasks=self.settled) for p in self.peers[:2])
+        source, practice = (self.relay.call(p, "observe", tasks=self.settled, held=self.held)
+                            for p in self.peers[:2])
         sites.require(source["receipts"] == practice and len(practice) == len(self.settled))
         sites.require(sorted(source["reads"]) == sorted(self.used))
-        return encoded([self.settled, practice, sorted(source["reads"])])
+        return encoded([self.settled, self.held, practice, sorted(source["reads"])])
 
     def compare(self, mismatch=False):
         self.compared = None
         observed = self.observe_peers()
-        result = self.request("compare", tasks=self.settled, reads=self.used, mismatch=mismatch)
+        result = self.request("compare", tasks=self.settled, held=self.held,
+                              reads=self.used, mismatch=mismatch)
         if result == "ok":
             self.compared = observed
         return result

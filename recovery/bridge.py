@@ -69,6 +69,24 @@ class Installed(Service):
         check(result["result"] == "ok")
         return result
 
+    def select_sender(self, delivery, sender):
+        check(sender in ("direct", "hub"))
+        direct = sender == "direct"
+        self.denied("worker" if direct else "direct", "acquire", delivery=delivery)
+        if not direct:
+            return None
+        lease = self.ok("direct", "acquire", delivery=delivery)["lease"]
+        self.ok("direct", "dispatch", lease=lease)
+        return lease
+
+    def compare(self, tasks, reads, mismatch, held):
+        proofs = [receipt(task) for task in tasks]
+        if mismatch:
+            proofs.pop()
+        stopped = [task["event"]["delivery_id"] for task in held]
+        return self.call("operator", "compare", intents=tasks+held, receipts=proofs,
+                         consumed=reads, held=stopped)["result"]
+
     def control(self, action, fields):
         if action == "fence":
             return self.ok("operator", "fence", **fields)["path"]
@@ -76,21 +94,13 @@ class Installed(Service):
             self.restart()
             return self.status()["path"]
         if action == "sender":
-            delivery = fields["delivery"]
-            direct = fields["sender"] == "direct"
-            self.denied("worker" if direct else "direct", "acquire", delivery=delivery)
-            if not direct:
-                return None
-            lease = self.ok("direct", "acquire", delivery=delivery)["lease"]
-            self.ok("direct", "dispatch", lease=lease)
-            return lease
+            return self.select_sender(**fields)
         if action == "compare":
-            tasks = fields["tasks"]
-            proofs = [receipt(task) for task in tasks]
-            if fields["mismatch"]:
-                proofs.pop()
-            return self.call("operator", "compare", intents=tasks, receipts=proofs,
-                             consumed=fields["reads"], held=[])["result"]
+            return self.compare(**fields)
+        if action == "hold":
+            return self.ok("operator", "hold", **fields)["result"]
+        if action == "blocked":
+            return self.call("direct", "acquire", **fields)["result"]
         if action == "consume":
             return self.call("destination", "consume", **fields)["result"]
         if action == "invalidate":

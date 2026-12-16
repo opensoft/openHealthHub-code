@@ -111,7 +111,7 @@ fn rebuild(
 impl Journal {
     pub fn connect(boot: &Boot, initialize: bool) -> Result<Self> {
         let mut db = Client::connect(
-            "host=/tmp/socket user=nobody dbname=postgres connect_timeout=3",
+            "host=/tmp/source/socket user=nobody dbname=postgres connect_timeout=3",
             NoTls,
         )?;
         db.batch_execute("SET search_path=pg_catalog,public; SET lock_timeout='4s'; SET statement_timeout='6s'; SET synchronous_commit=on;")?;

@@ -90,7 +90,7 @@ impl State {
             .find(|j| j.item.event.encounter_ref == item.event.encounter_ref);
         match prior {
             None => item.sequence == 1 && matches!(item.event.change, Notice::Final { .. }),
-            Some(job) => !job.held && job.proof.is_some() && item.follows(&job.item) == Ok(true),
+            Some(job) => !job.held && item.follows(&job.item) == Ok(true),
         }
     }
     // Only a fresh destination proof may recover a sent item across a
@@ -131,14 +131,21 @@ impl State {
         {
             return Outcome::denied();
         }
-        let Some(job) = self
+        let Some(index) = self
             .jobs
-            .iter_mut()
-            .find(|j| j.item.event.delivery_id == id)
+            .iter()
+            .position(|j| j.item.event.delivery_id == id)
         else {
             return Outcome::denied();
         };
-        job.claim(self.generation, now)
+        let encounter = self.jobs[index].item.event.encounter_ref;
+        if self.jobs[..index]
+            .iter()
+            .any(|j| j.item.event.encounter_ref == encounter && (j.held || j.proof.is_none()))
+        {
+            return Outcome::denied();
+        }
+        self.jobs[index].claim(self.generation, now)
     }
 
     fn use_lease(

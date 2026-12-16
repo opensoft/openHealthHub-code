@@ -13,7 +13,7 @@ use std::fs;
 use uuid::Uuid;
 use workers::Lease;
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Draft {},

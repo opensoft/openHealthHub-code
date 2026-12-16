@@ -40,7 +40,7 @@ pub struct Envelope {
     current: [String; 3],
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
     generation: u64,
@@ -102,6 +102,10 @@ impl Boot {
         let frame = e.payload.as_bytes();
         let req: Request = serde_json::from_slice(frame).ok()?;
         if frame.len() > 65536 && !matches!(req.command, Command::Compare { .. }) {
+            return None;
+        }
+        let observed: serde_json::Value = serde_json::from_slice(frame).ok()?;
+        if serde_json::to_value(&req).ok()? != observed {
             return None;
         }
         if req.challenge != challenge

@@ -23,7 +23,7 @@ class Lifetime(unittest.TestCase):
         time.sleep(max(0, start+240.1-time.monotonic()))
         peer.restart()
         self.assertEqual(peer.status()["path"], "paused")
-        self.assertEqual(peer.status()["retired"], True)
+        self.assertTrue(peer.status()["retired"])
         peer.denied("operator", "restore")
         peer.denied("source", "admit", item=item(peer.binding))
         self.assertEqual(peer.status()["jobs"], 0)

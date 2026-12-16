@@ -44,6 +44,6 @@ try:
     result = Results()
     suite.run(result)
     probe.check(not result.skipped and not result.unexpectedSuccesses and not result.expectedFailures)
-    print(json.dumps(dict(count=result.testsRun, failed=result.failed)))
+    print(json.dumps({"count": result.testsRun, "failed": result.failed}))
 finally:
     probe.pg("stop")

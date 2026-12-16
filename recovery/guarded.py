@@ -56,7 +56,7 @@ def sweep(tx):
                    "AND envelope IS NOT NULL ORDER BY seq",
                    (tx.peer.gate.pair_id(tx.peer.cfg),))
     events = [tx.source(mid) for mid, in rows]
-    return [dict(event=event, sequence=position(tx, event)) for event in events]
+    return [{"event": event, "sequence": position(tx, event)} for event in events]
 
 
 def interrupt_receiver(tx, frame, boundary):
@@ -152,16 +152,32 @@ def retry_dispatch(tx, mid, attempt):
         frappe.destroy()
 
 
-def observation(tx, tasks):
+def check_holds(tx, held):
+    for job in held:
+        event = job["event"]
+        if tx.peer.role == "chart":
+            source = tx.source(event["message_id"])
+            check(all(event[key] == value for key, value in source.items()))
+            check(position(tx, event) == job["sequence"])
+        else:
+            check(absent(tx, event))
+
+
+def observation(tx, tasks, held):
     from uuid import UUID
     rows = {}
-    check(tasks and all(tx.peer.authority(item["event"]) for item in tasks))
+    combined = tasks + held
+    check(combined and all(tx.peer.authority(item["event"]) for item in combined))
+    check(len({job["event"]["message_id"] for job in combined}) == len(combined))
+    check_holds(tx, held)
     with reading() as sql:
         if tx.peer.role == "chart":
             results = sql("SELECT source_event,message_id,binding,status,envelope FROM ehr_outbox "
                           "WHERE pair=%s AND scope=%s",
                           (tx.peer.gate.pair_id(tx.peer.cfg), tx.channel.scope))
-            check(len(results) == len(tasks))
+            check(len(results) == len(combined))
+            waiting = {r[1] for r in results if r[3] == "ready" and r[4] is not None}
+            check(waiting == {job["event"]["message_id"] for job in held})
             for job in tasks:
                 event = job["event"]
                 mid = event["message_id"]
@@ -250,7 +266,7 @@ def application(peer, stream):
             response(stream, result)
             if isinstance(result, dict) and "boundary" in result:
                 signal.pause()
-    except BaseException as error:
+    except Exception as error:
         trace = error.__traceback__
         position = 0
         while trace:
