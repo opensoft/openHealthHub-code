@@ -114,6 +114,16 @@ class Supervisor(unittest.TestCase):
             observed["tasks"][-1]["event"]["change"]["targets"][-1]["version"] += 1
             self.assertNotEqual(encoded(observed), encoded(frame))
 
+    def test_reject_unproven_hold_before_assignment(self):
+        run = self.runbook
+        run.held = [item(self.binding)]
+        run.request = Mock(side_effect=AssertionError("premature assignment"))
+        run.relay.call = Mock(return_value=False)
+        with patch.object(rehearse.sites, "authority", return_value=True):
+            with self.assertRaises(ValueError):
+                run.send("direct", self.task)
+        run.request.assert_not_called()
+
     def test_held_checkpoint(self):
         run = self.runbook
         run.request = Mock(return_value="ok")
