@@ -99,6 +99,51 @@ class Publication(unittest.TestCase):
             self.advance("remove")
         self.assertEqual(path.read_bytes(), b"foreign")
 
+    def test_running_database_can_add_confirmed_map(self):
+        self.initialized()
+        path = self.home/"data/base/5"
+        path.mkdir()
+        self.owner.publish("installed")
+
+        def generate(*_):
+            item = path/"16389_fsm"
+            item.write_bytes(bytes(24576))
+            item.chmod(0o600)
+            return {"base/5/16389_fsm": 24576}
+
+        with patch.object(service, "supervise", side_effect=generate):
+            self.advance("start")
+        self.assertEqual(self.owner.inspect(RELEASE_FILES), "installed")
+        (path/"16389_fsm").unlink()
+        with self.assertRaises(seal.Refusal):
+            self.owner.inspect(RELEASE_FILES)
+
+    def test_unconfirmed_map_size_or_name(self):
+        self.initialized()
+        path = self.home/"data/base/5"
+        path.mkdir()
+        self.owner.publish("installed")
+        item = path/"16389_fsm"
+
+        def generate(*_):
+            item.write_bytes(bytes(24576))
+            item.chmod(0o600)
+            return observed
+
+        for observed in ({}, {"base/5/16389_fsm": 8192}, {"base/5/16400_fsm": 24576}):
+            with patch.object(service, "supervise", side_effect=generate), self.assertRaises(seal.Refusal):
+                self.advance("start")
+            item.unlink()
+
+    def test_server_report_is_bounded(self):
+        self.assertTrue(hasattr(service, "overflow_map"))
+        for row in (b"../file|8192", b"base/5/16389|100", b"base/5/16389|8192\nextra",
+                    b"base/5/16389|-8192", b"base/5/16389|1073741824"):
+            with patch.object(service, "checked", return_value=row), self.assertRaises(seal.Refusal):
+                service.overflow_map()
+        with patch.object(service, "checked", return_value=b"base/5/16389|24576\n"):
+            self.assertEqual(service.overflow_map(), {"base/5/16389_fsm": 24576})
+
     def test_unrelated_data_during_session(self):
         self.altered_session("data/base/other")
 
