@@ -44,5 +44,12 @@ COPY --from=api-build /build/durable-delivery/target/debug/exchange /suite/excha
 COPY tests /tests
 COPY exchange_admin/exchange_admin /tests/exchange_admin
 
+FROM dependencies AS recovery-build
+COPY durable-delivery/src src
+RUN --network=none cargo build --locked --offline --bin recovery
+
+FROM exchange AS recovery
+COPY --from=recovery-build /build/durable-delivery/target/debug/recovery /suite/recovery
+
 FROM gate AS suite
 COPY --from=checks /suite /suite

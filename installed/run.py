@@ -114,9 +114,11 @@ def send_all(sites, action, bodies):
         require(receive(site) is True)
 
 
-def install(active, label, packages):
+def install(active, label, packages, *, supervise=False):
     pairs = agreements(active, label)
     files = upload(SITE, "inputs.py", "committed.py", "siteio.py", "observer.py", "fresh.py", "ended.py")
+    if supervise:
+        files.update(upload("guarded.py", "schedule.py", folder=CODE/"recovery"))
     files["fixture.py"] = launcher.upload([launcher.HERE/SITE])[SITE]
     files[RETENTION] = GATE
     sites = []
@@ -142,7 +144,7 @@ def install(active, label, packages):
         launcher.send(site, {"action": "inventory"})
         rows.append(receive(site))
     check_sites(rows)
-    send_all(sites, "serve", [{} for _ in sites])
+    send_all(sites, "supervise" if supervise else "serve", [{} for _ in sites])
     return sites, [{"tenant_id": p["cfg"]["tenant"], "source_id": p["cfg"]["chart"],
                         "destination_id": p["cfg"]["practice"], "link_id": p["uid"],
                         "route_id": str(uuid4()), "purpose": "billing", "profile": "openchart-billing-v1",

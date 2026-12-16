@@ -233,6 +233,10 @@ def main():
         reply({"integration": peer.integration})
         for line in sys.stdin:
             command = json.loads(line)
+            if command == {"action": "supervise"}:
+                from guarded import supervise
+                supervise(peer)
+                return
             reply(peer.handle(command.pop("action"), command))
     except BaseException as error:
         trace = error.__traceback__

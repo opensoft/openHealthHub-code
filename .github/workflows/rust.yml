@@ -49,6 +49,25 @@ jobs:
       - name: Verify isolated participant opt-in and revocation
         run: python3 -IB participant/run.py
 
+  recovery:
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify native retry schedule boundaries
+        run: python3 -IB recovery/test_schedule.py
+      - name: Verify receiver boundaries and retry scheduling
+        run: python3 -IB recovery/test_supervisor.py
+      - name: Check recovery launcher structure
+        run: python3 -IB recovery/test_quality.py
+      - name: Verify restart, recovery, handback and original deadlines
+        run: python3 -IB recovery/qualify.py
+      - name: Verify independent removal after supervisor loss
+        run: python3 -IB recovery/test_orphan.py
+
   rust:
     needs: preflight
     runs-on: ubuntu-24.04

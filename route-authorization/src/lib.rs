@@ -524,7 +524,7 @@ fn valid(id: Uuid) -> bool {
     id.get_variant() == uuid::Variant::RFC4122 && (1..=8).contains(&id.get_version_num())
 }
 impl Binding {
-    fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         self.source_id != self.destination_id
             && [
                 self.tenant_id,
