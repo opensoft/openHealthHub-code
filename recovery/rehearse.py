@@ -14,7 +14,7 @@ from installed import run as sites
 from installed_cases import InstalledRestart
 import qualify
 from probe import encoded, receipt
-from installed_history import InstalledHistory
+from installed_history import InstalledHistory, InstalledHold
 from schedule import await_ready
 
 
@@ -129,9 +129,20 @@ class Runbook:
         sites.require(expiry and response == ("recovered" if stop == "after" else "committed"))
         return True
 
+    def check_queue(self, event):
+        if not self.held:
+            return
+        sites.require(sites.authority(self.peers, [self.binding], self.binding))
+        for job in self.held:
+            sites.require(self.relay.call(self.peers[1], "absent", event=job["event"]) is True)
+        sites.require(self.relay.call(self.peers[0], "ready_after_holds",
+                                      held=self.held, target=event["message_id"]) is True)
+
     def deliver(self, task, boundary, direct=None):
         event = task["event"]
         mid = event["message_id"]
+        if not direct:
+            self.check_queue(event)
         self.lease = direct or self.request("assign", task=task, stop=False)
         path = "direct" if direct else "hub"
         sites.require(self.lease["delivery"] == event["delivery_id"] and self.status()["path"] == path)
@@ -170,6 +181,8 @@ class Runbook:
     def send(self, sender, task):
         # Exercise a late request by the old sender before authorizing its successor.
         event = task["event"]
+        if sender == "direct":
+            self.check_queue(event)
         permit = self.request("sender", sender=sender, delivery=event["delivery_id"])
         if sender == "hub":
             sites.require(permit is None)
@@ -340,6 +353,7 @@ def exercise(root, image):
     packages = sites.inputs(root)
     installation(packages, image, InstalledRestart, RESTART)
     installation(packages, image, InstalledHistory, STREAMS)
+    installation(packages, image, InstalledHold, ("test_due_held_head",))
 
 
 if __name__ == "__main__":
@@ -354,4 +368,4 @@ if __name__ == "__main__":
         raise SystemExit(1) from None
     except Exception:
         raise SystemExit("installed recovery verification failed") from None
-    print("Verified seven installed recovery cases and removal.")
+    print("Verified eight installed recovery cases and removal.")

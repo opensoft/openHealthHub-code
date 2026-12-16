@@ -36,15 +36,17 @@ isolation gates in the matching 011 specification before running them.
 
 From the code root, run `python3 -IB recovery/test_schedule.py` and
 `python3 -IB recovery/test_supervisor.py` for the retry and process
-boundaries. Run `python3 -IB recovery/qualify.py` for process loss,
+boundaries. Run `python3 -IB recovery/test_quality.py` for launcher checks. Run `python3 -IB recovery/qualify.py` for process loss,
 retry, restore, handback and a real four-minute lifetime. Run
 `python3 -IB recovery/test_orphan.py` for independent watchdog removal.
 For the separately authorized installed drill use
 `python3 -IB recovery/rehearse.py "$PEERS"` with the six pinned private
 bare repositories. Their contents stay outside the service image.
-Use two fresh installations for the seven ordered cases. The second
+Use three fresh installations for the eight ordered cases. The second
 checks independent retry counters, correction, withdrawal, and fencing
-inside the receiving transaction. A failed or skipped phase stops the
+inside the receiving transaction. The third puts a held delivery first
+in the due queue and proves that an unrelated encounter can proceed.
+A failed or skipped phase stops the
 run. The receiver discards a lost response and checks its original
 commit in a read-only transaction before encoding the stored outcome.
 

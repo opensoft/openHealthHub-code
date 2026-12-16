@@ -152,6 +152,42 @@ def retry_dispatch(tx, mid, attempt):
         frappe.destroy()
 
 
+def next_due(tx):
+    with reading() as sql:
+        head = sql("SELECT message_id,attempts,status FROM ehr_outbox "
+                   "WHERE pair=%s AND status IN ('ready','sending') AND next_due<=%s "
+                   "ORDER BY seq LIMIT 1", (tx.peer.gate.pair_id(tx.peer.cfg), int(time.time())))
+    row, = head
+    check(row[2] == "ready")
+    return row[:2]
+
+
+def reject_local(tx, job, mid, attempt):
+    # Use only the chart's own scheduler. Its local adapter refuses
+    # this held head without forwarding a packet to either sender.
+    check(tx.in_flight is None and job["event"]["message_id"] == mid)
+    if attempt == 0:
+        tx.endpoint.start(lambda: tx.endpoint.schedule(mid))
+    else:
+        tx.endpoint.start(lambda: retry_dispatch(tx, mid, attempt))
+    tx.in_flight = tx.source(mid)
+    check(all(job["event"][key] == value for key, value in tx.in_flight.items()))
+    check(tx.finish(None) == 0)
+
+
+def ready_after_holds(tx, held, target):
+    check(tx.peer.role == "chart")
+    pending = {job["event"]["message_id"]: job for job in held}
+    check(target not in pending and len(pending) == len(held))
+    for _ in range(len(pending)+1):
+        mid, attempt = next_due(tx)
+        if mid == target:
+            return True
+        check(mid in pending)
+        reject_local(tx, pending.pop(mid), mid, attempt)
+    return False
+
+
 def check_holds(tx, held):
     for job in held:
         event = job["event"]
@@ -204,6 +240,8 @@ def observation(tx, tasks, held):
 def handle(peer, data):
     action = data.pop("action")
     tx = peer.transactions
+    if action == "ready_after_holds":
+        return ready_after_holds(tx, **data)
     if action == "crash_receive":
         check(peer.role == "practice" and peer.authority(data["event"]))
         msg = tx.channel.unpack("notify", packet(data["frame"]))
