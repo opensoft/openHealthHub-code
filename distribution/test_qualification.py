@@ -1,4 +1,6 @@
 """The unified local gate must execute each acceptance group on the same bytes."""
+from contextlib import redirect_stdout
+from io import StringIO
 import unittest
 from unittest.mock import patch
 
@@ -19,13 +21,15 @@ class Qualification(unittest.TestCase):
                 values.append(name)
             return verify
 
-        with patch.object(self.entry, "inspect_release", observed("inventory")), \
+        stream = StringIO()
+        with redirect_stdout(stream), patch.object(self.entry, "inspect_release", observed("inventory")), \
                 patch.object(self.entry, "install_app", observed("app")), \
                 patch.object(self.entry, "fresh", observed("fresh")), \
                 patch.object(self.entry, "populated", observed("populated")), \
                 patch.object(self.entry, "recovery", observed("recovery")), \
                 patch.object(self.entry, "conflicts", observed("conflicts")):
             self.entry.accept(bundle, None)
+        self.assertEqual(stream.getvalue(), "")
         self.assertEqual(values, ["inventory", "app", "fresh", "populated", "recovery", "conflicts"])
 
     def test_no_partial_success(self):
