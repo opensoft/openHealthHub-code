@@ -11,7 +11,8 @@ sys.path[:0] = [str(CODE/"frappe_qualification"), str(CODE/"ci")]
 import run as launcher
 import delivery
 
-SUITES = ("test_restart.py", "test_workers.py", "test_restore.py", "test_handback.py")
+SUITES = ("test_restart.py", "test_workers.py", "test_restore.py", "test_handback.py",
+          "test_findings.py", "test_shape.py")
 FILES = ("probe.py", "check.py", *SUITES)
 
 
@@ -54,7 +55,7 @@ if __name__ == "__main__":
         if re.fullmatch("test_[a-z_]{1,68}", case) and reason in (
                 "missing", "assertion", "exception") and type(line) is int:
             print(case, reason, line)
-    if report["failed"] or report["count"] != 34:
+    if report["failed"] or report["count"] != 50:
         raise SystemExit("incomplete recovery acceptance")
     if tests(image, lifetime=True) != {"count": 1, "failed": []}:
         raise SystemExit("incomplete duration acceptance")

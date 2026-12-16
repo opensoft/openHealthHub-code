@@ -13,7 +13,7 @@ def reply(data):
 
 
 def command():
-    frame = sys.stdin.readline(65536)
+    frame = sys.stdin.readline(4_194_304)
     check(frame.endswith("\n"))
     return json.loads(frame)
 
@@ -34,10 +34,8 @@ class Installed(Service):
                 self.stop()
         else:
             check(boundary == "after")
-            self.submit("source", "admit", item=item)
+            self.stop_before_reply("source", "admit", item=item)
             revision += 1
-            self.wait_for_commit(revision)
-            self.stop()
         check(self.committed() == revision)
         self.open()
         check(self.revision == revision)
@@ -119,6 +117,11 @@ class Installed(Service):
             return True
         if action == "absent":
             return self.ok("destination", "absent", **data)["delay"]
+        if action == "effect":
+            outcome = self.call("destination", "effect", **data)
+            return {k: outcome[k] for k in ("result", "path", "expires")}
+        if action == "confirm":
+            return self.ok("destination", "confirm", proof=receipt(data["task"]))["receipts"]
         if action == "settle":
             return self.ok("destination", data["method"], lease=data["lease"],
                            proof=receipt(data["task"]))["receipts"]

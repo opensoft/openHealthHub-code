@@ -16,15 +16,15 @@ use workers::Lease;
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
-    Draft,
-    Grant,
-    Publish,
-    Pause,
-    Status,
-    Revoke,
-    Backup,
-    Restore,
-    Resume,
+    Draft {},
+    Grant {},
+    Publish {},
+    Pause {},
+    Status {},
+    Revoke {},
+    Backup {},
+    Restore {},
+    Resume {},
     Fence {
         target: Path,
     },
@@ -61,6 +61,16 @@ pub enum Command {
     Absent {
         lease: Lease,
     },
+    Effect {
+        lease: Lease,
+    },
+    Missing {
+        delivery: Uuid,
+        attempt: u8,
+    },
+    Confirm {
+        proof: Proof,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +87,7 @@ struct Job {
     attempts: u8,
     eligible: u64,
     sent: bool,
+    permitted: bool,
     lease: Option<Lease>,
     proof: Option<Proof>,
 }
@@ -87,6 +98,7 @@ pub struct State {
     created: u64,
     boot: String,
     last: u64,
+    pub link: Option<crate::journal::Link>,
     pub revision: u64,
     pub generation: u64,
     decisions: u8,
@@ -163,6 +175,7 @@ impl State {
             created,
             boot: boot()?,
             last: created,
+            link: None,
             revision: 0,
             generation: 1,
             decisions: 0,
@@ -218,7 +231,7 @@ impl State {
         };
         Ok(
             json!({"result":outcome.result,"generation":self.generation,"revision":self.revision,
-           "challenge":challenge,"path":path,"retired":retired,"jobs":self.jobs.len(),"decisions":self.decisions,
+           "challenge":challenge,"path":path,"expires":self.created+240000,"retired":retired,"jobs":self.jobs.len(),"decisions":self.decisions,
            "lease":outcome.lease, "delay":outcome.delay, "receipts":self.jobs.iter().filter(|j|j.proof.is_some()).count(),
            "consumed":self.consumed.len(),"discrepancy":self.blocked || (self.paused && !self.matched),
            "held":self.jobs.iter().filter(|j|j.held).count()}),
@@ -227,7 +240,7 @@ impl State {
 
     pub fn apply(&mut self, role: Role, cmd: Command, live: bool) -> Result<Outcome> {
         let now = self.clock()?;
-        if matches!(cmd, Command::Status) {
+        if matches!(cmd, Command::Status {}) {
             return Ok(if role == Role::Auditor {
                 Outcome::ok()
             } else {
@@ -240,7 +253,8 @@ impl State {
         self.revision += 1;
         self.decisions += 1;
         self.last = now;
-        if matches!(cmd, Command::Compare { .. }) {
+        // Only the very next live, authenticated approver decision may resume.
+        if !live || role != Role::Approver || !matches!(cmd, Command::Resume {}) {
             self.matched = false;
         }
         if let Some(action) = self.restrict(role, &cmd) {
@@ -256,13 +270,13 @@ impl State {
     fn authorize(&mut self, role: Role, cmd: Command, now: u64) -> Outcome {
         use Role::*;
         match (role, cmd) {
-            (Editor, Command::Draft) if !self.drafted => self.drafted = true,
-            (Source | Destination, Command::Grant)
+            (Editor, Command::Draft {}) if !self.drafted => self.drafted = true,
+            (Source | Destination, Command::Grant {})
                 if self.drafted && !self.published && !self.blocked =>
             {
                 self.grants.insert(role);
             }
-            (Approver, Command::Publish)
+            (Approver, Command::Publish {})
                 if !self.published && !self.blocked && self.grants.len() == 2 =>
             {
                 self.published = true;
@@ -282,11 +296,10 @@ impl State {
                 else {
                     return Outcome::denied();
                 };
-                job.held = true;
-                job.lease = None;
+                job.hold();
                 self.matched = false;
             }
-            (Operator, Command::Backup) if self.enabled(now) => return self.backup(),
+            (Operator, Command::Backup {}) if self.enabled(now) => return self.backup(),
             (
                 Operator,
                 Command::Compare {
@@ -296,7 +309,7 @@ impl State {
                     held,
                 },
             ) => return self.compare(intents, receipts, consumed, held),
-            (Approver, Command::Resume)
+            (Approver, Command::Resume {})
                 if self.paused && self.matched && !self.blocked && self.grants.len() == 2 =>
             {
                 if let Some(path) = self.successor.take() {
@@ -304,6 +317,9 @@ impl State {
                 }
                 self.matched = false;
                 self.paused = false;
+            }
+            (Destination, Command::Confirm { proof }) if self.published && !self.blocked => {
+                return self.confirm(proof)
             }
             (Destination, Command::Consume { delivery, request }) if self.enabled(now) => {
                 return self.consume(delivery, request)
@@ -323,7 +339,7 @@ impl State {
         if !valid || item.event.route != self.binding || item.validate().is_err() {
             return Outcome::denied();
         }
-        let mut conflict = false;
+        let mut disputed = BTreeSet::new();
         for job in &mut self.jobs {
             if job.item == item {
                 return if job.held {
@@ -342,11 +358,13 @@ impl State {
                 || (job.item.sequence == item.sequence
                     && job.item.event.encounter_ref == item.event.encounter_ref)
             {
-                job.held = true;
-                conflict = true;
+                disputed.insert(job.item.event.encounter_ref);
+            }
+            if disputed.contains(&job.item.event.encounter_ref) {
+                job.hold();
             }
         }
-        if conflict {
+        if !disputed.is_empty() {
             return Outcome::denied();
         }
         let held = !self.follows(&item);
@@ -356,6 +374,7 @@ impl State {
             attempts: 0,
             eligible: 0,
             sent: false,
+            permitted: false,
             lease: None,
             proof: None,
         });

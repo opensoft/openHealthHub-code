@@ -13,6 +13,13 @@ use std::path::Path;
 
 const WITNESS: &str = "witness";
 const PENDING: &str = "pending";
+const STAGED_COPY: &str = "checkpoint.staged";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Link {
+    transaction: String,
+    previous: [u8; 32],
+}
 
 pub struct Journal {
     db: Client,
@@ -27,19 +34,17 @@ fn publish() -> Result<()> {
 }
 
 fn stage(data: &[u8]) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .mode(0o600)
-        .write(true)
-        .open(PENDING)?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    File::open(".")?.sync_all()?;
-    Ok(())
+    require(!Path::new(PENDING).try_exists()?)?;
+    replace(PENDING, data)
 }
 
 fn replace(name: &str, data: &[u8]) -> Result<()> {
     let temporary = format!("{name}.new");
+    // This private file has never been published. Only the exclusive
+    // advisory-lock holder can start a new attempt.
+    if Path::new(&temporary).try_exists()? {
+        fs::remove_file(&temporary)?;
+    }
     let mut file = OpenOptions::new()
         .create_new(true)
         .mode(0o600)
@@ -54,8 +59,21 @@ fn replace(name: &str, data: &[u8]) -> Result<()> {
 
 pub fn checkpoint() -> Result<String> {
     let bytes = fs::read(WITNESS)?;
-    replace("checkpoint", &bytes)?;
+    replace(STAGED_COPY, &bytes)?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+fn finish_copy(current: Option<&str>) -> Result<()> {
+    if Path::new(STAGED_COPY).try_exists()? {
+        let hash = format!("{:x}", Sha256::digest(fs::read(STAGED_COPY)?));
+        if current == Some(hash.as_str()) {
+            fs::rename(STAGED_COPY, "checkpoint")?;
+        } else {
+            fs::remove_file(STAGED_COPY)?;
+        }
+        File::open(".")?.sync_all()?;
+    }
+    Ok(())
 }
 
 pub fn authenticated_copy(digest: &str) -> Result<Vec<u8>> {
@@ -102,10 +120,16 @@ impl Journal {
                 .get(0),
         )?;
         let key = UnboundKey::new(&aead::AES_256_GCM, &boot.secret).map_err(|_| "key")?;
+        let cluster: String = db
+            .query_one(
+                "SELECT system_identifier::text FROM pg_control_system()",
+                &[],
+            )?
+            .get(0);
         let mut journal = Self {
             db,
             cipher: LessSafeKey::new(key),
-            context: boot.fingerprint()?,
+            context: [boot.fingerprint()?, cluster.into_bytes()].concat(),
         };
         if initialize {
             journal.create(boot)?;
@@ -115,7 +139,11 @@ impl Journal {
 
     fn create(&mut self, boot: &Boot) -> Result<()> {
         require(!Path::new(WITNESS).try_exists()? && !Path::new(PENDING).try_exists()?)?;
-        let bytes = self.seal(&State::fresh(boot.binding.clone())?)?;
+        let bytes = Self::seal(
+            &self.cipher,
+            &self.context,
+            &State::fresh(boot.binding.clone())?,
+        )?;
         let mut tx = self.db.transaction()?;
         tx.batch_execute("CREATE TABLE public.recovery (singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),revision bigint NOT NULL,body bytea NOT NULL)")?;
         tx.execute(
@@ -127,13 +155,13 @@ impl Journal {
         publish()
     }
 
-    fn seal(&self, state: &State) -> Result<Vec<u8>> {
+    fn seal(cipher: &LessSafeKey, context: &[u8], state: &State) -> Result<Vec<u8>> {
         let iv = random()?;
         let mut body = serde_json::to_vec(state)?;
-        self.cipher
+        cipher
             .seal_in_place_append_tag(
                 Nonce::assume_unique_for_key(iv),
-                Aad::from(&self.context),
+                Aad::from(context),
                 &mut body,
             )
             .map_err(|_| "encryption")?;
@@ -155,6 +183,31 @@ impl Journal {
         Ok(serde_json::from_slice(raw)?)
     }
 
+    fn recover_stage(&mut self, previous: &[u8], current: &[u8]) -> Result<()> {
+        let prior = self.decrypt(previous)?;
+        let staged = fs::read(PENDING)?;
+        let next = self.decrypt(&staged)?;
+        let link = next.link.ok_or("missing transaction")?;
+        let digest: [u8; 32] = Sha256::digest(previous).into();
+        require(link.previous == digest && prior.revision.checked_add(1) == Some(next.revision))?;
+        let status: Option<String> = self
+            .db
+            .query_one(
+                "SELECT pg_xact_status($1::text::xid8)::text",
+                &[&link.transaction],
+            )?
+            .get(0);
+        match status.as_deref() {
+            Some("committed") if current == staged => publish(),
+            Some("aborted") if current == previous => {
+                fs::remove_file(PENDING)?;
+                File::open(".")?.sync_all()?;
+                Ok(())
+            }
+            _ => Err("unknown recovery outcome".into()),
+        }
+    }
+
     pub fn verified(&mut self) -> Result<State> {
         let record = self.db.query_one(
             "SELECT revision,body FROM public.recovery WHERE singleton",
@@ -166,20 +219,16 @@ impl Journal {
         require(i64::try_from(state.revision)? == revision)?;
         let previous = fs::read(WITNESS)?;
         if Path::new(PENDING).try_exists()? {
-            let old = self.decrypt(&previous)?;
-            require(
-                fs::read(PENDING)? == bytes && old.revision.checked_add(1) == Some(state.revision),
-            )?;
-            publish()?;
+            self.recover_stage(&previous, &bytes)?;
         } else {
             require(previous == bytes)?;
         }
         state.clock()?;
+        finish_copy(state.checkpoint.as_deref())?;
         Ok(state)
     }
 
-    pub fn commit(&mut self, state: &State, old: u64) -> Result<()> {
-        let bytes = self.seal(state)?;
+    pub fn commit(&mut self, state: &mut State, old: u64) -> Result<()> {
         let next = i64::try_from(state.revision)?;
         let revision = i64::try_from(old)?;
         let original = fs::read(WITNESS)?;
@@ -193,6 +242,13 @@ impl Journal {
             None => None,
         };
         let mut tx = self.db.transaction()?;
+        state.link = Some(Link {
+            transaction: tx
+                .query_one("SELECT pg_current_xact_id()::text", &[])?
+                .get(0),
+            previous: Sha256::digest(&original).into(),
+        });
+        let bytes = Self::seal(&self.cipher, &self.context, state)?;
         // Replay the separately witnessed high-water image over the authenticated
         // prior ledger, with no externally visible interval of stale authority.
         let (original, revision) = if let Some((backup, prior)) = base {
@@ -203,8 +259,8 @@ impl Journal {
         };
         require(tx.execute("UPDATE public.recovery SET revision=$1, body=$2 WHERE singleton AND revision=$3 AND body=$4",
             &[&next,&bytes,&revision,&original])?==1)?;
-        state.check_commit()?;
         stage(&bytes)?;
+        state.check_commit()?;
         tx.commit()?;
         publish()
     }

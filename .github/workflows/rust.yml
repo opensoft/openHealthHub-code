@@ -59,6 +59,8 @@ jobs:
           persist-credentials: false
       - name: Verify native retry schedule boundaries
         run: python3 -IB recovery/test_schedule.py
+      - name: Verify receiver boundaries and retry scheduling
+        run: python3 -IB recovery/test_supervisor.py
       - name: Verify restart, recovery, handback and original deadlines
         run: python3 -IB recovery/qualify.py
       - name: Verify independent removal after supervisor loss

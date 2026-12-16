@@ -28,9 +28,7 @@ class Restart(unittest.TestCase):
     def test_after_commit_before_acknowledgement(self):
         peer = self.service
         revision = peer.revision
-        peer.submit("source", "admit", item=self.first)
-        peer.wait_for_commit(revision + 1)
-        peer.stop()
+        peer.stop_before_reply("source", "admit", item=self.first)
         peer.open()
         self.assertEqual(peer.committed(), revision + 1)
         self.assertEqual(peer.status()["jobs"], 1)

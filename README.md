@@ -34,12 +34,19 @@ shared directory, remote database or site credentials. These commands
 operate only in disposable containers. Follow the assembly entry and
 isolation gates in the matching 011 specification before running them.
 
-From the code root, run `python3 -IB recovery/qualify.py` for process loss,
+From the code root, run `python3 -IB recovery/test_schedule.py` and
+`python3 -IB recovery/test_supervisor.py` for the retry and process
+boundaries. Run `python3 -IB recovery/qualify.py` for process loss,
 retry, restore, handback and a real four-minute lifetime. Run
 `python3 -IB recovery/test_orphan.py` for independent watchdog removal.
 For the separately authorized installed drill use
 `python3 -IB recovery/rehearse.py "$PEERS"` with the six pinned private
 bare repositories. Their contents stay outside the service image.
+Use two fresh installations for the seven ordered cases. The second
+checks independent retry counters, correction, withdrawal, and fencing
+inside the receiving transaction. A failed or skipped phase stops the
+run. The receiver discards a lost response and checks its original
+commit in a read-only transaction before encoding the stored outcome.
 
 The administrator and exchange API checks remain independent. Recovery
 uses supervised private messages and generated role identities. It adds

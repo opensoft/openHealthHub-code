@@ -101,6 +101,9 @@ impl Boot {
     pub fn verify(&self, e: Envelope, challenge: &str, s: &State) -> Option<(Role, Command, bool)> {
         let frame = e.payload.as_bytes();
         let req: Request = serde_json::from_slice(frame).ok()?;
+        if frame.len() > 65536 && !matches!(req.command, Command::Compare { .. }) {
+            return None;
+        }
         if req.challenge != challenge
             || req.generation != s.generation
             || req.revision != s.revision

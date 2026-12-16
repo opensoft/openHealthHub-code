@@ -16,6 +16,10 @@ pub struct Lease {
 }
 
 impl Job {
+    pub(super) fn hold(&mut self) {
+        self.held = true;
+        self.lease = None;
+    }
     fn is_current(&self, lease: &Lease) -> bool {
         !self.held && self.proof.is_none() && self.lease.as_ref() == Some(lease)
     }
@@ -42,6 +46,7 @@ impl Job {
         };
         self.lease = Some(lease.clone());
         self.sent = false;
+        self.permitted = false;
         Outcome {
             lease: Some(lease),
             ..Outcome::ok()
@@ -50,7 +55,7 @@ impl Job {
 
     fn accept(&mut self, proof: Proof) -> Outcome {
         if self.item.proof(Disposition::Accepted).as_ref() != Ok(&proof) {
-            self.held = true;
+            self.hold();
             return Outcome::denied();
         }
         self.proof = Some(proof);
@@ -85,6 +90,34 @@ impl State {
             Some(job) => !job.held && job.proof.is_some() && item.follows(&job.item) == Ok(true),
         }
     }
+    // Only a fresh destination proof may recover a sent item across a
+    // generation change. This never grants the old lease another dispatch.
+    pub(super) fn confirm(&mut self, proof: Proof) -> Outcome {
+        let Some(job) = self.jobs.iter_mut().find(|job| {
+            job.sent
+                && !job.held
+                && job.proof.is_none()
+                && job.item.event.delivery_id == proof.delivery_id
+        }) else {
+            return Outcome::denied();
+        };
+        job.accept(proof)
+    }
+
+    fn missing(&mut self, id: Uuid, attempt: u8, now: u64) -> Outcome {
+        let Some(job) = self.jobs.iter_mut().find(|job| {
+            !job.held
+                && job.proof.is_none()
+                && job.item.event.delivery_id == id
+                && job.lease.as_ref().is_some_and(|l| {
+                    l.attempt == attempt && l.generation == self.generation && now >= l.expires
+                })
+        }) else {
+            return Outcome::denied();
+        };
+        job.absent(now)
+    }
+
     fn acquire(&mut self, id: Uuid, now: u64) -> Outcome {
         if self
             .jobs
@@ -142,8 +175,25 @@ impl State {
                     Outcome::ok()
                 })
             }
+            (Role::Destination, Command::Effect { lease }) => {
+                self.use_lease(lease, now, true, |job| {
+                    if !job.sent || job.permitted {
+                        return Outcome::denied();
+                    }
+                    job.permitted = true;
+                    Outcome::ok()
+                })
+            }
+            (Role::Destination, Command::Missing { delivery, attempt }) => {
+                self.missing(delivery, attempt, now)
+            }
             (Role::Destination, Command::Complete { lease, proof }) => {
-                self.use_lease(lease, now, true, |job| job.accept(proof))
+                self.use_lease(lease, now, true, |job| {
+                    if !job.sent {
+                        return Outcome::denied();
+                    }
+                    job.accept(proof)
+                })
             }
             (Role::Destination, Command::Resolve { lease, proof }) => {
                 self.use_lease(lease, now, false, |job| job.accept(proof))

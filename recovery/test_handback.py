@@ -26,6 +26,7 @@ class Handback(unittest.TestCase):
         other = "direct" if path == "hub" else "worker"
         peer.denied(other, "acquire", delivery=key)
         lease = peer.ok(role, "acquire", delivery=key)["lease"]
+        peer.ok(role, "dispatch", lease=lease)
         peer.ok("destination", "complete", lease=lease, proof=proof)
         self.intents.append(job)
         self.receipts.append(proof)

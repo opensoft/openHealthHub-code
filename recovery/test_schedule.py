@@ -13,7 +13,7 @@ class Schedule(unittest.TestCase):
         import schedule
         samples = iter((27, 2, 1, 0))
         waits = []
-        schedule.await_ready(lambda: next(samples), sleep=waits.append, clock=lambda: sum(waits))
+        schedule.await_ready(lambda budget: next(samples), sleep=waits.append, clock=lambda: sum(waits))
         self.assertGreaterEqual(len(waits), 3)
         self.assertEqual(list(samples), [])
 
@@ -21,7 +21,7 @@ class Schedule(unittest.TestCase):
         import schedule
         waits = []
         with self.assertRaises(TimeoutError):
-            schedule.await_ready(lambda: 10, sleep=waits.append, clock=lambda: sum(waits))
+            schedule.await_ready(lambda budget: 10, sleep=waits.append, clock=lambda: sum(waits))
         self.assertLessEqual(sum(waits), 60)
 
     def test_unverified_due(self):

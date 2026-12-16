@@ -25,6 +25,7 @@ class Ownership(unittest.TestCase):
         peer.denied("worker", "acquire", delivery=self.identity)
         peer.restart()
         peer.denied("worker", "acquire", delivery=self.identity)
+        peer.ok("worker", "dispatch", lease=first)
         peer.denied("worker", "complete", lease=first, proof=receipt(self.job))
         peer.ok("destination", "complete", lease=first, proof=receipt(self.job))
         peer.denied("destination", "complete", lease=first, proof=receipt(self.job))
@@ -45,6 +46,7 @@ class Ownership(unittest.TestCase):
         peer.denied("source", "admit", item=dict(self.job, extra=True))
         peer.denied("worker", "acquire", delivery=self.identity, override=True)
         lease = self.acquire()
+        peer.ok("worker", "dispatch", lease=lease)
         peer.denied("destination", "complete", lease=lease, proof=dict(receipt(self.job), status="retry"))
         self.assertEqual(peer.status()["receipts"], 0)
 
@@ -56,6 +58,7 @@ class Ownership(unittest.TestCase):
             peer.ok("source", "admit", item=job)
         lease = self.acquire(second)
         peer.denied("worker", "acquire", delivery=third["event"]["delivery_id"])
+        peer.ok("worker", "dispatch", lease=lease)
         peer.ok("destination", "complete", lease=lease, proof=receipt(second))
         self.assertNotEqual(self.acquire(third), lease)
 
@@ -72,6 +75,7 @@ class Ownership(unittest.TestCase):
     def test_unknown_or_contradictory(self):
         peer = self.peer
         lease = self.acquire()
+        peer.ok("worker", "dispatch", lease=lease)
         peer.denied("destination", "complete", lease=lease, proof=receipt(item(peer.binding)))
         peer.restart()
         peer.denied("worker", "acquire", delivery=self.identity)
@@ -95,6 +99,7 @@ class Ownership(unittest.TestCase):
             self.assertNotEqual(lease, late)
             self.assertEqual(lease["attempt"], attempt)
             self.assertEqual(lease["expires"]-lease["start"], 30000)
+            peer.ok("worker", "dispatch", lease=lease)
             peer.restart()
             peer.denied("destination", "absent", lease=lease)
             time.sleep(30.04)

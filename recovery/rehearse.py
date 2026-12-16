@@ -10,6 +10,8 @@ sys.path[:0] = [str(HERE.parent), str(HERE)]
 from installed import run as sites
 from installed_cases import InstalledRestart
 import qualify
+from probe import receipt
+from installed_history import InstalledHistory
 from schedule import await_ready
 
 
@@ -21,6 +23,8 @@ class Runbook:
         self.relay = sites.Handoff(peers)
         self.settled = []
         self.used = []
+        self.waiting = {}
+        self.voting = False
 
     def worker_loss(self, task):
         self.lease = self.request("assign", task=task, stop=True)
@@ -28,45 +32,94 @@ class Runbook:
     def unresolved(self, task):
         sites.require(self.request("unresolved", delivery=task["event"]["delivery_id"]) is True)
 
+    def wait_source(self, mid, attempt):
+        source = self.peers[0]
+
+        def observe(budget):
+            start = time.monotonic()
+            sites.launcher.send(source, dict(action="due", mid=mid, attempt=attempt))
+            return sites.receive(source, min(20, max(0, budget-time.monotonic()+start)))
+
+        await_ready(observe, attempt=attempt)
+
     def retry(self, task):
         event = task["event"]
         sites.require(self.lease["delivery"] == event["delivery_id"])
         time.sleep(30.1)
         sites.require(self.relay.call(self.peers[1], "absent", event=event) is True)
         delay = self.request("absent", lease=self.lease)
-        sites.require(delay == 2)
+        attempt = self.lease["attempt"]
+        sites.require(attempt in (1, 2) and delay == 2**attempt)
         time.sleep(delay)
-        if getattr(self, "source_wait", False):
-            # The installed chart's own scheduler has a longer, independent delay.
-            source = self.peers[0]
-            mid = event["message_id"]
-            await_ready(lambda: self.relay.call(source, "due", mid=mid))
-        sites.require(self.sweep() == [task])
+        mid = event["message_id"]
+        if mid in self.waiting:
+            self.wait_source(mid, self.waiting[mid])
+        sites.require(self.sweep().count(task) == 1)
 
-    def deliver(self, task, boundary):
+    def authorize_commit(self, lease, path):
+        outcome = self.request("effect", lease=lease)
+        if outcome["result"] != "ok" or outcome["path"] != path:
+            return False
+        return min(outcome["expires"], lease["expires"])
+
+    def commit_vote(self, lease, path, fence):
+        # The practice has checked the bound notification inside its native
+        # transaction and is waiting for the final vote on this same pipe.
+        self.voting = True
+        try:
+            if fence:
+                self.fence("direct")
+            return self.authorize_commit(lease, path)
+        finally:
+            self.voting = False
+
+    def forward(self, event, boundary, path):
+        practice = self.peers[1]
+        stop = {"restore": "after", "fence": "ordinary"}.get(boundary, boundary)
+        frame = self.relay.frames[0]
+        sites.launcher.send(practice, dict(action="crash_receive", frame=frame,
+                                           boundary=stop, event=event))
+        result = sites.receive(practice, 6)
+        if stop == "before":
+            sites.require(result == "stopped")
+            return False
+        sites.require(result == {"vote": "effect"})
+        expiry = self.commit_vote(self.lease, path, boundary == "fence")
+        sites.launcher.send(practice, expiry)
+        response = sites.receive(practice, 6)
+        if boundary == "fence":
+            sites.require(expiry is False and response == "refused")
+            return False
+        sites.require(expiry and response == ("recovered" if stop == "after" else "committed"))
+        return True
+
+    def deliver(self, task, boundary, direct=None):
         event = task["event"]
-        self.lease = self.request("assign", task=task, stop=False)
-        procedure = "retry" if getattr(self, "source_wait", False) else "start"
-        frame = self.relay.call(self.peers[0], procedure, mid=event["message_id"])
+        mid = event["message_id"]
+        self.lease = direct or self.request("assign", task=task, stop=False)
+        path = "direct" if direct else "hub"
+        sites.require(self.lease["delivery"] == event["delivery_id"] and self.status()["path"] == path)
+        if mid in self.waiting:
+            frame = self.relay.call(self.peers[0], "retry", mid=mid, attempt=self.waiting[mid])
+        else:
+            frame = self.relay.call(self.peers[0], "start", mid=mid)
         sites.require(sites.authority(self.peers, [self.binding], self.binding))
         self.relay.frames[0] = frame
-        if boundary == "ordinary":
-            sites.require(self.relay.handle(0, "deliver") is True)
+        if not self.forward(event, boundary, path):
+            sites.require(self.relay.call(self.peers[1], "absent", event=event) is True)
+            sites.require(self.relay.handle(0, "finish", accepted=False) == 0)
+            self.waiting[mid] = self.waiting.get(mid, 0)+1
+            return "refused" if boundary == "fence" else "absent"
+        outcome = self.relay.handle(0, "confirm", event=event)
+        sites.require(outcome == receipt(task)["action"])
+        if boundary == "restore":
+            self.pause_restore()
+            self.request("confirm", task=task)
         else:
-            action = self.relay.call(self.peers[1], "crash_receive", frame=frame,
-                                     boundary=boundary, event=event)
-            if boundary == "before":
-                sites.require(action == "stopped")
-                sites.require(self.relay.call(self.peers[1], "absent", event=event) is True)
-                sites.require(self.relay.handle(0, "finish", accepted=False) == 0)
-                self.source_wait = True
-                return "absent"
-            sites.require(action == "read_final_facts")
-        sites.require(self.relay.handle(0, "confirm", event=event) == "read_final_facts")
-        method = "resolve" if boundary == "after" else "complete"
-        self.request("settle", lease=self.lease, method=method, task=task)
+            method = "resolve" if boundary == "after" else "complete"
+            self.request("settle", lease=self.lease, method=method, task=task)
         sites.require(self.relay.handle(0, "finish", accepted=True) == 1)
-        self.source_wait = False
+        self.waiting.pop(mid, None)
         self.settled.append(task)
         return "accepted"
 
@@ -85,15 +138,7 @@ class Runbook:
             return self.deliver(task, "ordinary")
         # Only the native chart scheduler and practice transport handle this path.
         sites.require(sender == "direct" and permit["delivery"] == event["delivery_id"])
-        sites.require(self.relay.handle(0, "start", mid=event["message_id"]) is True)
-        sites.require(self.status()["path"] == "direct")
-        sites.require(sites.authority(self.peers, [self.binding], self.binding))
-        sites.require(self.relay.handle(0, "deliver") is True)
-        sites.require(self.relay.handle(0, "confirm", event=event) == "read_final_facts")
-        sites.require(self.relay.handle(0, "finish", accepted=True) == 1)
-        self.request("settle", method="complete", lease=permit, task=task)
-        self.settled.append(task)
-        return "accepted"
+        return self.deliver(task, "ordinary", direct=permit)
 
     def backup(self):
         sites.require(self.request("backup") == "ok")
@@ -141,7 +186,11 @@ class Runbook:
                     print("Stopped at bridge", result["fault"])
                     raise RuntimeError("recovery unavailable")
                 return result
-            sites.launcher.send(self.hub, sites.authority(self.peers, [self.binding], self.binding))
+            if self.voting:
+                vote = self.relay.call(self.peers[0], "authority", binding=self.binding)
+            else:
+                vote = sites.authority(self.peers, [self.binding], self.binding)
+            sites.launcher.send(self.hub, vote is True)
 
     def request(self, action, **data):
         sites.launcher.send(self.hub, {"action": action, **data})
@@ -150,7 +199,11 @@ class Runbook:
     def sweep(self):
         sites.require(sites.authority(self.peers, [self.binding], self.binding))
         rows = self.relay.call(self.peers[0], "sweep")
-        return [{"sequence": 1, "event": self.binding | row} for row in rows]
+        return [{"sequence": row["sequence"], "event": self.binding | row["event"]} for row in rows]
+
+    def change(self, visit, kind):
+        result = self.relay.call(self.peers[0], "crash_change", visit=visit, kind=kind, boundary="after")
+        sites.require(result == "restarted")
 
     def status(self):
         return self.request("status")
@@ -172,8 +225,37 @@ class Runbook:
         sites.require(result == "restarted")
 
 
-def exercise(root, image):
-    packages = sites.inputs(root)
+class Observations(unittest.TestResult):
+    def addError(self, test, err):
+        if isinstance(err[1], sites.Failure):
+            print("Site stop", err[1].stage, err[1].line)
+        super().addError(test, err)
+
+    def addSkip(self, test, reason):
+        super().addSkip(test, reason)
+        self.stop()
+
+    def addExpectedFailure(self, test, err):
+        super().addExpectedFailure(test, err)
+        self.stop()
+
+
+def run_cases(suite, order):
+    result = Observations()
+    result.failfast = True
+    cases = unittest.defaultTestLoader.getTestCaseNames(suite)
+    sites.require(sorted(order) == cases)
+    unittest.TestSuite(suite(name) for name in order).run(result)
+    for _, detail in result.failures + result.errors:
+        import re
+        for unit, line in re.findall(r'/(installed_cases|installed_history|rehearse|run)\.py", line (\d{1,4})', detail):
+            print("Stopped at", unit, int(line))
+    if (result.testsRun != len(order) or not result.wasSuccessful() or result.skipped
+            or result.expectedFailures):
+        raise RuntimeError("incomplete recovery run")
+
+
+def installation(packages, image, suite, order):
     label = "ohh-011-" + uuid4().hex
     with sites.pool() as active:
         peers, bindings = sites.install(active, label, packages, supervise=True)
@@ -181,22 +263,25 @@ def exercise(root, image):
         hub = active[label] = sites.launcher.launch(sites.launcher.HUB, image, label,
                                                     "python3", files, "bridge.py")
         sites.launcher.send(hub, bindings[0])
-        InstalledRestart.runbook = Runbook(peers, bindings[0], hub)
-        sites.require(InstalledRestart.runbook.response() == "ready")
-        class Observations(unittest.TestResult):
-            def addError(self, test, err):
-                if isinstance(err[1], sites.Failure):
-                    print("Site stop", err[1].stage, err[1].line)
-                super().addError(test, err)
-
-        result = Observations()
-        unittest.defaultTestLoader.loadTestsFromTestCase(InstalledRestart).run(result)
-        for _, detail in result.failures + result.errors:
-            import re
-            for unit, line in re.findall(r'/(installed_cases|rehearse|run)\.py", line (\d{1,4})', detail):
-                print("Stopped at", unit, int(line))
-        sites.require(result.testsRun == 5 and result.wasSuccessful() and not result.skipped)
+        suite.runbook = Runbook(peers, bindings[0], hub)
+        sites.require(suite.runbook.response() == "ready")
+        try:
+            run_cases(suite, order)
+        finally:
+            del suite.runbook
     sites.require(all(p.returncode == 0 for p in active.values()))
+    print("Verified installed recovery and removal", len(order))
+
+
+STREAMS = ("test_streams", "test_fence_during_effect")
+RESTART = ("test_source_loss", "test_worker_and_receiver", "test_x_restore",
+           "test_y_handback", "test_z_revocation")
+
+
+def exercise(root, image):
+    packages = sites.inputs(root)
+    installation(packages, image, InstalledRestart, RESTART)
+    installation(packages, image, InstalledHistory, STREAMS)
 
 
 if __name__ == "__main__":
@@ -211,4 +296,4 @@ if __name__ == "__main__":
         raise SystemExit(1) from None
     except Exception:
         raise SystemExit("installed recovery verification failed") from None
-    print("Verified five installed recovery cases and removal.")
+    print("Verified seven installed recovery cases and removal.")

@@ -25,6 +25,7 @@ class Restore(unittest.TestCase):
         return dict(intents=[self.job], receipts=[self.proof], consumed=[self.request], held=[])
 
     def commit(self):
+        self.peer.ok("worker", "dispatch", lease=self.lease)
         self.peer.ok("destination", "complete", lease=self.lease, proof=self.proof)
         self.peer.ok("destination", "consume", delivery=self.delivery, request=self.request)
 
@@ -91,6 +92,8 @@ class Restore(unittest.TestCase):
         peer.ok("operator", "compare", **self.evidence())
         peer.denied("editor", "resume")
         peer.denied("operator", "resume")
+        peer.denied("approver", "resume")
+        peer.ok("operator", "compare", **self.evidence())
         peer.ok("approver", "resume")
         self.assertEqual(peer.status()["path"], "hub")
         peer.denied("destination", "consume", delivery=self.delivery, request=self.request)

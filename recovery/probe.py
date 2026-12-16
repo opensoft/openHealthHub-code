@@ -71,8 +71,10 @@ def encoded(data):
 
 def receipt(job):
     event = job["event"]
+    action = {"final": "read_final_facts", "correction": "read_corrected_facts",
+              "withdrawal": "review_withdrawal"}[event["change"]["type"]]
     return {"route_id": event["route_id"], "recipient_id": event["destination_id"],
-            "delivery_id": event["delivery_id"], "action": "read_final_facts",
+            "delivery_id": event["delivery_id"], "action": action,
             "event_sha256": hashlib.sha256(encoded(event)).hexdigest(), "status": "accepted"}
 
 
@@ -208,6 +210,23 @@ class Service:
         query = ("SELECT count(*) FROM pg_locks WHERE relation='recovery'::regclass "
                  "AND mode='RowExclusiveLock' AND NOT granted")
         self.until(lambda: sql(query) == "1")
+
+    def stop_before_reply(self, actor, op, **fields):
+        # Fill the real response pipe with a known marker. Even a fast
+        # database cannot race a partial acknowledgement past this barrier.
+        import fcntl
+        proc = self.proc
+        size = fcntl.fcntl(proc.stdout, fcntl.F_GETPIPE_SZ)
+        marker = b"!" * size
+        with open(f"/proc/{proc.pid}/fd/1", "wb", buffering=0) as writer:
+            os.set_blocking(writer.fileno(), False)
+            check(writer.write(marker) == size)
+        self.submit(actor, op, **fields)
+        self.wait_for_commit(self.revision+1)
+        proc.kill()
+        proc.wait(timeout=4)
+        check(proc.stdout.read(size+1) == marker)
+        self.stop()
 
     def wait_for_commit(self, revision):
         self.until(lambda: self.committed() == revision)

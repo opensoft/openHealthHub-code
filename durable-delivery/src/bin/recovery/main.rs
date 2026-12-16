@@ -19,7 +19,9 @@ fn require(ok: bool) -> Result<()> {
 fn next<T: DeserializeOwned>(input: &mut impl BufRead) -> Result<T> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    input.take(65536).read_until(b'\n', &mut bytes)?;
+    // A bounded comparison can include 64 events, each with 128 current
+    // and 128 prior targets, plus their escaped JSON and receipt proofs.
+    input.take(4_194_304).read_until(b'\n', &mut bytes)?;
     require(bytes.last() == Some(&b'\n'))?;
     Ok(serde_json::from_slice(&bytes)?)
 }
@@ -56,7 +58,7 @@ fn run() -> Result<()> {
         let revision = durable.revision;
         result = durable.apply(role, command, live)?;
         if durable.revision != revision {
-            journal.commit(&durable, revision)?;
+            journal.commit(&mut durable, revision)?;
         }
     }
 }

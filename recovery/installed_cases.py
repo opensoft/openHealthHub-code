@@ -78,6 +78,8 @@ class InstalledRestart(unittest.TestCase):
         self.assertEqual(x.resume("approver"), "denied")
         self.assertEqual(x.compare(), "ok")
         self.assertEqual(x.resume("operator"), "denied")
+        self.assertEqual(x.resume("approver"), "denied")
+        self.assertEqual(x.compare(), "ok")
         self.assertEqual(x.resume("approver"), "ok")
         self.assertEqual(x.consume(task, nonce), "denied")
         self.assertEqual(x.ledger(), before)

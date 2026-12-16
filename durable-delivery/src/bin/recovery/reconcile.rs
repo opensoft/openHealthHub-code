@@ -1,4 +1,4 @@
-use super::{Command, Item, Outcome, Proof, Role, State};
+use super::{Command, Item, Notice, Outcome, Proof, Role, State};
 use crate::journal::{authenticated_copy, checkpoint};
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -10,12 +10,12 @@ fn same<T: PartialEq>(want: Vec<&T>, observed: &[T]) -> bool {
 impl State {
     pub(super) fn restrict(&mut self, role: Role, cmd: &Command) -> Option<Outcome> {
         match (role, cmd) {
-            (Role::Operator, Command::Pause) => {}
-            (Role::Source | Role::Destination, Command::Revoke) => {
+            (Role::Operator, Command::Pause {}) => {}
+            (Role::Source | Role::Destination, Command::Revoke {}) => {
                 self.grants.remove(&role);
                 self.blocked = true;
             }
-            (Role::Operator, Command::Restore) if self.published && self.decisions < 64 => {
+            (Role::Operator, Command::Restore {}) if self.published && self.decisions < 64 => {
                 self.generation += 1;
                 self.restore_copy = self
                     .checkpoint
@@ -44,10 +44,16 @@ impl State {
     }
 
     pub(super) fn consume(&mut self, delivery: Uuid, request: Uuid) -> Outcome {
-        let accepted = self
-            .jobs
-            .iter()
-            .any(|j| !j.held && j.item.event.delivery_id == delivery && j.proof.is_some());
+        let accepted = self.jobs.iter().enumerate().any(|(i, job)| {
+            let event = &job.item.event;
+            !job.held
+                && job.proof.is_some()
+                && event.delivery_id == delivery
+                && !matches!(event.change, Notice::Withdrawal { .. })
+                && !self.jobs[i + 1..]
+                    .iter()
+                    .any(|j| j.item.event.encounter_ref == event.encounter_ref)
+        });
         if accepted
             && request.get_variant() == uuid::Variant::RFC4122
             && (1..=8).contains(&request.get_version_num())

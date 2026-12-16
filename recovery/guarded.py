@@ -1,4 +1,5 @@
 """Installed site supervisor for the synthetic process-stop rehearsal."""
+from base64 import b64encode
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import frappe
 from committed import Transactions, reading, snapshot
 from fixture import check, reply
 from schedule import remaining
+from siteio import packet
 
 
 def unacknowledged(tx, visit, boundary):
@@ -25,24 +27,93 @@ def unacknowledged(tx, visit, boundary):
     return {"boundary": boundary}
 
 
+def position(tx, event):
+    # Follow the committed Encounter lineage. Outbox seq is site-wide,
+    # whereas delivery order is scoped to this encounter.
+    change = event["change"]
+    point, = [p for p in change["targets"] if p["kind"] == "Encounter"]
+    encounter, = [value for value in tx.encounters
+                  if tx.ref("Encounter", value) == event["encounter_ref"] == point["ref"]]
+    digest = tx.fingerprint
+    key = digest(("Encounter", encounter, point["version"]))
+    fields = (tx.channel.scope, digest(encounter), digest(("Encounter", encounter)))
+    with reading() as sql:
+        rows = sql("SELECT ref,previous FROM ehr_fact_history "
+                   "WHERE scope=%s AND encounter=%s AND resource=%s", fields)
+    chain = dict(rows)
+    check(len(chain) == len(rows))
+    sequence = int(change["type"] == "withdrawal")
+    while key:
+        key = chain.pop(key)
+        sequence += 1
+    return sequence
+
+
 def sweep(tx):
     check(tx.peer.role == "chart")
     with reading() as sql:
         rows = sql("SELECT message_id FROM ehr_outbox WHERE pair=%s "
                    "AND envelope IS NOT NULL ORDER BY seq",
                    (tx.peer.gate.pair_id(tx.peer.cfg),))
-    return [tx.source(mid) for mid, in rows]
+    events = [tx.source(mid) for mid, in rows]
+    return [dict(event=event, sequence=position(tx, event)) for event in events]
 
 
 def interrupt_receiver(tx, frame, boundary):
-    check(tx.peer.role == "practice" and boundary in ("before", "after"))
+    check(tx.peer.role == "practice" and boundary in ("before", "after", "ordinary"))
     frappe.set_user(tx.peer.user)
     answer = tx.peer.module("ehr_site").receive(**frame)
+    if boundary == "before":
+        return {"boundary": "before"}
+    deadline = tx.commit_permit()
+    if type(deadline) is not int or time.clock_gettime_ns(time.CLOCK_BOOTTIME)//1_000_000 >= deadline:
+        frappe.db.rollback()
+        return "refused"
+    frappe.db.commit()
     if boundary == "after":
-        frappe.db.commit()
-    # Keep the original authenticated packet local. Reopen against fresh
-    # practice evidence before permitting any response to the source.
-    return {"boundary": boundary, "answer": answer}
+        return {"boundary": "after"}
+    tx.endpoint.packet = frame
+    tx.endpoint.answer = answer
+    return "committed"
+
+
+def recover_answer(tx, event, frame):
+    # The transient response was destroyed with the practice process.
+    # A read-only lookup must prove the exact original accepted outcome
+    # before the practice's own channel may encode that same receipt.
+    check(tx.peer.role == "practice" and tx.peer.authority(event))
+    msg = tx.channel.unpack("notify", packet(frame))
+    check(all(event[k] == v for k, v in tx.project(msg).items()))
+    mid = event["message_id"]
+    issuer = tx.fingerprint([tx.channel.tenant, tx.channel.chart])
+    bound = (issuer, mid, tx.peer.gate.binding(tx.channel, msg))
+    with reading() as sql:
+        row, = sql("SELECT outcome FROM ehr_receipts WHERE issuer=%s AND event=%s", bound[:2])
+        outcome = json.loads(row[0])
+        check(tx.receipt(sql, bound, outcome, event["change"], False))
+        encoded = tx.channel.pack("receipt/"+mid, outcome)
+    tx.endpoint.packet = frame
+    tx.endpoint.answer = b64encode(encoded).decode("ascii")
+    return "recovered"
+
+
+def verify_receipt(tx, event):
+    change = event["change"]
+    if change["type"] != "withdrawal":
+        return tx.confirm(event)
+    # This workload exercises a current bilateral grant. Historical
+    # authorization is a separate path in the installed 010 suite.
+    check(tx.peer.authority(event))
+    msg = tx.channel.unpack("notify", packet(tx.endpoint.packet))
+    check(all(event[k] == v for k, v in tx.project(msg).items()))
+    mid = event["message_id"]
+    key = tx.fingerprint([tx.channel.tenant, tx.channel.chart])
+    bound = (key, mid, tx.peer.gate.binding(tx.channel, msg))
+    from base64 import b64decode
+    receipt = tx.channel.unpack("receipt/"+mid, b64decode(tx.endpoint.answer, validate=True))
+    with reading() as sql:
+        check(tx.receipt(sql, bound, receipt, change, False))
+    return receipt["action"]
 
 
 def absent(tx, event):
@@ -57,16 +128,16 @@ def absent(tx, event):
         return not sql("SELECT 1 FROM ehr_receipts WHERE issuer=%s AND event=%s", bound)
 
 
-def wait_time(tx, mid):
+def wait_time(tx, mid, attempt):
     check(tx.peer.role == "chart")
     with reading() as sql:
         rows = sql("SELECT message_id, attempts, status, last_code, next_due FROM ehr_outbox "
-                   "WHERE pair=%s AND status IN ('ready','sending') ORDER BY seq LIMIT 1",
-                   (tx.peer.gate.pair_id(tx.peer.cfg),))
-        return remaining(mid, rows, int(time.time()))
+                   "WHERE pair=%s AND message_id=%s",
+                   (tx.peer.gate.pair_id(tx.peer.cfg), mid))
+        return remaining(mid, rows, int(time.time()), attempt=attempt)
 
 
-def retry_dispatch(tx, mid):
+def retry_dispatch(tx, mid, attempt):
     peer = tx.peer
     frappe.init(site=peer.site)
     try:
@@ -75,7 +146,7 @@ def retry_dispatch(tx, mid):
             rows = sql("SELECT message_id, attempts, status, last_code FROM ehr_outbox "
                        "WHERE pair=%s AND status IN ('ready','sending') AND next_due<=%s "
                        "ORDER BY seq LIMIT 1", (peer.gate.pair_id(peer.cfg), int(time.time())))
-            check(rows == ((mid, 1, "ready", "retry"),))
+            check(attempt in (1, 2) and rows == ((mid, attempt, "ready", "retry"),))
         return peer.module("ehr_site").dispatch(limit=1)
     finally:
         frappe.destroy()
@@ -118,11 +189,22 @@ def handle(peer, data):
     action = data.pop("action")
     tx = peer.transactions
     if action == "crash_receive":
+        check(peer.role == "practice" and peer.authority(data["event"]))
+        msg = tx.channel.unpack("notify", packet(data["frame"]))
+        check(all(data["event"][k] == v for k, v in tx.project(msg).items()))
         return interrupt_receiver(tx, data["frame"], data["boundary"])
     if action == "reopen":
-        tx.endpoint.packet = data["frame"]
-        tx.endpoint.answer = data["answer"]
-        return tx.confirm(data["event"])
+        return recover_answer(tx, **data)
+    if action == "confirm":
+        return verify_receipt(tx, data["event"])
+    if action == "crash_change":
+        if data["kind"] == "correction":
+            result = tx.sign(data["visit"], correction=True)
+        else:
+            check(data["kind"] == "withdrawal")
+            result = tx.withdraw(data["visit"], permitted=True)
+        check(result["change"]["type"] == data["kind"])
+        return {"boundary": "after"}
     if action == "absent":
         return absent(tx, **data)
     if action == "observe":
@@ -132,7 +214,7 @@ def handle(peer, data):
     if action == "retry":
         mid = data["mid"]
         check(peer.role == "chart" and tx.in_flight is None)
-        frame = tx.endpoint.start(lambda: retry_dispatch(tx, mid))
+        frame = tx.endpoint.start(lambda: retry_dispatch(tx, mid, data["attempt"]))
         tx.in_flight = tx.source(mid)
         return frame
     if action == "crash_sign":
@@ -157,7 +239,11 @@ def application(peer, stream):
     try:
         frappe.init(site=peer.site)
         frappe.connect()
+        def ask():
+            response(stream, {"vote": "effect"})
+            return receive(stream)
         peer.transactions = Transactions(peer)
+        peer.transactions.commit_permit = ask
         response(stream, "ready")
         while True:
             result = handle(peer, receive(stream))
@@ -206,17 +292,23 @@ class SiteProcess:
     def call(self, command):
         response(self.stream, command)
         result = receive(self.stream)
+        if result == {"vote": "effect"}:
+            reply(result)
+            response(self.stream, json.loads(sys.stdin.readline(128)))
+            result = receive(self.stream)
         if isinstance(result, dict) and "fault" in result:
             return result
         if command["action"] == "crash_receive":
-            check(result["boundary"] == command["boundary"])
+            if result in ("committed", "refused"):
+                return result
+            check(result == {"boundary": command["boundary"]})
             self.stop()
             self.start()
             if command["boundary"] == "before":
                 return "stopped"
-            return self.call({"action": "reopen", "answer": result["answer"],
-                              "frame": command["frame"], "event": command["event"]})
-        if command["action"] == "crash_sign":
+            return self.call({"action": "reopen", "frame": command["frame"],
+                              "event": command["event"]})
+        if command["action"] in ("crash_sign", "crash_change"):
             check(result == {"boundary": command["boundary"]})
             self.stop()
             self.start()
