@@ -1,0 +1,240 @@
+"""Local-only installed exchange qualification on disposable private pipes."""
+from base64 import b64encode
+from contextlib import contextmanager
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import subprocess as sp
+import sys
+import tempfile
+from uuid import uuid4
+
+HERE = Path(__file__).resolve().parent
+CODE = HERE.parent
+sys.path[:0] = [str(CODE/"frappe_qualification"), str(CODE/"ci"), str(HERE)]
+import run as launcher
+import screen_run as browser
+from inputs import (FACTS, LINK, MAPPING, PACKAGES, IMAGE, LAYERS,
+                    check_sites, package, require, verify_package)
+
+CASES = {"test_activation", "test_foreign_relationship", "test_current_eligibility"}
+ROLES = ("chart", "practice")
+WEB = [*launcher.WEB, "--network=none"]
+GATE = b64encode(launcher.gate().encode()).decode()
+
+
+def count(passed):
+    require(len(passed) == len(CASES) and set(passed) == CASES)
+    return len(passed)
+
+
+@contextmanager
+def pool():
+    active = {}
+    try:
+        yield active
+    finally:
+        launcher.cleanup(list(reversed(active.items())))
+
+
+def upload(*names, folder=HERE):
+    files = {}
+    for name in names:
+        path = folder / name
+        require(path.resolve() == path and path.parent == folder and path.is_file())
+        require(path.stat().st_size < 131072)
+        files[name] = b64encode(path.read_bytes()).decode()
+    return files
+
+
+class Failure(Exception):
+    def __init__(self, stage, line=0):
+        self.stage = stage
+        self.line = line
+
+
+def receive(proc, seconds=180):
+    result = launcher.receive(proc, seconds)
+    if isinstance(result, dict) and "fault" in result:
+        raise Failure("installation", int(result["fault"]))
+    return result
+
+
+def inputs(peers):
+    image = json.loads(launcher.output("docker", "image", "inspect", IMAGE))[0]
+    layers = image["RootFS"]["Layers"]
+    require(image["Id"] == IMAGE and sha256(("\n".join(layers)+"\n").encode()).hexdigest() == LAYERS)
+    return {role: package(peers, role) for role in ROLES}
+
+
+def agreements(active, label):
+    files = upload("approval.py")
+    files["retention.py"] = GATE
+    name = label+"-approval"
+    proc = active[name] = launcher.launch(WEB, IMAGE, name, "env/bin/python", files, "approval.py")
+    data = receive(proc, 30)
+    require(len(data) == 3 and proc.wait(timeout=10) == 0)
+    launcher.removed(name)
+    return data
+
+
+def send_all(sites, action, bodies):
+    for site, body in zip(sites, bodies, strict=True):
+        launcher.send(site, dict(action=action, **body))
+    for site in sites:
+        require(receive(site) is True)
+
+
+def install(active, label, packages):
+    pairs = agreements(active, label)
+    files = upload("site.py", "inputs.py")
+    files["fixture.py"] = launcher.upload([launcher.HERE/"site.py"])["site.py"]
+    files["retention.py"] = GATE
+    sites = []
+    for n, pair in enumerate(pairs):
+        pair["encounters"] = ["SYN-"+uuid4().hex[:14] for _ in range(12)]
+        pair["subscriber"] = f"BILLING-TEST-{n+1:06d}"
+        for role, other in zip(ROLES, reversed(ROLES)):
+            name = f"{label}-{n}-{role}"
+            proc = active[name] = launcher.launch(WEB, IMAGE, name, "env/bin/python",
+                                                   files | packages[role], "site.py")
+            sites.append(proc)
+            launcher.send(proc, dict(site=pair["names"][role], peer=pair["names"][other],
+                                      role=role, cfg=pair["cfg"], uid=pair["uid"], patient=pair["patient"],
+                                      encounters=pair["encounters"], subscriber=pair["subscriber"]))
+    tokens = [receive(p, 240)["integration"] for p in sites]
+    send_all(sites, "migrate", [dict(peer_token=tokens[i ^ 1]) for i in range(len(sites))])
+    for step in range(4):
+        for published in ([False, True] if step else [True]):
+            send_all(sites, "stage", [dict(proof=p["proofs"][step], published=published)
+                                     for p in pairs for _ in ROLES])
+    rows = []
+    for site in sites:
+        launcher.send(site, {"action": "inventory"})
+        rows.append(receive(site))
+    check_sites(rows)
+    return sites, [dict(tenant_id=p["cfg"]["tenant"], source_id=p["cfg"]["chart"],
+                        destination_id=p["cfg"]["practice"], link_id=p["uid"],
+                        route_id=str(uuid4()), purpose="billing", profile="openchart-billing-v1",
+                        facts_pin=FACTS, link_pin=LINK, mapping_pin=MAPPING) for p in pairs]
+
+
+def authority(sites, bindings, binding):
+    if binding not in bindings[:2]:
+        return False
+    start = 2 * bindings.index(binding)
+    pair = sites[start:start+2]
+    for peer in pair:
+        launcher.send(peer, dict(action="authority", binding=binding))
+    votes = [receive(peer, 2) for peer in pair]
+    return len(votes) == 2 and all(vote is True for vote in votes)
+
+
+def location(text):
+    allowed = {"control", "controller", "screen_cases", "test_activation", "test_delivery",
+               "test_review", "test_withdrawal", "observer", "transport"}
+    frames = [(name, int(line)) for name, line in re.findall(
+        r"(?:^| )([a-z_]+)\.py@([0-9]{1,4})(?= |$)", text) if name in allowed]
+    return frames[-1] if frames else ("qualification", 0)
+
+
+def relay(hub, admin, client, name, bindings, sites):
+    require(receive(admin, 240) == "installed")
+    launcher.send(hub, "installed")
+    passed = []
+    while True:
+        request = receive(hub)
+        if "results" in request:
+            break
+        if "case" in request:
+            case = request["case"]
+            require(case in CASES and case not in passed)
+            if request["ok"] is not True:
+                raise Failure(*location(request["where"]))
+            passed.append(case)
+            launcher.send(hub, "received")
+        elif "browser" in request:
+            launcher.send(hub, browser.browser_request(client, request, name))
+        elif set(request) == {"authority"}:
+            launcher.send(hub, authority(sites, bindings, request["authority"]))
+        elif request == {"bindings": True}:
+            launcher.send(hub, bindings)
+        else:
+            browser.site_request(admin, hub, request)
+    browser.observe(name)
+    require(browser.browser_request(client, {"browser": "reset"}, name) == {})
+    result = request["results"]
+    require(result == dict(count=count(passed), passed=passed, failed=[]))
+    return passed
+
+
+def verify_preflight(log):
+    gate = (b"Loopback verified, no external routes, independent watchdog active.\n"
+            b"Fresh trust rejects prior signature. Teardown, 24h and day-30 boundaries verified.\n")
+    require(log == gate + b"Watchdog armed with disposable canaries\n"
+            b"Independent watchdog expired. Abandoned namespace and volatile mounts removed.\n"
+            + gate + b"Entry preflight passed.\n")
+
+
+def qualify(active, label, sites, bindings):
+    import delivery
+    require(len(sites) == 6 and all(site.poll() is None for site in sites))
+    tests = launcher.upload([launcher.HERE/name for name in
+                             ("controller.py", "scenarios.py", "inspection.py")])
+    tests.update(upload("test_activation.py", "control.py"))
+    tests["screen_cases.py"] = b64encode(browser.browser_files()[0]).decode()
+    participant = upload("client.py", "session.py", "transport.py", folder=CODE/"participant")
+    tests.update({"participant/"+key: val for key, val in participant.items()})
+    image = delivery.build("exchange")
+    probe = ("import sys;sys.path.insert(0,sys.argv[1]);"
+             "import delivery;delivery.preflight(sys.argv[2])")
+    checked = sp.run([sys.executable, "-IB", "-c", probe, CODE/"ci", image],
+                     capture_output=True, timeout=124, check=True)
+    require(not checked.stderr)
+    verify_preflight(checked.stdout)
+    with tempfile.TemporaryDirectory() as tmp:
+        profile = Path(tmp)/"seccomp.json"
+        driver = browser.inputs(profile)
+        hub = active[label] = launcher.launch(launcher.HUB, image, label, "python3", tests, "control.py")
+        require(receive(hub) == "ready")
+        cid = launcher.output("docker", "inspect", "-f", "{{.Id}}", label)
+        require(re.fullmatch("[0-9a-f]{64}", cid))
+        files = launcher.upload(launcher.CLIENT + [launcher.HERE/"site.py", launcher.HERE/"inspection.py"])
+        files["retention.py"] = GATE
+        web = label+"-web"
+        admin = active[web] = launcher.launch([*launcher.WEB, "--network=container:"+cid],
+                                               launcher.IMAGE, web, "env/bin/python", files, "site.py")
+        name = label+"-browser"
+        client = browser.browser(active, name, cid, driver, profile, browser.browser_files()[1])
+        return relay(hub, admin, client, name, bindings, sites)
+
+
+def main(peers):
+    label = "ohh-010-"+uuid4().hex
+    packages = inputs(peers)
+    with pool() as active:
+        sites, bindings = install(active, label, packages)
+        passed = qualify(active, label, sites, bindings)
+    require(all(p.returncode == 0 for p in active.values()))
+    print("Verified 6 migrated peers, 2 tenant bindings, 1 direct control, "
+          f"1 administration site, {count(passed)} installed cases and removal.")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit("expected pinned local peer directory")
+    try:
+        main(Path(sys.argv[1]).resolve(strict=True))
+    except Failure as fault:
+        print("Stopped at", fault.stage, fault.line)
+        raise SystemExit(1)
+    except Exception as error:
+        trace = error.__traceback__
+        line = 0
+        while trace:
+            if trace.tb_frame.f_code.co_filename == __file__:
+                line = trace.tb_lineno
+            trace = trace.tb_next
+        print("Stopped at launcher", line)
+        raise SystemExit(1)
