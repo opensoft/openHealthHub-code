@@ -23,7 +23,11 @@ from abandon import interruption, verify as verify_abandonment
 CASES = {"test_activation", "test_foreign_relationship", "test_current_eligibility",
          "test_atomic_final", "test_lost_reply", "test_y_unproven", "test_z_no_shortcut",
          "test_current_facts", "test_stopped_read", "test_grant_ends", "test_x_missing_predecessor",
-         "test_outage", "test_za_stop_destination", "test_zb_stop_source", "test_zz_historical"}
+         "test_active_foreign", "test_after_response", "test_outage"}
+ASSIGNMENTS = dict.fromkeys(CASES, 0)
+ASSIGNMENTS.update(dict.fromkeys(("test_za_stop_destination", "test_zb_stop_source",
+                                  "test_zc_after_observation", "test_zz_historical"), 1))
+CASES = set(ASSIGNMENTS)
 ROLES = ("chart", "practice")
 WEB = [*launcher.WEB, "--network=none"]
 GATE = b64encode(launcher.gate().encode()).decode()
@@ -104,7 +108,7 @@ def install(active, label, packages):
     files["retention.py"] = GATE
     sites = []
     for n, pair in enumerate(pairs):
-        pair["encounters"] = ["SYN-"+uuid4().hex[:14] for _ in range(14)]
+        pair["encounters"] = ["SYN-"+uuid4().hex[:14] for _ in range(17)]
         pair["subscriber"] = f"BILLING-TEST-{n+1:06d}"
         for role, other in zip(ROLES, reversed(ROLES)):
             name = f"{label}-{n}-{role}"
@@ -112,7 +116,7 @@ def install(active, label, packages):
                                                    files | packages[role], "site.py")
             sites.append(proc)
             launcher.send(proc, dict(site=pair["names"][role], peer=pair["names"][other],
-                                      role=role, cfg=pair["cfg"], uid=pair["uid"], patient=pair["patient"],
+                                      role=role, mapping_key=pair["mapping_key"], cfg=pair["cfg"], uid=pair["uid"], patient=pair["patient"],
                                       encounters=pair["encounters"], subscriber=pair["subscriber"]))
     tokens = [receive(p, 240)["integration"] for p in sites]
     send_all(sites, "migrate", [dict(peer_token=tokens[i ^ 1]) for i in range(len(sites))])
@@ -151,6 +155,22 @@ def location(text):
     return frames[-1] if frames else ("qualification", 0)
 
 
+class Assignments:
+    def __init__(self):
+        self.current = None
+        self.passed = []
+
+    def begin(self, case):
+        require(case in CASES and self.current is None and case not in self.passed)
+        self.current = case
+        return ASSIGNMENTS[case]
+
+    def finish(self, case):
+        require(self.current is not None and self.current == case)
+        self.passed.append(case)
+        self.current = None
+
+
 class Handoff:
     def __init__(self, sites):
         self.sites = sites
@@ -163,7 +183,7 @@ class Handoff:
         return receive(site, 20)
 
     def handle(self, index, operation, **data):
-        require(type(index) is int and index in (0, 2))
+        require(type(index) is int and (index in (0, 2) or index == 1 and operation == "ledger"))
         source, practice = self.sites[2*index:2*index+2]
         if operation in ("end_link", "enable_history", "authorize_history", "prior"):
             votes = [self.call(peer, operation, **data) for peer in (source, practice)]
@@ -174,6 +194,18 @@ class Handoff:
             if data["permitted"]:
                 require(self.handle(index, "enable_history"))
             return self.call(source, operation, **data)
+        if operation in ("begin_review", "direct_read", "read", "current", "disturb",
+                         "end_review", "history", "status"):
+            return self.review(index, operation, source, practice, data)
+        if operation in ("preservation", "withdrawn"):
+            if operation == "preservation":
+                return self.call(practice, operation)
+            result = self.call(source, operation, **data)
+            require(result == self.call(practice, operation, **data))
+            return result
+        return self.delivery(index, operation, source, practice, data)
+
+    def review(self, index, operation, source, practice, data):
         if operation == "begin_review":
             require(index not in self.reads)
             query = self.call(practice, operation, **data)
@@ -203,6 +235,8 @@ class Handoff:
             return observed
         if operation == "status":
             return self.call(practice, operation, **data)
+
+    def delivery(self, index, operation, source, practice, data):
         if operation == "ledger":
             return self.call(source, "ledger") | self.call(practice, "ledger")
         if operation in ("source", "sign"):
@@ -226,7 +260,8 @@ class Handoff:
 def relay(hub, admin, client, name, bindings, sites):
     require(receive(admin, 240) == "installed")
     launcher.send(hub, "installed")
-    passed = []
+    assignment = Assignments()
+    passed = assignment.passed
     handoff = Handoff(sites)
     while True:
         request = receive(hub)
@@ -237,7 +272,7 @@ def relay(hub, admin, client, name, bindings, sites):
             require(case in CASES and case not in passed)
             if request["ok"] is not True:
                 raise Failure(*location(request["where"]))
-            passed.append(case)
+            assignment.finish(case)
             launcher.send(hub, "received")
         elif "browser" in request:
             launcher.send(hub, browser.browser_request(client, request, name))
@@ -248,8 +283,7 @@ def relay(hub, admin, client, name, bindings, sites):
         elif set(request) == {"bindings"}:
             require(not handoff.frames and not handoff.reads)
             case = request["bindings"]
-            require(case in CASES and case not in passed)
-            if case.startswith(("test_za_", "test_zb_", "test_zz_")):
+            if assignment.begin(case) == 1:
                 handoff = Handoff(sites[2:4]+sites[:2]+sites[4:])
                 launcher.send(hub, [bindings[1], bindings[0], bindings[2]])
             else:
@@ -257,7 +291,7 @@ def relay(hub, admin, client, name, bindings, sites):
                 launcher.send(hub, bindings)
         else:
             browser.site_request(admin, hub, request)
-    require(not handoff.frames and not handoff.reads)
+    require(not handoff.frames and not handoff.reads and assignment.current is None)
     browser.observe(name)
     require(browser.browser_request(client, {"browser": "reset"}, name) == {})
     result = request["results"]
@@ -273,8 +307,21 @@ def verify_preflight(log):
             + gate + b"Entry preflight passed.\n")
 
 
-def qualify(active, label, sites, bindings):
-    import delivery
+def prepare():
+    image = sp.check_output(["docker", "build", "--quiet", "--target", "exchange",
+                             "-f", "ci/Dockerfile.delivery", "."], cwd=CODE, timeout=120,
+                            text=True).strip()
+    require(re.fullmatch("sha256:[0-9a-f]{64}", image))
+    probe = ("import sys;sys.path.insert(0,sys.argv[1]);"
+             "import delivery;delivery.preflight(sys.argv[2])")
+    checked = sp.run([sys.executable, "-IB", "-c", probe, CODE/"ci", image],
+                     capture_output=True, timeout=124, check=True)
+    require(not checked.stderr)
+    verify_preflight(checked.stdout)
+    return image
+
+
+def qualify(active, label, sites, bindings, image):
     require(len(sites) == 6 and all(site.poll() is None for site in sites))
     tests = launcher.upload([launcher.HERE/name for name in
                              ("controller.py", "scenarios.py", "inspection.py")])
@@ -283,13 +330,6 @@ def qualify(active, label, sites, bindings):
     tests["screen_cases.py"] = b64encode(browser.browser_files()[0]).decode()
     participant = upload("client.py", "session.py", "transport.py", folder=CODE/"participant")
     tests.update({"participant/"+key: val for key, val in participant.items()})
-    image = delivery.build("exchange")
-    probe = ("import sys;sys.path.insert(0,sys.argv[1]);"
-             "import delivery;delivery.preflight(sys.argv[2])")
-    checked = sp.run([sys.executable, "-IB", "-c", probe, CODE/"ci", image],
-                     capture_output=True, timeout=124, check=True)
-    require(not checked.stderr)
-    verify_preflight(checked.stdout)
     with tempfile.TemporaryDirectory() as tmp:
         profile = Path(tmp)/"seccomp.json"
         driver = browser.inputs(profile)
@@ -310,10 +350,11 @@ def qualify(active, label, sites, bindings):
 def main(peers):
     label = "ohh-010-"+uuid4().hex
     packages = inputs(peers)
+    image = prepare()
     verify_abandonment(launcher, WEB, GATE)
     with pool() as active:
         sites, bindings = install(active, label, packages)
-        passed = qualify(active, label, sites, bindings)
+        passed = qualify(active, label, sites, bindings, image)
     require(all(p.returncode == 0 for p in active.values()))
     print("Verified 6 migrated peers, 2 tenant bindings, 1 direct control, "
           f"1 administration site, {count(passed)} installed cases and removal.")

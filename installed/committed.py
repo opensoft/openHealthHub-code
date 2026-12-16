@@ -83,7 +83,7 @@ class Transactions(Fresh, Ended):
         return self.source(mid)
 
     def ref(self, kind, value):
-        return opaque(self.peer.cfg["transport_key"], kind, value)
+        return opaque(self.peer.mapping_key, kind, value)
 
     def pointer(self, target):
         kind = target["resource_type"]
@@ -153,7 +153,8 @@ class Transactions(Fresh, Ended):
             return signed["action"] if ok else None
 
     def handle(self, action, data):
-        if action in ("end_link", "enable_history", "withdraw", "authorize_history", "prior", "submitted"):
+        if action in ("end_link", "enable_history", "withdraw", "authorize_history", "prior", "submitted",
+                      "preservation", "withdrawn"):
             return getattr(self, action)(**data)
         if action in ("begin_review", "read", "current", "disturb", "history", "status"):
             return getattr(self, action)(**data)

@@ -69,6 +69,14 @@ class Activation:
         self.assertEqual(self.journal(), (0, 0))
 
 
+    def activate_other(self):
+        revision = self.observe(self.q)
+        for role, op in (("editor", "draft"), ("publisher", "grant"),
+                         ("recipient", "grant"), ("approver", "publish")):
+            status, revision = command(self.q, role, op, revision)
+            self.assertEqual(status, 200)
+        self.assertEqual(self.observe(self.q)["state"], "active")
+
     def test_active_foreign(self):
         self.activate()
         self.activate_other()

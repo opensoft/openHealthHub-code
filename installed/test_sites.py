@@ -9,6 +9,12 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 
+def controller():
+    with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
+                                    str(HERE.parent/"frappe_qualification"), *sys.path]):
+        return importlib.import_module("control")
+
+
 class Installation(unittest.TestCase):
     def setUp(self):
         self.assertTrue((HERE / "run.py").is_file(), "installed qualification launcher missing")
@@ -77,9 +83,7 @@ class Installation(unittest.TestCase):
                 self.assertEqual(output.getvalue(), "")
 
     def test_callback_must_finish(self):
-        with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
-                                        str(HERE.parent/"frappe_qualification"), *sys.path]):
-            control = importlib.import_module("control")
+        control = controller()
         adapter = control.Adapter({"route_id": "current"})
         adapter.query = {"event": {"delivery_id": "one"}, "request_id": "nonce"}
         adapter.accepted.add("one")
@@ -160,9 +164,7 @@ class Installation(unittest.TestCase):
             self.runner.package(HERE, "other")
 
     def test_live_authority(self):
-        with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
-                                        str(HERE.parent/"frappe_qualification"), *sys.path]):
-            control = importlib.import_module("control")
+        control = controller()
         binding = {"route_id": "assigned", "link_id": "current"}
         adapter = control.Adapter(binding)
         with patch.object(control, "rpc", side_effect=[True, False, "yes"]) as observe:
@@ -181,9 +183,7 @@ class Installation(unittest.TestCase):
 
     def test_journal_timing(self):
         from unittest.mock import Mock
-        with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
-                                        str(HERE.parent/"frappe_qualification"), *sys.path]):
-            control = importlib.import_module("control")
+        control = controller()
         case = control.Installed("test_foreign_relationship")
         case.p = Mock(schema="pilot_"+"a"*32)
         with patch.object(control, "select", return_value="1|0") as probe:
@@ -216,7 +216,10 @@ class Installation(unittest.TestCase):
                     with self.subTest(name=name):
                         self.assertLessEqual(sum(isinstance(x, ast.If) for x in ast.walk(node)), 9)
         source = (HERE/"test_sites.py").read_text()
-        self.assertEqual(source.count('importlib.import_module("control")'), 1)
+        calls = [node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)
+                 and ast.unparse(node.func) == "importlib.import_module" and node.args
+                 and isinstance(node.args[0], ast.Constant) and node.args[0].value == "control"]
+        self.assertEqual(len(calls), 1)
         for name in ("control.py", "test_activation.py"):
             tree = ast.parse((HERE/name).read_text())
             used = {x.id for x in ast.walk(tree) if isinstance(x, ast.Name)}
@@ -225,9 +228,7 @@ class Installation(unittest.TestCase):
                     self.assertIn("command", used)
 
     def test_schema_readiness(self):
-        with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
-                                        str(HERE.parent/"frappe_qualification"), *sys.path]):
-            control = importlib.import_module("control")
+        control = controller()
         old, new = "pilot_"+"a"*32, "pilot_"+"b"*32
         self.assertTrue(hasattr(control, "new_schema"), "observer assumes immediate database readiness")
         with patch.object(control, "select", side_effect=[old, old, old+"\n"+new]):
@@ -261,9 +262,7 @@ class Installation(unittest.TestCase):
         self.assertTrue(expected <= self.runner.CASES, "missing installed delivery cases")
 
     def test_release_needs_fresh_proof(self):
-        with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
-                                        str(HERE.parent/"frappe_qualification"), *sys.path]):
-            control = importlib.import_module("control")
+        control = controller()
         adapter = control.Adapter({"route_id": "bound"})
         self.assertIs(adapter.call(op="release", id="unrelated"), False)
         self.assertIsNone(adapter.call(op="read", id="unrelated", request_id="unknown"))
@@ -272,9 +271,7 @@ class Installation(unittest.TestCase):
             observer.assert_not_called()
 
     def test_review_operations(self):
-        with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
-                                        str(HERE.parent/"frappe_qualification"), *sys.path]):
-            control = importlib.import_module("control")
+        control = controller()
         for fn in ("review", "apply", "correct", "status", "versions", "interrupt"):
             with self.subTest(fn=fn):
                 self.assertTrue(callable(getattr(control.Installed, fn, None)), "missing review operation")
@@ -283,9 +280,7 @@ class Installation(unittest.TestCase):
 
     def test_offline_read_closes_request(self):
         from unittest.mock import Mock
-        with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
-                                        str(HERE.parent/"frappe_qualification"), *sys.path]):
-            control = importlib.import_module("control")
+        control = controller()
         trial = control.Installed("test_current_facts")
         trial.p = Mock()
         trial.p.proc.poll.return_value = -15
@@ -299,9 +294,7 @@ class Installation(unittest.TestCase):
         trial.b.peer.assert_called_with("end_review", packet=None)
 
     def test_callback_coverage(self):
-        with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
-                                        str(HERE.parent/"frappe_qualification"), *sys.path]):
-            control = importlib.import_module("control")
+        control = controller()
         for fn in ("ledger", "rollback", "final", "deliver", "attempt", "direct"):
             with self.subTest(fn=fn):
                 self.assertTrue(callable(getattr(control.Installed, fn, None)), "missing installed action")
@@ -312,9 +305,7 @@ class Installation(unittest.TestCase):
         self.assertTrue(expected <= self.runner.CASES, "missing installed stop cases")
 
     def test_revoke_before_handoff(self):
-        with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
-                                        str(HERE.parent/"frappe_qualification"), *sys.path]):
-            control = importlib.import_module("control")
+        control = controller()
         for side in ("source", "destination"):
             adapter = control.Adapter({"route_id": "bound"})
             adapter.pending = {"event": {"delivery_id": "one"}}

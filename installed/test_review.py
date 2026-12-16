@@ -39,10 +39,9 @@ class Review:
         self.deliver(event)
         start = self.ledger(0)
         for fault in ("verification", "key", "link", "pause"):
-            with self.subTest(fault=fault):
-                self.assertIsNone(self.review(0, 5, event, fault=fault))
-                self.assertEqual(start["evidence"], self.ledger(0)["evidence"])
-                self.assertEqual(self.p.api("recipient", READ, self.last_request), (404, None))
+            self.assertIsNone(self.review(0, 5, event, fault=fault))
+            self.assertEqual(start["evidence"], self.ledger(0)["evidence"])
+            self.assertEqual(self.p.api("recipient", READ, self.last_request), (404, None))
 
     def test_grant_ends(self):
         self.activate()

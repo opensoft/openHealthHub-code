@@ -39,7 +39,8 @@ def provision():
                       for r, k in signing.items()}
         proofs.append(dict(record=record, **signatures))
         previous = fingerprint(record)
-    return dict(cfg=cfg, names=names, proofs=proofs, uid=str(uuid4()), patient="SYN-"+secrets.token_hex(12))
+    return dict(cfg=cfg, names=names, proofs=proofs, mapping_key=secrets.token_hex(32),
+                 uid=str(uuid4()), patient="SYN-"+secrets.token_hex(12))
 
 
 if __name__ == "__main__":

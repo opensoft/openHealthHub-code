@@ -1,5 +1,6 @@
 """Withdrawal and outage checks on the same installed and authorized pilot."""
 from test_administration import command
+from observer import preserved
 from test_exchange import CAPS, EVENT, READ, STATUS, request
 
 
@@ -49,6 +50,7 @@ class Withdrawal:
         self.deliver(published)
         reviewed = self.review(0, 12, published)
         original = self.ledger(0)
+        snapshot = self.b.peer("preservation")
         self.end_link()
         self.assertEqual(self.p.api("recipient", READ, request(published)), (404, None))
         self.assertEqual(self.p.api("publisher", STATUS+published["delivery_id"]), (404, None))
@@ -71,6 +73,8 @@ class Withdrawal:
         self.assertEqual(self.p.api("publisher", STATUS+event["delivery_id"]), (404, None))
         self.assertEqual(self.status(0, 12, reviewed), "hold_for_review")
         self.assertEqual(self.submitted_advice(reviewed), "review_correction_or_void")
+        self.assertEqual(self.b.peer("withdrawn", visit=12)["count"], 2)
+        self.assertTrue(preserved(snapshot, self.b.peer("preservation")))
         after = self.ledger(0)
         self.assertEqual(after["receipts"], original["receipts"] + 1)
         self.assertEqual(after["evidence"], original["evidence"])

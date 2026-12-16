@@ -16,13 +16,16 @@ class Installed(unittest.TestCase):
             # Permit only stage numbers. Never reflect arbitrary runtime output.
             diagnostic = re.fullmatch(rb"Stopped at ([A-Za-z_]{1,32})(?: ([0-9]{1,4}))?\n",
                                       result.stdout)
-            if diagnostic:
+            if diagnostic and diagnostic.group(1) in {
+                    b"site", b"committed", b"fresh", b"siteio", b"ended", b"control", b"controller",
+                    b"screen_cases", b"test_activation", b"test_delivery", b"test_review",
+                    b"test_withdrawal", b"observer", b"handoff", b"qualification", b"launcher"}:
                 print(diagnostic.group(0).decode().rstrip())
         self.assertEqual(result.returncode, 0)
         self.assertTrue(result.stderr == b"", "unexpected diagnostics")
         self.assertIsNotNone(re.fullmatch(
             rb"Verified 6 migrated peers, 2 tenant bindings, 1 direct control, "
-            rb"1 administration site, ([2-9]|[1-9][0-9]+) installed cases and removal\.\n",
+            rb"1 administration site, 18 installed cases and removal\.\n",
             result.stdout), "incomplete installed evidence or unapproved output")
 
 

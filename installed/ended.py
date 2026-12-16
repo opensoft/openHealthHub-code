@@ -4,7 +4,7 @@ from uuid import uuid4
 import frappe
 
 from fixture import check
-from observer import same_versions
+from observer import same_versions, retired
 
 
 class Ended:
@@ -83,5 +83,34 @@ class Ended:
                               authorize_review=lambda scope: scope == self.channel.scope)
         try:
             return reader.review_action(revision, submitted=True)
+        finally:
+            frappe.db.rollback()
+
+    def preservation(self):
+        check(self.peer.role == "practice")
+        frappe.db.rollback()
+        try:
+            frappe.db.sql("START TRANSACTION READ ONLY")
+            def digest(table):
+                values = frappe.db.sql("SELECT * FROM " + table)
+                return self.fingerprint(sorted(repr(row) for row in values))
+            return dict(evidence=digest("ehr_evidence"),
+                        cases=digest("`tabOpenPractice Billing Case`"),
+                        claims=digest("`tabOpenPractice Claim Batch`"))
+        finally:
+            frappe.db.rollback()
+
+    def withdrawn(self, visit):
+        encounter = self.encounters[visit]
+        expected = {self.fingerprint((kind, key, 1))
+                    for kind, key in (("Encounter", encounter), ("Condition", encounter+"-DX"))}
+        frappe.db.rollback()
+        try:
+            frappe.db.sql("START TRANSACTION READ ONLY")
+            rows = frappe.db.sql("""SELECT ref,retired,withdrawn FROM ehr_fact_history
+                                WHERE scope=%s AND encounter=%s""",
+                                (self.channel.scope, self.fingerprint(encounter)))
+            check(retired(expected, rows))
+            return dict(count=len(rows), digest=self.fingerprint(sorted(rows)))
         finally:
             frappe.db.rollback()

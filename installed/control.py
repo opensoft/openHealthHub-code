@@ -17,7 +17,6 @@ from test_delivery import Delivery
 from test_review import Review
 from test_withdrawal import Withdrawal
 from handoff import DeliveryAdapter, Exchange
-from test_administration import command
 from test_exchange import uid
 from transport import AssignedPilot, Provision
 
@@ -27,16 +26,16 @@ def rpc(**fields):
     return json.loads(sys.stdin.readline())
 
 
-def select(sql):
+def select(sql, timeout=1):
     return subprocess.check_output(["psql", "-X", "-h", "/tmp/socket", "-d", "postgres",
                                     "-v", "ON_ERROR_STOP=1", "-Atc", sql],
-                                   text=True, timeout=3).strip()
+                                   text=True, timeout=timeout).strip()
 
 
-def schemas():
+def schemas(timeout=1):
     rows = select("SELECT nspname FROM pg_namespace n WHERE nspname ~ '^pilot_[0-9a-f]{32}$'"
                   " AND (SELECT count(*) FROM pg_class WHERE relnamespace=n.oid AND relkind='r'"
-                  " AND relname IN ('hub','peers','witness'))=3")
+                  " AND relname IN ('hub','peers','witness'))=3", timeout=timeout)
     names = set(rows.splitlines())
     if any(not re.fullmatch("pilot_[0-9a-f]{32}", name) for name in names):
         raise RuntimeError("unexpected ledger")
@@ -46,7 +45,12 @@ def schemas():
 def new_schema(before, limit=5):
     end = time.monotonic()+limit
     while time.monotonic() < end:
-        created = schemas() - before
+        remaining = end-time.monotonic()
+        if remaining <= 0:
+            break
+        created = schemas(min(1, remaining)) - before
+        if time.monotonic() >= end:
+            break
         if len(created) > 1:
             raise RuntimeError("ambiguous ledger")
         if created:
@@ -129,9 +133,21 @@ class Installed(Activation, Delivery, Review, Withdrawal, Exchange, unittest.Tes
         self.assertEqual(self.screen("publish", 1), self.observe())
         self.assertEqual(self.observe()["state"], "active")
 
-    def journal(self):
-        return tuple(int(select(f"SELECT count(*) FROM {self.p.schema}.{table} WHERE kind='{kind}'"))
-                     for table, kind in (("hub", "outbox"), ("peers", "effect")))
+    def journal(self, pilot=None):
+        schema = (pilot or self.p).schema
+        result = select(f"SELECT (SELECT count(*) FROM {schema}.hub WHERE kind='outbox'),"
+                        f"(SELECT count(*) FROM {schema}.peers WHERE kind='effect')", timeout=0.6)
+        if not re.fullmatch(r"[0-9]+\|[0-9]+", result):
+            raise ValueError("invalid ledger snapshot")
+        return tuple(map(int, result.split("|")))
+
+    def rows(self):
+        # Single read-only statement. No row values leave the private observer.
+        schema = self.p.schema
+        sql = " UNION ALL ".join(
+            f"SELECT '{table}',kind,encode(sha256(slot || body),'hex') FROM {schema}.{table}"
+            for table in ("hub", "peers", "witness"))
+        return {tuple(line.split("|")) for line in select(sql).splitlines()}
 
 
 if __name__ == "__main__":

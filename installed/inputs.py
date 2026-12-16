@@ -88,9 +88,11 @@ def check_sites(rows):
     for field in ("site", "ledger", "redis", "network", "pid", "ipc", "mount", "token"):
         values = [row[field] for row in rows]
         require(all(values) and len(set(values)) == 6)
-    for field in ("pair", "key", "link", "tenant", "scope", "link_key"):
-        values = [row[field] for row in rows]
+    trust = ("key", "link_key", "mapping_key", "chart_signer", "practice_signer")
+    for field in ("pair", "link", "tenant", "scope", *trust):
+        values = [row.get(field) for row in rows]
         require(all(values) and len(set(values)) == 3 and values[::2] == values[1::2])
+    require(len({row[k] for row in rows[::2] for k in trust}) == 3 * len(trust))
     for row, role in zip(rows, ("chart", "practice")*3, strict=True):
         require(row["role"] == role and row["app"] == "open_"+role and row["version"] == "0.1.0")
         require(row["tables"] == 23 and row["retired"] is True and row["digest"] == PACKAGES[role])

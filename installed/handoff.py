@@ -1,7 +1,7 @@
 """Only verified opaque items cross the Rust adapter pipe."""
 from test_exchange import EVENT, RECEIPT, STATUS, READ, digest, request
 from test_administration import command
-from observer import effects
+from observer import effects, read_only
 
 
 class DeliveryAdapter:
@@ -21,23 +21,29 @@ class DeliveryAdapter:
         if op in ("read", "release"):
             return self.read_authority(op, id, request_id)
         if op == "grant":
-            if self.history:
-                withdrawal, published = self.history
-                if not self.peer("prior", event=withdrawal):
-                    return False
-                if id == self.binding["route_id"]:
-                    return dict(original=published["delivery_id"], withdrawal=withdrawal["delivery_id"],
-                                source_event=withdrawal["source_event_id"], message=withdrawal["message_id"])
-                return id == withdrawal["delivery_id"]
-            if not (id == self.binding["route_id"] or current or id in self.accepted):
-                return False
-            return self.rpc(authority=self.binding) is True
+            return self.grant(id, current)
         if not current:
             return None
         event = item["event"]
         if op == "verify":
             projection = self.peer("source", mid=event["message_id"])
             return item if self.binding | projection == event else None
+        return self.confirm(op, event)
+
+    def grant(self, id, current):
+        if self.history:
+            withdrawal, published = self.history
+            if not self.peer("prior", event=withdrawal):
+                return False
+            if id == self.binding["route_id"]:
+                return dict(original=published["delivery_id"], withdrawal=withdrawal["delivery_id"],
+                            source_event=withdrawal["source_event_id"], message=withdrawal["message_id"])
+            return id == withdrawal["delivery_id"]
+        if not (id == self.binding["route_id"] or current or id in self.accepted):
+            return False
+        return self.rpc(authority=self.binding) is True
+
+    def confirm(self, op, event):
         if op == "dispatch":
             if self.fault in ("source", "destination"):
                 self.revoke(self.fault)
@@ -61,8 +67,8 @@ class DeliveryAdapter:
         if request_id != self.query["request_id"] or self.observed:
             return None
         result = self.peer("read", **self.query)
-        self.observed = True
         self.before_release()
+        self.observed = True
         return result
 
     def peer(self, operation, **fields):
@@ -98,9 +104,14 @@ class Exchange:
         b.pending = dict(event=event, sequence=1 if event["change"]["type"] == "final" else 2)
         revision = self.observe() if self.p.proc.poll() is None else None
         b.revoke = lambda side: self.decide(side, "revoke")
-        b.fenced = lambda: (self.observe() == revision and revision["state"] == "active" and
-                            self.journal() == (current[0]+1, current[1]) and
-                            self.ledger(0) == baseline)
+        def ready():
+            if self.journal() != (current[0]+1, current[1]) or self.ledger(0) != baseline:
+                return False
+            if fault == "late_revoke":
+                b.revoke("source")
+            return (b.grant(event["delivery_id"], True) is True and
+                    revision["state"] == "active" and self.observe() == revision)
+        b.fenced = ready
         self.assertIs(b.peer("start", mid=event["message_id"]), True)
         accepted = False
         try:
@@ -110,7 +121,7 @@ class Exchange:
             except ConnectionRefusedError:
                 self.assertIsNotNone(self.p.proc.poll())
                 return False
-            if fault in ("source", "destination"):
+            if fault in ("source", "destination", "late_revoke"):
                 self.assertEqual((status, value), (404, None))
                 self.assertEqual(self.journal(), (current[0]+1, current[1]))
                 return False
@@ -212,7 +223,10 @@ class Exchange:
         self.assertEqual(index, 0)
         self.last_request = request(event, nonce)
         b.query = dict(event=event, request_id=nonce)
-        b.before_release = lambda: self.race(fault)
+        late = fault in ("late_link", "late_pause")
+        before = self.rows() if fault != "offline" else None
+        active = self.observe() if fault != "offline" else None
+        b.before_release = lambda: self.race(None if late else fault)
         b.observed = False
         packet = None
         try:
@@ -223,13 +237,21 @@ class Exchange:
                     raise
                 return None
             self.assertTrue(b.observed)
-            if fault:
+            self.assertTrue(read_only(before, self.rows()))
+            if fault and not late:
                 self.assertEqual((code, answer), (404, None))
+                if fault == "pause":
+                    self.assertEqual(self.observe()["state"], "paused")
             else:
                 self.assertEqual(code, 200)
                 self.assertEqual(answer["request_id"], nonce)
-                self.assertTrue(b.read_authority("release", event["delivery_id"], None))
-                packet = answer["packet"]
+                if late:
+                    self.race(fault[5:])
+                eligible = (b.read_authority("release", event["delivery_id"], None)
+                            and self.observe() == active and active["state"] == "active")
+                self.assertEqual(eligible, not late)
+                if eligible:
+                    packet = answer["packet"]
         finally:
             b.query = None
             self.assertIs(b.peer("disturb", fault="restore"), True)

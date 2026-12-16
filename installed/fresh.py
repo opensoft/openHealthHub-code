@@ -11,6 +11,7 @@ from siteio import packet
 
 
 class Fresh:
+    injected = None
     def begin_review(self, visit):
         check(self.peer.role == "practice")
         encounter = self.encounters[visit]
@@ -63,8 +64,13 @@ class Fresh:
         path = self.peer.path
         record = json.loads(path.read_text())
         if fault == "restore":
-            record["ehr_exchange"] = self.peer.cfg
             self.reading = None
+            if self.injected is None:
+                return True
+            if record["ehr_exchange"] != self.injected:
+                return False
+            record["ehr_exchange"] = self.peer.cfg
+            self.injected = None
         else:
             cfg = deepcopy(self.peer.cfg)
             if fault == "key":
@@ -75,6 +81,8 @@ class Fresh:
                 cfg["current_record"] = "/tmp/unavailable"
             else:
                 raise ValueError("unapproved fixture")
+            check(self.injected is None and record["ehr_exchange"] == self.peer.cfg)
+            self.injected = cfg
             record["ehr_exchange"] = cfg
         temporary = path.with_suffix(".pending")
         temporary.write_text(json.dumps(record))

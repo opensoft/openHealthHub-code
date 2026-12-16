@@ -68,3 +68,19 @@ def effects(before, after):
             and all(type(value) is int and value >= 0
                     for row in (before, after) for value in row.values())
             and all(after[k] == before[k] + v for k, v in delta.items()))
+
+
+def read_only(before, after):
+    if not before or not before < after or len(after) != len(before) + 1:
+        return False
+    row, = after - before
+    return len(row) == 3 and row[:2] == ("witness", "consumed")
+
+
+def retired(expected, rows):
+    return (len(expected) == len(rows) == 2 and {row[0] for row in rows} == expected
+            and all(a == b == 1 for _, a, b in rows))
+
+
+def preserved(before, after):
+    return bool(before) and before == after

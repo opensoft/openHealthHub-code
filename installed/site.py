@@ -1,4 +1,5 @@
 """Run inside one disposable peer bench. No handler accepts arbitrary SQL or a URL."""
+from base64 import b64decode
 import fcntl
 from hashlib import sha256
 from importlib import import_module
@@ -119,6 +120,7 @@ class Peer:
                                                 subscriber=boot["subscriber"],
                                                 billing_access="active")})
         self.uid = boot["uid"]
+        self.mapping_key = boot["mapping_key"]
 
     def module(self, name):
         return import_module(self.app+"."+name)
@@ -166,7 +168,10 @@ class Peer:
         redis = frappe.cache.info()["run_id"]
         db = frappe.db.sql("SELECT DATABASE()")[0][0]
         frappe.db.rollback()
-        return dict(role=self.role, app=self.app, version=self.version, site=self.site,
+        signers = {role+"_signer": sha256(b64decode(value, validate=True)).hexdigest()
+                   for role, value in self.cfg["approvers"].items()}
+        return dict(role=self.role, app=self.app, version=self.version, **signers,
+                    mapping_key=sha256(bytes.fromhex(self.mapping_key)).hexdigest(), site=self.site,
                     tenant=self.cfg["tenant"], pair=self.gate.pair_id(self.cfg),
                     token=sha256(self.integration.encode()).hexdigest(), ledger=db,
                     key=sha256(bytes.fromhex(self.cfg["transport_key"])).hexdigest(),
