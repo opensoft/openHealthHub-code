@@ -3,7 +3,7 @@ from pathlib import Path
 import secrets
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import install
 import seal
@@ -53,6 +53,7 @@ class Publication(unittest.TestCase):
         for name in install.PROTECTED:
             (data/name).write_bytes(b"configuration")
         (self.home/"journal/witness").write_bytes(b"state")
+        (self.home/"journal/witness").chmod(0o600)
 
     def test_master_directory_modes(self):
         self.initialized()
@@ -161,6 +162,40 @@ class Publication(unittest.TestCase):
             observed["witness"] = "new"
         self.assertEqual(observed["checkpoint"], "old")
         self.assertEqual(observed["restored"], "old")
+
+    def test_refuse_during_removal_handoff(self):
+        self.initialized()
+        phase = self.owner.inspect(RELEASE_FILES)
+        foreign = self.home/"data/base/other"
+        foreign.write_bytes(b"protected")
+        with self.assertRaises(seal.Refusal):
+            install.remove(self.owner, phase, RELEASE_FILES, False)
+        self.assertTrue(foreign.exists())
+
+    def test_refuse_change_at_disabled_reopen(self):
+        self.initialized()
+        foreign = self.home/"data/base/other"
+        database = MagicMock()
+        database.__enter__.side_effect = lambda: foreign.write_bytes(b"protected")
+        process = MagicMock()
+        process.__enter__.return_value = (None, {})
+        with patch.object(service, "database", return_value=database), \
+                patch.object(service, "service", return_value=process), patch.object(service, "disabled"), \
+                self.assertRaises(seal.Refusal):
+            self.advance("apply")
+        self.assertTrue(foreign.is_file())
+
+    def test_journal_mode_during_session(self):
+        self.initialized()
+        self.owner.publish("installed")
+        witness = self.home/"journal/witness"
+        marker = (self.home/"owner").read_bytes()
+        with patch.object(service, "supervise", side_effect=lambda *_: witness.chmod(0o644)), \
+                self.assertRaises(seal.Refusal):
+            self.advance("start")
+        self.assertEqual((self.home/"owner").read_bytes(), marker)
+        with self.assertRaises(seal.Refusal):
+            self.advance("remove")
 
     def test_foreign_journal_entries(self):
         self.initialized()
