@@ -1,10 +1,20 @@
 """Assertions run beside the real Rust process and administration browser."""
 from test_administration import command
-from test_exchange import EVENT, READ, request, STATUS
+from test_exchange import CAPS, EVENT, READ, request, STATUS
 from scenarios import approval
 
 
 class Activation:
+    def test_current_eligibility(self):
+        self.assertEqual(self.p.api("publisher", CAPS), (404, None))
+        self.activate()
+        for role, direction in (("publisher", "outbound"), ("recipient", "inbound")):
+            code, capabilities = self.p.api(role, CAPS)
+            self.assertEqual(code, 200)
+            self.assertEqual(capabilities["direction"], direction)
+            self.assertEqual(capabilities["mapping_pin"], self.b.binding["mapping_pin"])
+            self.assertEqual(self.q.api(role, CAPS), (404, None))
+
     def test_activation(self):
         self.assertEqual(self.observe()["state"], "disabled")
         self.login(0)

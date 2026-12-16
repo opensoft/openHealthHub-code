@@ -20,6 +20,7 @@ class Installation(unittest.TestCase):
                      tables=23, network=str(i), pid=str(i), mount=str(i), ipc=str(i),
                      token=str(i), retired=True, digest=self.runner.PACKAGES[role],
                      pair=str(i//2), key=str(i//2), link=str(i//2), tenant=str(i//2),
+                     scope=str(i//2), link_key="LK"+str(i//2),
                      facts=self.runner.FACTS, link_pin=self.runner.LINK,
                      mapping=self.runner.MAPPING)
                 for i, role in enumerate(("chart", "practice")*3)]
@@ -43,6 +44,13 @@ class Installation(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 rows = self.inventory()
                 rows[4][field] = rows[5][field] = rows[0][field]
+                self.runner.check_sites(rows)
+
+    def test_peer_subject_mismatch(self):
+        for field in ("scope", "link_key"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                rows = self.inventory()
+                rows[1][field] = "different"
                 self.runner.check_sites(rows)
 
     def test_refuse_mismatch(self):
