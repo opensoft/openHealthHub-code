@@ -78,7 +78,9 @@ class Fresh:
             elif fault == "link":
                 cfg["links"][self.peer.uid]["billing_access"] = "revoked"
             elif fault == "verification":
-                cfg["current_record"] = "/tmp/unavailable"
+                missing = path.absolute().with_name("missing-" + secrets.token_hex(16))
+                check(not missing.exists() and not missing.is_symlink())
+                cfg["current_record"] = str(missing)
             else:
                 raise ValueError("unapproved fixture")
             check(self.injected is None and record["ehr_exchange"] == self.peer.cfg)
