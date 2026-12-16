@@ -1,0 +1,187 @@
+"""External black-box operator for local synthetic qualification only."""
+from contextlib import contextmanager
+import json
+import select
+import subprocess as sp
+import time
+from uuid import uuid4
+
+import sandbox
+import seal
+from test_configuration import provision
+
+ROOT = "/tmp/source"
+STOP = ("timeout", "-s", "KILL", "600", "sleep", "630")
+VIEW = """
+from pathlib import Path
+import hashlib, json, os
+root = Path('/tmp/source')
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+def out(value):
+    print(json.dumps(value))
+def snapshot():
+    return {str(p.relative_to(root)): [p.lstat().st_mode,
+            digest(p.read_bytes()) if p.is_file() and not p.is_symlink() else '']
+            for p in root.rglob('*')}
+"""
+REFUSALS = {"missing": "prerequisite", "wrong": "prerequisite", "signature": "signature",
+            "signer": "signer", "digest": "digest", "artifact": "digest", "target": "identity",
+            "keys": "reference", "configuration": "configuration", "cross-site": "identity"}
+
+
+def check(ok, message):
+    if not ok:
+        raise AssertionError(message)
+
+
+def output(*args):
+    return sp.check_output(["docker", *args], stderr=sp.DEVNULL, timeout=30)
+
+
+def read(process):
+    check(select.select([process.stdout], [], [], 20)[0], "supervisor deadline")
+    line = process.stdout.readline(65536)
+    check(line.endswith(b"\n"), "supervisor frame")
+    result = json.loads(line)
+    if "error" in result:
+        raise AssertionError("supervisor refusal " + result["error"])
+    return result
+
+
+def inspect(identity, host):
+    info, = json.loads(output("inspect", identity))
+    control = info["HostConfig"]
+    check(info["State"]["Running"] and info["Image"] == "sha256:"+seal.RUNTIME, "image")
+    check(info["Config"]["Hostname"] == host and info["Config"]["User"] == "65534:65534", "user")
+    check(control["AutoRemove"] and control["ReadonlyRootfs"] and not control["Binds"], "mounts")
+    check(set(control["Tmpfs"]) == {"/tmp", ROOT} and
+          all(m["Type"] == "tmpfs" for m in info["Mounts"]), "volumes")
+    check(control["LogConfig"]["Type"] == "none" and control["CapDrop"] == ["ALL"] and
+          control["NetworkMode"] == "none" and not control["PortBindings"], "external")
+    check(control["Memory"] == control["MemorySwap"] == 768 << 20 and
+          control["PidsLimit"] == 256, "bounds")
+
+
+@contextmanager
+def private(data, trust, bootstrap, inputs):
+    host = "ohh-" + uuid4().hex
+    image = sandbox.image("target")
+    identity = sp.check_output([*sandbox.profile("target"), "-d", "--hostname", host,
+                                "--name", "ohh-012-"+uuid4().hex, image, *STOP],
+                               timeout=20, stderr=sp.DEVNULL).decode().strip()
+    try:
+        inspect(identity, host)
+        yield Target(identity, host, data, trust, bootstrap, inputs)
+    finally:
+        try:
+            output("kill", identity)
+        finally:
+            for _ in range(30):
+                if not output("ps", "-aq", "--filter", "id="+identity):
+                    break
+                time.sleep(0.2)
+            else:
+                raise AssertionError("remaining target")
+
+
+class Target:
+    def __init__(self, identity, host, data, trust, bootstrap, inputs):
+        self.id = identity
+        self.data, self.trust, self.bootstrap, self.inputs = data, trust, bootstrap, inputs
+        self.metadata, self.files = seal.verify(data, **trust)
+        check(self.files["seal.py"] == bootstrap, "trusted bootstrap differs")
+        namespaces = self.view("out([os.readlink('/proc/self/ns/'+n) for n in ('net','pid','mnt','ipc')])")
+        self.target = seal.digest_of(seal.encode([host, *namespaces]))
+
+    def provision(self, scope):
+        self.plan, self.keys = provision(self.target, self.trust["digest"], scope)
+
+    def view(self, code):
+        return json.loads(output("exec", self.id, "python3", "-IB", "-c", VIEW+code))
+
+    def empty(self):
+        return self.view("""
+out(not list(root.iterdir()) and all(not Path(name).exists()
+    for name in ('/suite', '/tests', '/build', '/usr/local/cargo', '/tmp/.cache')))
+""")
+
+    def snapshot(self):
+        return self.view("out(snapshot())")
+
+    def quiet(self):
+        return self.view("""
+out(not (root/'socket').is_symlink() and not any(
+    p.read_text().strip() in {'postgres', 'recovery'} for p in Path('/proc').glob('[0-9]*/comm')))
+""")
+
+    def executable(self):
+        return self.view("""
+exe, = [p.parent/'exe' for p in Path('/proc').glob('[0-9]*/comm') if p.read_text().strip() == 'recovery']
+out(digest(exe.read_bytes()))
+""")
+
+    def identities(self):
+        observed = self.view("""
+home = root/"exchange"
+out({"ledger": digest((home/"data/global/pg_control").read_bytes()),
+     "witness": digest((home/"journal/witness").read_bytes())})
+""")
+        binding = self.plan["binding"]
+        return observed | {"target": self.target, "keys": seal.digest_of(seal.encode(self.keys["keys"])),
+                           "peer": binding["destination_id"], "scope": binding["tenant_id"],
+                           "manifest": seal.digest_of(seal.encode(self.metadata)),
+                           "release": self.trust["digest"], "executable": self.metadata["sha256"][seal.BINARY]}
+
+    def inventory(self):
+        observed = self.view("""
+directory = root/'exchange/release'
+out({str(p.relative_to(directory)): digest(p.read_bytes()) for p in directory.rglob('*') if p.is_file()})
+""")
+        return observed == self.metadata["sha256"]
+
+    def packet(self, action, *, plan=None, keys=None, auth=None, data=None, inputs=None):
+        bundle = self.data if data is None else data
+        raw = seal.encode(self.plan if plan is None else plan)
+        store = seal.encode(self.keys if keys is None else keys)
+        header = dict(self.trust if auth is None else auth, action=action, size=len(bundle),
+                      plan=len(raw), store=len(store), inputs=self.inputs if inputs is None else inputs)
+        return seal.encode(header)+b"\n"+bundle+raw+store
+
+    def argv(self):
+        return ["docker", "exec", "-i", self.id, "python3", "-IBu", "-c", self.bootstrap.decode()]
+
+    def command(self, action, *, refuse=False, **changes):
+        result = sp.run(self.argv(), input=self.packet(action, **changes),
+                        timeout=50, capture_output=True, check=False)
+        check(not result.stderr and result.stdout, "installer diagnostics")
+        lines = result.stdout.splitlines()
+        value = json.loads(lines[-1])
+        if not refuse and "error" in value:
+            raise AssertionError("operator refusal " + value["error"])
+        check(result.returncode == int(refuse), "operator exit")
+        return value
+
+    def start(self):
+        proc = sp.Popen(self.argv(), stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL)
+        proc.stdin.write(self.packet("start"))
+        proc.stdin.flush()
+        return proc
+
+    @staticmethod
+    def expected(key):
+        return REFUSALS[key]
+
+    def negative(self, key):
+        cases = {"missing": {"inputs": {}}, "wrong": {"inputs": self.inputs | {"chart": []}},
+                 "signature": {"auth": self.trust | {"signature": "00"*64}},
+                 "signer": {"auth": self.trust | {"signer": "00"*44}},
+                 "digest": {"auth": self.trust | {"digest": "00"*32}},
+                 "artifact": {"data": self.data[:-1]+b"!"},
+                 "target": {"plan": self.plan | {"target": "00"*32}},
+                 "configuration": {"plan": self.plan | {"grant": True}},
+                 "cross-site": {"keys": self.keys | {"target": "00"*32}}}
+        values = self.keys["keys"].copy()
+        values[self.plan["roles"]["source"]] = values[self.plan["roles"]["destination"]]
+        cases["keys"] = {"keys": self.keys | {"keys": values}}
+        return self.command("apply", refuse=True, **cases[key])
