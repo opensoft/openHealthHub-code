@@ -15,7 +15,7 @@ import sys
 import seal
 from seal import require
 
-ROOT = Path("/tmp/source")
+ROOT = Path("/run/openhealthhub")
 SOCKET = ROOT/"socket"
 PG = Path("/usr/lib/postgresql/15/bin")
 PG_TOOLS = ("postgres", "psql", "pg_ctl", "initdb")
@@ -66,7 +66,9 @@ def isolation():
             and ROOT.stat().st_uid == os.getuid() and stat.S_IMODE(ROOT.stat().st_mode) == 0o700,
             UNSAFE)
     require(os.statvfs("/").f_flag & os.ST_RDONLY and
-            os.statvfs(ROOT.parent).f_flag & os.ST_NOEXEC and
+            os.statvfs(Path.cwd()).f_flag & os.ST_NOEXEC and
+            Path.cwd().is_mount() and Path.cwd().stat().st_uid == os.getuid() and
+            stat.S_IMODE(Path.cwd().stat().st_mode) == 0o700 and
             not os.statvfs(ROOT).f_flag & os.ST_NOEXEC, UNSAFE)
     require({name for _, name in socket.if_nameindex()} == {"lo"}, UNSAFE)
     require(Path("/proc/1/cmdline").read_bytes().split(b"\0") ==

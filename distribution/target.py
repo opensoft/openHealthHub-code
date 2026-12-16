@@ -1,6 +1,7 @@
 """External black-box operator for local synthetic qualification only."""
 from contextlib import contextmanager
 import json
+import os
 import select
 import subprocess as sp
 import time
@@ -10,12 +11,12 @@ import sandbox
 import seal
 from test_configuration import provision
 
-ROOT = "/tmp/source"
+ROOT = "/run/openhealthhub"
 STOP = ("timeout", "-s", "KILL", "600", "sleep", "630")
 VIEW = """
 from pathlib import Path
 import hashlib, json, os
-root = Path('/tmp/source')
+root = Path('/run/openhealthhub')
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 def out(value):
@@ -50,9 +51,15 @@ def stop_client(process, limit):
 
 
 def read(process):
-    check(select.select([process.stdout], [], [], 20)[0], "supervisor deadline")
-    line = process.stdout.readline(65536)
-    check(line.endswith(b"\n"), "supervisor frame")
+    deadline = time.monotonic() + 20
+    line = bytearray()
+    while not line.endswith(b"\n"):
+        remain = deadline - time.monotonic()
+        check(remain > 0 and select.select([process.stdout], [], [], remain)[0], "supervisor deadline")
+        block = os.read(process.stdout.fileno(), 65536-len(line))
+        check(block, "supervisor frame")
+        line.extend(block)
+    check(line.count(b"\n") == 1, "multiple supervisor frames")
     result = json.loads(line)
     if "error" in result:
         raise AssertionError("supervisor refusal " + result["error"])
@@ -90,7 +97,9 @@ def inspect(identity, host):
     check(info["State"]["Running"] and info["Image"] == "sha256:"+seal.RUNTIME, "image")
     check(info["Config"]["Hostname"] == host and info["Config"]["User"] == "65534:65534", "user")
     check(control["AutoRemove"] and control["ReadonlyRootfs"] and not control["Binds"], "mounts")
-    check(set(control["Tmpfs"]) == {"/tmp", ROOT} and
+    work = info["Config"]["WorkingDir"]
+    check(work != ROOT and all("mode=0700" in mount for mount in control["Tmpfs"].values()), "private")
+    check(set(control["Tmpfs"]) == {work, ROOT} and
           all(m["Type"] == "tmpfs" for m in info["Mounts"]), "volumes")
     check(control["LogConfig"]["Type"] == "none" and control["CapDrop"] == ["ALL"] and
           control["NetworkMode"] == "none" and not control["PortBindings"], "external")
@@ -131,13 +140,13 @@ class Target:
         self.metadata, self.files = seal.verify(data, **trust)
         check(self.files["seal.py"] == bootstrap, "trusted bootstrap differs")
         namespaces = self.view("out([os.readlink('/proc/self/ns/'+n) for n in ('net','pid','mnt','ipc')])")
-        self.target = seal.digest_of(seal.encode([host, *namespaces]))
+        self.identity = seal.digest_of(seal.encode([host, *namespaces]))
 
     def discard(self):
         self.plan, self.keys = None, None
 
     def provision(self, scope):
-        self.plan, self.keys = provision(self.target, self.trust["digest"], scope)
+        self.plan, self.keys = provision(self.identity, self.trust["digest"], scope)
 
     def view(self, code):
         return json.loads(output("exec", self.id, "python3", "-IB", "-c", VIEW+code))
@@ -175,7 +184,7 @@ out({"ledger": digest((home/"data/global/pg_control").read_bytes()[:8]),
         binding = self.plan["binding"]
         keys = self.fingerprints()
         check(len(keys) == 10, "role separation")
-        return observed | {"target": self.target, "keys": keys,
+        return observed | {"target": self.identity, "keys": keys,
                            "peer": binding["destination_id"], "scope": binding["tenant_id"],
                            "manifest": seal.digest_of(seal.encode(self.metadata)),
                            "release": self.trust["digest"], "executable": self.metadata["sha256"][seal.BINARY]}
@@ -210,10 +219,18 @@ out({str(p.relative_to(directory)): digest(p.read_bytes()) for p in directory.rg
         return value
 
     def start(self):
+        packet = self.packet("start")
         proc = sp.Popen(self.argv(), stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL)
-        proc.stdin.write(self.packet("start"))
-        proc.stdin.flush()
-        return proc
+        try:
+            proc.stdin.write(packet)
+            proc.stdin.flush()
+            return proc
+        except (OSError, ValueError):
+            try:
+                stop_client(proc, 15)
+            finally:
+                proc.stdout.close()
+            raise
 
     @staticmethod
     def expected(key):

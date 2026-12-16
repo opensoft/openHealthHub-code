@@ -21,7 +21,7 @@ from test_release import SOURCE
 
 def synthetic():
     obj = target.Target.__new__(target.Target)
-    obj.target = secrets.token_hex(32)
+    obj.identity = secrets.token_hex(32)
     obj.trust = {"digest": "10"*32}
     obj.metadata = {"sha256": {seal.BINARY: "11"*32}}
     obj.provision(binding())
@@ -37,7 +37,7 @@ class Evidence(unittest.TestCase):
                 raw = seal.encode(obj.plan | {"binding": tenant})
                 plan = seal.digest_of(raw)
                 keys = seal.encode(obj.keys | {"release": release, "plan": plan})
-                selected = configuration.resolve(raw, keys, obj.target, release)
+                selected = configuration.resolve(raw, keys, obj.identity, release)
                 expected = {"state": "planned", "version": seal.VERSION, "purpose": "billing",
                             "schema": 1, "release": release, "plan": plan}
                 self.assertEqual(selected.report(), expected)
@@ -66,7 +66,7 @@ class Evidence(unittest.TestCase):
             (root/"journal/witness").write_bytes(secrets.token_bytes(32))
 
             def capture(*args):
-                script = args[-1].replace("Path('/tmp/source')", "Path.cwd()")
+                script = args[-1].replace("Path('/run/openhealthhub')", "Path.cwd()")
                 return subprocess.check_output([sys.executable, "-IB", "-c", script], cwd=folder)
 
             def observe(head):

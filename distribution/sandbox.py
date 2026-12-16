@@ -12,14 +12,15 @@ def profile(role):
     limit = "4096m" if role == "build" else "768m"
     mode = {"build": "exec,size=3072m", "sign": "noexec,size=32m",
             "target": "noexec,size=48m"}[role]
+    access = "uid=65534,gid=65534,mode=0700" if role == "target" else "mode=1777"
     args = ["docker", "run", "--rm", "--pull=never", "--network=none", "--read-only",
             "--init=false", "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "--user=65534:65534", "--log-driver=none", "--pids-limit=256",
             "--ulimit", "core=0", "--memory="+limit, "--memory-swap="+limit,
-            "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777,"+mode,
+            "--tmpfs", "/tmp:rw,nosuid,nodev,"+access+","+mode,
             "-e", "HOME=/tmp", "--workdir=/tmp"]
     if role == "target":
-        args += ["--tmpfs", "/tmp/source:rw,exec,nosuid,nodev,uid=65534,gid=65534,mode=0700,size=448m"]
+        args += ["--tmpfs", "/run/openhealthhub:rw,exec,nosuid,nodev,uid=65534,gid=65534,mode=0700,size=448m"]
     return args
 
 

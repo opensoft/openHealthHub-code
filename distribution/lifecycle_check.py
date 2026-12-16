@@ -24,7 +24,7 @@ out(snapshot())
 
 
 def scratch(machine):
-    return machine.view("out(sorted(p.name for p in root.parent.iterdir() if p != root))")
+    return machine.view("out(sorted(p.name for p in Path.cwd().iterdir()))")
 
 
 def interrupt(machine, action, stages):
@@ -35,7 +35,8 @@ def interrupt(machine, action, stages):
             proc.stdin.write(machine.packet(action))
             proc.stdin.flush()
             for stage in stages:
-                check(target.read(proc)["state"] == stage, "missing durable milestone")
+                frame = target.read(proc)
+                check(frame["state"] == stage and frame.get("continue") is True, "missing durable milestone")
                 if stage != stages[-1]:
                     proc.stdin.write(b"continue\n")
                     proc.stdin.flush()
@@ -269,7 +270,7 @@ def populated(machine, path):
     machine.command("apply")
     same(machine, before)
     reject_signer(machine, before)
-    plan, other = drill.target.provision(machine.target, machine.trust["digest"], binding())
+    plan, other = drill.target.provision(machine.identity, machine.trust["digest"], binding())
     for action in ("apply", "start", "remove"):
         machine.command(action, plan=plan, keys=other, refuse=True)
         same(machine, before)

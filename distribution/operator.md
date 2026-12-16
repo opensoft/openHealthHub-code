@@ -35,8 +35,9 @@ volumes, no capabilities, no privilege escalation, no core dumps, no
 persistent logs, UID and GID 65534 and read-only root. Bound CPU time with
 an independent wall-clock watchdog. Limit memory and swap together to
 768 MiB and processes to 256. Give this operator exclusive temporary
-storage with nodev and nosuid. Use a 48 MiB non-executable /tmp and a
-distinct executable 448 MiB tmpfs at /tmp/source, mode 0700, owned by
+storage with nodev and nosuid. Use a 48 MiB non-executable working directory
+at /tmp and a distinct executable 448 MiB tmpfs at /run/openhealthhub.
+Mount both as mode 0700 owned by
 the operator. Require independently observed removal on exit and timeout.
 
 The chart and practice belong on separate isolated sites with their own
@@ -110,15 +111,20 @@ Repeating that same request leaves the existing state unchanged. An altered
 release, signer, plan or credential requires a separately reviewed transition.
 
 Use `status` while stopped. To control each step, use `walk` instead of apply.
-After each reserved, staged, initialized or installed reply, verify the
-stage and send the ASCII line `continue` with LF termination. An interruption
+Only prompts include `"continue":true`. Check the expected reserved,
+staged, initialized, installed or removing prompt and send the ASCII
+line `continue` with LF termination. A final state without that field
+requires no acknowledgement. Check exit status and EOF. An interruption
 at one of those completed steps leaves a recoverable marker. Recheck status
 and use apply to finish or remove to reverse. Hold on damaged markers,
 unexpected resources, missing witnesses or unproven state. Do not improvise
 a repair or remove other files. The independent supervisor must discard
 an ambiguous disposable target and its credentials.
 
-If power is lost just before a marker rename, status and start refuse.
+Recovery of an interrupted operator requires a surviving target.
+Loss of the disposable target also destroys the volatile markers. Start
+again with a fresh installation and credentials. If the installer dies
+just before a marker rename, status and start refuse.
 Only the original verified apply or removal can complete a pending rename.
 Use removal alone for pending removal. The marker authenticates the prior
 marker, next legal phase, ownership, complete stopped storage inventory and
