@@ -1,6 +1,8 @@
 use super::auth::Role;
 use super::{require, Result};
 use openhealthhub_durable_delivery::{Item, Notice, Proof};
+#[path = "reconcile.rs"]
+mod reconcile;
 #[path = "workers.rs"]
 mod workers;
 use openhealthhub_route_authorization::Binding;
@@ -19,12 +21,40 @@ pub enum Command {
     Publish,
     Pause,
     Status,
-    Admit { item: Box<Item> },
-    Acquire { delivery: Uuid },
-    Dispatch { lease: Lease },
-    Complete { lease: Lease, proof: Proof },
-    Resolve { lease: Lease, proof: Proof },
-    Absent { lease: Lease },
+    Revoke,
+    Backup,
+    Restore,
+    Resume,
+    Consume {
+        delivery: Uuid,
+        request: Uuid,
+    },
+    Compare {
+        intents: Vec<Item>,
+        receipts: Vec<Proof>,
+        consumed: Vec<Uuid>,
+        held: Vec<Uuid>,
+    },
+    Admit {
+        item: Box<Item>,
+    },
+    Acquire {
+        delivery: Uuid,
+    },
+    Dispatch {
+        lease: Lease,
+    },
+    Complete {
+        lease: Lease,
+        proof: Proof,
+    },
+    Resolve {
+        lease: Lease,
+        proof: Proof,
+    },
+    Absent {
+        lease: Lease,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -52,6 +82,12 @@ pub struct State {
     paused: bool,
     grants: BTreeSet<Role>,
     jobs: Vec<Job>,
+    consumed: BTreeSet<Uuid>,
+    matched: bool,
+    blocked: bool,
+    pub checkpoint: Option<String>,
+    #[serde(skip)]
+    pub restore_copy: Option<Vec<u8>>,
     #[serde(skip)]
     deadline: Option<u64>,
 }
@@ -120,6 +156,11 @@ impl State {
             paused: true,
             grants: BTreeSet::new(),
             jobs: Vec::new(),
+            consumed: BTreeSet::new(),
+            matched: false,
+            blocked: false,
+            checkpoint: None,
+            restore_copy: None,
             deadline: None,
         })
     }
@@ -157,6 +198,7 @@ impl State {
             json!({"result":outcome.result,"generation":self.generation,"revision":self.revision,
            "challenge":challenge,"path":path,"jobs":self.jobs.len(),"decisions":self.decisions,
            "lease":outcome.lease, "delay":outcome.delay, "receipts":self.jobs.iter().filter(|j|j.proof.is_some()).count(),
+           "consumed":self.consumed.len(),"discrepancy":self.blocked || (self.paused && !self.matched),
            "held":self.jobs.iter().filter(|j|j.held).count()}),
         )
     }
@@ -176,10 +218,13 @@ impl State {
         self.revision += 1;
         self.decisions += 1;
         self.last = now;
-        if matches!(cmd, Command::Pause) && role == Role::Operator {
-            self.paused = true;
-            return Ok(Outcome::ok());
+        if matches!(cmd, Command::Compare { .. }) {
+            self.matched = false;
         }
+        if let Some(action) = self.restrict(role, &cmd) {
+            return Ok(action);
+        }
+
         if !live || self.decisions >= 64 {
             return Ok(Outcome::denied());
         }
@@ -190,12 +235,35 @@ impl State {
         use Role::*;
         match (role, cmd) {
             (Editor, Command::Draft) if !self.drafted => self.drafted = true,
-            (Source | Destination, Command::Grant) if self.drafted && !self.published => {
+            (Source | Destination, Command::Grant)
+                if self.drafted && !self.published && !self.blocked =>
+            {
                 self.grants.insert(role);
             }
-            (Approver, Command::Publish) if !self.published && self.grants.len() == 2 => {
+            (Approver, Command::Publish)
+                if !self.published && !self.blocked && self.grants.len() == 2 =>
+            {
                 self.published = true;
                 self.paused = false;
+            }
+            (Operator, Command::Backup) if self.enabled(now) => return self.backup(),
+            (
+                Operator,
+                Command::Compare {
+                    intents,
+                    receipts,
+                    consumed,
+                    held,
+                },
+            ) => return self.compare(intents, receipts, consumed, held),
+            (Approver, Command::Resume)
+                if self.paused && self.matched && !self.blocked && self.grants.len() == 2 =>
+            {
+                self.matched = false;
+                self.paused = false;
+            }
+            (Destination, Command::Consume { delivery, request }) if self.enabled(now) => {
+                return self.consume(delivery, request)
             }
             (Source, Command::Admit { item }) if self.enabled(now) => return self.admit(*item),
             (r, c) if self.enabled(now) => return self.work(r, c, now),

@@ -118,7 +118,7 @@ def install(active, label, packages, *, supervise=False):
     pairs = agreements(active, label)
     files = upload(SITE, "inputs.py", "committed.py", "siteio.py", "observer.py", "fresh.py", "ended.py")
     if supervise:
-        files.update(upload("guarded.py", folder=CODE/"recovery"))
+        files.update(upload("guarded.py", "schedule.py", folder=CODE/"recovery"))
     files["fixture.py"] = launcher.upload([launcher.HERE/SITE])[SITE]
     files[RETENTION] = GATE
     sites = []

@@ -49,7 +49,7 @@ class Installed(Service):
         with subprocess.Popen([sys.executable, "-IB", runner], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as worker:
             try:
-                send(worker, self.keys["worker"])
+                send(worker, list(self.credential("worker")))
                 lease = self.worker_request(worker, "acquire", delivery=delivery)["lease"]
                 if stop:
                     worker.kill()
@@ -70,6 +70,30 @@ class Installed(Service):
         result = self.observe()
         check(result["result"] == "ok")
         return result
+
+    def control(self, action, fields):
+        if action == "compare":
+            tasks = fields["tasks"]
+            proofs = [receipt(task) for task in tasks]
+            if fields["mismatch"]:
+                proofs.pop()
+            return self.call("operator", "compare", intents=tasks, receipts=proofs,
+                             consumed=fields["reads"], held=[])["result"]
+        if action == "consume":
+            return self.call("destination", "consume", **fields)["result"]
+        if action == "resume":
+            check(fields["identity"] in ("approver", "operator"))
+            return self.call(fields["identity"], "resume")["result"]
+        if action == "revoke":
+            return self.ok("source", "revoke")["path"]
+        if action == "backup":
+            return self.ok("operator", "backup")["result"]
+        if action == "pause_restore":
+            self.ok("operator", "pause")
+            self.ok("operator", "restore")
+            self.restart()
+            return self.status()["path"]
+        raise ValueError("unknown rehearsal command")
 
     def handle(self, data):
         action = data.pop("action")
@@ -99,7 +123,7 @@ class Installed(Service):
             pg("start")
             self.restart()
             return original == sql(identity) and revision == self.committed() == self.revision
-        raise ValueError("unknown rehearsal command")
+        return self.control(action, data)
 
 
 def main():

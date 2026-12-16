@@ -3,8 +3,9 @@
 use super::auth::{random, Boot};
 use super::state::State;
 use super::{require, Result};
-use postgres::{Client, NoTls};
+use postgres::{Client, NoTls, Transaction};
 use ring::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
+use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -34,6 +35,58 @@ fn stage(data: &[u8]) -> Result<()> {
     file.write_all(data)?;
     file.sync_all()?;
     File::open(".")?.sync_all()?;
+    Ok(())
+}
+
+fn replace(name: &str, data: &[u8]) -> Result<()> {
+    let temporary = format!("{name}.new");
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .mode(0o600)
+        .write(true)
+        .open(&temporary)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    fs::rename(temporary, name)?;
+    File::open(".")?.sync_all()?;
+    Ok(())
+}
+
+pub fn checkpoint() -> Result<String> {
+    let bytes = fs::read(WITNESS)?;
+    replace("checkpoint", &bytes)?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+pub fn authenticated_copy(digest: &str) -> Result<Vec<u8>> {
+    let bytes = fs::read("checkpoint")?;
+    require(format!("{:x}", Sha256::digest(&bytes)) == digest)?;
+    Ok(bytes)
+}
+
+fn rebuild(
+    tx: &mut Transaction,
+    old: &[u8],
+    revision: i64,
+    backup: &[u8],
+    prior: i64,
+) -> Result<()> {
+    tx.batch_execute("LOCK TABLE public.recovery IN ACCESS EXCLUSIVE MODE")?;
+    require(
+        tx.query_opt(
+            "SELECT 1 FROM public.recovery WHERE revision=$1 AND body=$2",
+            &[&revision, &old],
+        )?
+        .is_some(),
+    )?;
+    replace("restored", backup)?;
+    tx.batch_execute("TRUNCATE TABLE public.recovery")?;
+    require(
+        tx.execute(
+            "INSERT INTO public.recovery(revision,body) VALUES ($1,$2)",
+            &[&prior, &backup],
+        )? == 1,
+    )?;
     Ok(())
 }
 
@@ -131,7 +184,23 @@ impl Journal {
         let revision = i64::try_from(old)?;
         let original = fs::read(WITNESS)?;
         require(self.decrypt(&original)?.revision == old && next == revision + 1)?;
+        let base = match state.restore_copy.as_ref() {
+            Some(backup) => {
+                let prior = self.decrypt(backup)?;
+                require(state.includes(&prior))?;
+                Some((backup, i64::try_from(prior.revision)?))
+            }
+            None => None,
+        };
         let mut tx = self.db.transaction()?;
+        // Replay the separately witnessed high-water image over the authenticated
+        // prior ledger, with no externally visible interval of stale authority.
+        let (original, revision) = if let Some((backup, prior)) = base {
+            rebuild(&mut tx, &original, revision, backup, prior)?;
+            (backup, prior)
+        } else {
+            (&original, revision)
+        };
         require(tx.execute("UPDATE public.recovery SET revision=$1, body=$2 WHERE singleton AND revision=$3 AND body=$4",
             &[&next,&bytes,&revision,&original])?==1)?;
         state.check_commit()?;

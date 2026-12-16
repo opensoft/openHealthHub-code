@@ -58,3 +58,36 @@ class InstalledRestart(unittest.TestCase):
         self.assertEqual(settled["batches"], initial["batches"])
         self.assertEqual(x.status()["receipts"], 2)
         self.assertEqual(x.sweep(), [])
+
+    def test_x_restore(self):
+        x = self.runbook
+        x.backup()
+        x.kill_chart(2, "after")
+        task, = x.sweep()
+        self.assertEqual(x.admit(task), "ok")
+        self.assertEqual(x.deliver(task, "ordinary"), "accepted")
+        nonce = x.review(task, 2)
+        before = x.ledger()
+        prior = x.status()["generation"]
+        x.pause_restore()
+        self.assertGreater(x.status()["generation"], prior)
+        self.assertEqual(x.status()["path"], "paused")
+        self.assertEqual(x.status()["consumed"], 1)
+        self.assertEqual(x.status()["receipts"], 3)
+        self.assertEqual(x.compare(mismatch=True), "denied")
+        self.assertEqual(x.resume("approver"), "denied")
+        self.assertEqual(x.compare(), "ok")
+        self.assertEqual(x.resume("operator"), "denied")
+        self.assertEqual(x.resume("approver"), "ok")
+        self.assertEqual(x.consume(task, nonce), "denied")
+        self.assertEqual(x.ledger(), before)
+
+    def test_z_revocation(self):
+        x = self.runbook
+        x.backup()
+        before = x.ledger()
+        x.revoke()
+        x.pause_restore()
+        self.assertEqual(x.resume("approver"), "denied")
+        self.assertEqual(x.status()["path"], "paused")
+        self.assertEqual(x.ledger(), before)

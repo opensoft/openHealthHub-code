@@ -160,11 +160,18 @@ class Service:
     def status(self):
         return self.call("auditor", "status")
 
+    def credential(self, actor):
+        key = bytes(self.keys[actor])
+        if self.generation == 1:
+            return key
+        material = b"rotate/"+self.generation.to_bytes(8, "big")+key
+        return hmac.digest(bytes(self.boot["secret"]), material, "sha256")
+
     def envelope(self, actor, op, **kwargs):
         payload = encoded(dict(generation=self.generation, revision=self.revision,
                                challenge=self.challenge, command=dict(op=op, **kwargs)))
-        return dict(payload=payload.decode(), signature=signature(self.keys[actor], payload),
-                    current=[signature(self.keys[k], b"current/" + payload)
+        return dict(payload=payload.decode(), signature=signature(self.credential(actor), payload),
+                    current=[signature(self.credential(k), b"current/" + payload)
                              if k != self.unavailable else ""
                              for k in ("source", "destination", "pause")])
 

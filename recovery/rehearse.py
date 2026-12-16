@@ -10,6 +10,7 @@ sys.path[:0] = [str(HERE.parent), str(HERE)]
 from installed import run as sites
 from installed_cases import InstalledRestart
 import qualify
+from schedule import await_ready
 
 
 class Runbook:
@@ -18,6 +19,8 @@ class Runbook:
         self.peers = peers
         self.binding = binding
         self.relay = sites.Handoff(peers)
+        self.settled = []
+        self.used = []
 
     def worker_loss(self, task):
         self.lease = self.request("assign", task=task, stop=True)
@@ -35,7 +38,9 @@ class Runbook:
         time.sleep(delay)
         if getattr(self, "source_wait", False):
             # The installed chart's own scheduler has a longer, independent delay.
-            time.sleep(30)
+            source = self.peers[0]
+            mid = event["message_id"]
+            await_ready(lambda: self.relay.call(source, "due", mid=mid))
         sites.require(self.sweep() == [task])
 
     def deliver(self, task, boundary):
@@ -62,7 +67,46 @@ class Runbook:
         self.request("settle", lease=self.lease, method=method, task=task)
         sites.require(self.relay.handle(0, "finish", accepted=True) == 1)
         self.source_wait = False
+        self.settled.append(task)
         return "accepted"
+
+    def backup(self):
+        sites.require(self.request("backup") == "ok")
+
+    def consume(self, task, nonce):
+        return self.request("consume", request=nonce, delivery=task["event"]["delivery_id"])
+
+    def review(self, task, visit):
+        event = task["event"]
+        query = self.relay.handle(0, "begin_review", visit=visit)
+        sites.require(query["encounter_ref"] == event["encounter_ref"])
+        nonce = query["request_id"]
+        sites.require(self.consume(task, nonce) == "ok")
+        self.used.append(nonce)
+        result = self.relay.handle(0, "read", event=event, request_id=nonce)
+        sites.require(self.relay.handle(0, "current", event=event, request_id=nonce) is True)
+        sites.require(sites.authority(self.peers, [self.binding], self.binding))
+        sites.require(self.status()["path"] == "hub")
+        outcome = self.relay.handle(0, "end_review", packet=result["packet"])
+        sites.require(outcome["diagnosis_count"] == 1)
+        return nonce
+
+    def compare(self, mismatch=False):
+        source, practice = (self.relay.call(p, "observe", tasks=self.settled) for p in self.peers[:2])
+        sites.require(source["receipts"] == practice and len(practice) == len(self.settled))
+        sites.require(sorted(source["reads"]) == sorted(self.used))
+        return self.request("compare", tasks=self.settled, reads=source["reads"], mismatch=mismatch)
+
+    def resume(self, identity):
+        return self.request("resume", identity=identity)
+
+    def pause_restore(self):
+        sites.require(self.request("pause_restore") == "paused")
+
+    def revoke(self):
+        sites.require(self.request("revoke") == "paused")
+        sites.require(self.relay.handle(0, "end_link") is True)
+        sites.require(not sites.authority(self.peers, [self.binding], self.binding))
 
     def response(self):
         while True:
@@ -114,13 +158,19 @@ def exercise(root, image):
         sites.launcher.send(hub, bindings[0])
         InstalledRestart.runbook = Runbook(peers, bindings[0], hub)
         sites.require(InstalledRestart.runbook.response() == "ready")
-        result = unittest.TestResult()
+        class Observations(unittest.TestResult):
+            def addError(self, test, err):
+                if isinstance(err[1], sites.Failure):
+                    print("Site stop", err[1].stage, err[1].line)
+                super().addError(test, err)
+
+        result = Observations()
         unittest.defaultTestLoader.loadTestsFromTestCase(InstalledRestart).run(result)
         for _, detail in result.failures + result.errors:
             import re
             for unit, line in re.findall(r'/(installed_cases|rehearse|run)\.py", line (\d{1,4})', detail):
                 print("Stopped at", unit, int(line))
-        sites.require(result.testsRun == 2 and result.wasSuccessful() and not result.skipped)
+        sites.require(result.testsRun == 4 and result.wasSuccessful() and not result.skipped)
     sites.require(all(p.returncode == 0 for p in active.values()))
 
 

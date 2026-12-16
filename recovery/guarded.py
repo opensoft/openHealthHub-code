@@ -11,6 +11,7 @@ from uuid import uuid4
 import frappe
 from committed import Transactions, reading, snapshot
 from fixture import check, reply
+from schedule import remaining
 
 
 def unacknowledged(tx, visit, boundary):
@@ -56,6 +57,15 @@ def absent(tx, event):
         return not sql("SELECT 1 FROM ehr_receipts WHERE issuer=%s AND event=%s", bound)
 
 
+def wait_time(tx, mid):
+    check(tx.peer.role == "chart")
+    with reading() as sql:
+        rows = sql("SELECT message_id, attempts, status, last_code, next_due FROM ehr_outbox "
+                   "WHERE pair=%s AND status IN ('ready','sending') ORDER BY seq LIMIT 1",
+                   (tx.peer.gate.pair_id(tx.peer.cfg),))
+        return remaining(mid, rows, int(time.time()))
+
+
 def retry_dispatch(tx, mid):
     peer = tx.peer
     frappe.init(site=peer.site)
@@ -71,6 +81,39 @@ def retry_dispatch(tx, mid):
         frappe.destroy()
 
 
+def observation(tx, tasks):
+    from uuid import UUID
+    rows = {}
+    check(tasks and all(tx.peer.authority(item["event"]) for item in tasks))
+    with reading() as sql:
+        if tx.peer.role == "chart":
+            results = sql("SELECT source_event,message_id,binding,status,envelope FROM ehr_outbox "
+                          "WHERE pair=%s AND scope=%s",
+                          (tx.peer.gate.pair_id(tx.peer.cfg), tx.channel.scope))
+            check(len(results) == len(tasks))
+            for job in tasks:
+                event = job["event"]
+                mid = event["message_id"]
+                check(tx.ref("delivery", mid) == event["delivery_id"])
+                found, = [r for r in results if r[0] == event["source_event_id"] and r[1] == mid]
+                check(found[3:] == ("accepted", None))
+                rows[mid] = found[2]
+            used = sql("SELECT nonce FROM ehr_read_requests WHERE scope=%s", (tx.channel.scope,))
+            return {"receipts": rows, "reads": [str(UUID(hex=row[0])) for row in used]}
+        issuer = tx.fingerprint([tx.channel.tenant, tx.channel.chart])
+        records = sql("SELECT event,content,outcome FROM ehr_receipts WHERE issuer=%s", (issuer,))
+        check(len(records) == len(tasks))
+        for task in tasks:
+            event = task["event"]
+            mid = event["message_id"]
+            entry, = [row for row in records if row[0] == mid]
+            check(tx.ref("delivery", mid) == event["delivery_id"])
+            bound = (issuer, mid, entry[1])
+            check(tx.receipt(sql, bound, json.loads(entry[2]), event["change"], False))
+            rows[mid] = entry[1]
+        return rows
+
+
 def handle(peer, data):
     action = data.pop("action")
     tx = peer.transactions
@@ -82,6 +125,10 @@ def handle(peer, data):
         return tx.confirm(data["event"])
     if action == "absent":
         return absent(tx, **data)
+    if action == "observe":
+        return observation(tx, **data)
+    if action == "due":
+        return wait_time(tx, **data)
     if action == "retry":
         mid = data["mid"]
         check(peer.role == "chart" and tx.in_flight is None)
@@ -159,6 +206,8 @@ class SiteProcess:
     def call(self, command):
         response(self.stream, command)
         result = receive(self.stream)
+        if isinstance(result, dict) and "fault" in result:
+            return result
         if command["action"] == "crash_receive":
             check(result["boundary"] == command["boundary"])
             self.stop()

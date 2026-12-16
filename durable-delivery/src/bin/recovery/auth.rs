@@ -87,6 +87,16 @@ impl Boot {
     pub fn fingerprint(&self) -> Result<Vec<u8>> {
         Ok(serde_json::to_vec(&(&self.binding, &self.principals))?)
     }
+    fn credential(&self, key: &Key, generation: u64) -> Key {
+        if generation == 1 {
+            return *key;
+        }
+        let input = [b"rotate/".as_slice(), &generation.to_be_bytes(), key].concat();
+        let mac = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, &self.secret), &input);
+        let mut derived = [0; 32];
+        derived.copy_from_slice(mac.as_ref());
+        derived
+    }
     pub fn verify(&self, e: Envelope, challenge: &str, s: &State) -> Option<(Role, Command, bool)> {
         let frame = e.payload.as_bytes();
         let req: Request = serde_json::from_slice(frame).ok()?;
@@ -99,13 +109,19 @@ impl Boot {
         let role = self
             .principals
             .iter()
-            .find(|(_, k)| authentic(k, frame, &e.signature))?
+            .find(|(_, k)| authentic(&self.credential(k, s.generation), frame, &e.signature))?
             .0;
         let proof = [b"current/".as_slice(), frame].concat();
         let live = [Role::Source, Role::Destination, Role::Pause]
             .into_iter()
             .zip(e.current)
-            .all(|(r, tag)| authentic(&self.principals[&r], &proof, &tag));
+            .all(|(r, tag)| {
+                authentic(
+                    &self.credential(&self.principals[&r], s.generation),
+                    &proof,
+                    &tag,
+                )
+            });
         Some((*role, req.command, live))
     }
 }
