@@ -60,7 +60,8 @@ class Plan(unittest.TestCase):
         self.assertEqual(set(selected.boot["principals"]), set(ROLES) - {"master"})
         self.assertEqual(set(selected.boot), {"binding", "principals", "secret"})
         self.assertEqual(selected.report(), {"version": seal.VERSION, "schema": 1,
-                                             "state": "planned", "purpose": "billing"})
+                                             "state": "planned", "purpose": "billing",
+                                             "release": self.approved, "plan": self.trust["plan"]})
         for value in [self.target, *self.trust["keys"].values()]:
             self.assertNotIn(value, repr(selected))
         self.assertNotIn(str(selected.boot["secret"]), repr(selected))

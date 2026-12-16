@@ -1,0 +1,113 @@
+"""Independent operator evidence and strict frame boundaries."""
+from pathlib import Path
+import secrets
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import accept
+import build_release
+import configuration
+import drill
+import seal
+import target
+from test_configuration import binding
+from test_release import SOURCE
+
+
+def synthetic():
+    obj = target.Target.__new__(target.Target)
+    obj.target = secrets.token_hex(32)
+    obj.trust = {"digest": "10"*32}
+    obj.metadata = {"sha256": {seal.BINARY: "11"*32}}
+    obj.provision(binding())
+    return obj
+
+
+class Evidence(unittest.TestCase):
+    def test_exact_disclosure(self):
+        obj = synthetic()
+        reports = set()
+        for release in (obj.trust["digest"], "20"*32):
+            for tenant in (obj.plan["binding"], binding()):
+                raw = seal.encode(obj.plan | {"binding": tenant})
+                plan = seal.digest_of(raw)
+                keys = seal.encode(obj.keys | {"release": release, "plan": plan})
+                selected = configuration.resolve(raw, keys, obj.target, release)
+                expected = {"state": "planned", "version": seal.VERSION, "purpose": "billing",
+                            "schema": 1, "release": release, "plan": plan}
+                self.assertEqual(selected.report(), expected)
+                reports.add(seal.encode(selected.report()))
+        self.assertEqual(len(reports), 4)
+
+    def test_one_role_reused_under_new_reference(self):
+        left, right = synthetic(), synthetic()
+        right.keys["keys"][right.plan["roles"]["pause"]] = left.keys["keys"][left.plan["roles"]["master"]]
+        records = []
+        for index, obj in enumerate((left, right)):
+            with patch.object(obj, "view", return_value={"ledger": index, "witness": index}):
+                records.append(obj.identities() | {"removed": True})
+        with self.assertRaisesRegex(AssertionError, "shared"):
+            accept.Fresh().verify_records(records)
+
+    def test_stable_ledger_evidence(self):
+        self.assertTrue(hasattr(target, "cluster_identity"))
+        head = secrets.token_bytes(8)
+        one = target.cluster_identity(head + secrets.token_bytes(8184))
+        two = target.cluster_identity(head + secrets.token_bytes(8184))
+        self.assertEqual(one, two)
+        self.assertNotEqual(one, target.cluster_identity(secrets.token_bytes(8192)))
+
+    def run_command(self, data, *, refuse=True):
+        obj = synthetic()
+        result = SimpleNamespace(stdout=data, stderr=b"", returncode=int(refuse))
+        with patch.object(obj, "argv", return_value=[]), patch.object(obj, "packet", return_value=b""), \
+                patch.object(target.sp, "run", return_value=result):
+            return obj.command("remove", refuse=refuse)
+
+    def test_single_refusal(self):
+        response = b'{"error":"ownership"}\n'
+        self.assertEqual(self.run_command(response), {"error": "ownership"})
+        for extra in (b"unrelated\n", b'{"result":"ready"}\n', b" ", b"\n"):
+            with self.subTest(extra=extra), self.assertRaises(AssertionError):
+                self.run_command(extra+response)
+
+    def test_closed_response(self):
+        for malformed in (b'{"error":"ownership","more":true}\n', b'{"error": "ownership"}\n',
+                          b'{"result":"ready"}\n', b'{"error":"raw diagnostic"}\n', b'{"error":"storage"}'):
+            with self.subTest(frame=malformed), self.assertRaises(AssertionError):
+                self.run_command(malformed)
+        with self.assertRaises(AssertionError):
+            self.run_command(b'{"state":"empty","field":"unexpected"}\n', refuse=False)
+
+    def test_verified_removal_drops_authority(self):
+        obj = synthetic()
+        data = seal.encode({"version": seal.VERSION, "schema": 1, "state": "empty"})+b"\n"
+        result = SimpleNamespace(stdout=data, stderr=b"", returncode=0)
+        with patch.object(obj, "argv", return_value=[]), patch.object(obj, "packet", return_value=b""), \
+                patch.object(target.sp, "run", return_value=result):
+            obj.command("remove")
+        self.assertFalse(obj.plan or obj.keys)
+
+    def test_archive_adapters_checked(self):
+        self.assertTrue(hasattr(drill, "verify_adapters"))
+        directory = Path(__file__).parent
+        files = {"adapters/channel.py": (directory/"adapters/channel.py").read_bytes(),
+                 "adapters/observer.py": (directory.parent/"installed/observer.py").read_bytes()}
+        drill.verify_adapters(files)
+        for name in files:
+            with self.subTest(adapter=name), self.assertRaises(AssertionError):
+                drill.verify_adapters(files | {name: b"changed"})
+
+    def test_documented_signer(self):
+        instructions = Path(__file__).with_name("operator.md").read_text()
+        for token in ("HMAC-SHA-256", "rotate/", "current/", 'envelope(row, {"op": "status"}, "auditor", sign)'):
+            self.assertTrue(token in instructions, "missing signer contract "+token)
+
+    def test_mismatched_publication_aborts_before_signing(self):
+        with patch.object(build_release, "build", side_effect=(b"one", b"two")) as build, \
+                patch.object(build_release.sandbox, "private_job") as signer, \
+                self.assertRaisesRegex(seal.Refusal, "reproducibility"):
+            build_release.release(SOURCE)
+        self.assertEqual(build.call_count, 2)
+        signer.assert_not_called()
