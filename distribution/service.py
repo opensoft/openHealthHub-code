@@ -6,6 +6,8 @@ from pathlib import Path
 import platform
 import re
 import socket
+import signal
+import time
 import stat
 import subprocess
 import sys
@@ -90,6 +92,19 @@ def disabled(row):
     require(all(seal.encode(row.get(k)) == seal.encode(v) for k, v in expected.items()), "initial")
 
 
+def wait_ready(process):
+    deadline = time.monotonic() + 12
+    while process.poll() is None and time.monotonic() < deadline:
+        try:
+            reply = checked(PG/"psql", "-XAtq", "-h", SOCKET, "-d", "postgres",
+                            "-c", "SELECT current_setting('listen_addresses') = ''")
+            require(reply.strip() == b"t", "storage")
+            return
+        except subprocess.CalledProcessError:
+            time.sleep(0.1)
+    raise seal.Refusal("storage")
+
+
 @contextmanager
 def database(home, fresh):
     data = home/"data"
@@ -97,16 +112,24 @@ def database(home, fresh):
         checked(PG/"initdb", "-D", data, "--auth-local=peer", "--auth-host=reject",
                 "--no-locale", "-E", "UTF8")
     require(data.is_dir() and data.resolve() == data, "storage")
+    command = [PG/"postgres", "-D", data, "-k", home/"socket", "-h", "",
+               "-c", "unix_socket_permissions=0700", "-c", "shared_buffers=16MB",
+               "-c", "log_min_messages=fatal", "-c", "log_min_error_statement=panic"]
     SOCKET.symlink_to(home/"socket", target_is_directory=True)
-    command = (PG/"pg_ctl", "-D", data, "-w", "-t", "12")
-    options = (f"-k {home}/socket -h '' -c unix_socket_permissions=0700 "
-               "-c shared_buffers=16MB -c log_min_messages=fatal -c log_min_error_statement=panic")
     try:
-        checked(*command, "-o", options, "-l", "/dev/null", "start")
-        try:
-            yield
-        finally:
-            checked(*command, "-m", "fast", "stop")
+        with subprocess.Popen(command, env=CHILD_ENV, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as server:
+            try:
+                wait_ready(server)
+                yield
+            finally:
+                server.send_signal(signal.SIGINT)
+                try:
+                    require(server.wait(timeout=12) == 0, "storage")
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.wait()
+                    raise
     finally:
         SOCKET.unlink()
 
