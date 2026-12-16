@@ -122,6 +122,17 @@ class Installation(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 control.new_schema({old}, limit=0.01)
 
+    def test_control_fault_is_not_a_diagnostic(self):
+        request = {"index": 0, "operation": "disturb", "fault": "restore"}
+        with patch.object(self.runner.launcher, "receive", return_value=request):
+            self.assertEqual(self.runner.receive(None), request)
+        with patch.object(self.runner.launcher, "receive", return_value={"fault": 32, "file": "siteio"}):
+            with self.assertRaises(self.runner.Failure):
+                self.runner.receive(None)
+        with patch.object(self.runner.launcher, "receive", return_value={"fault": 32, "file": "private"}):
+            with self.assertRaises(ValueError):
+                self.runner.receive(None)
+
     def test_safe_location(self):
         self.assertTrue(hasattr(self.runner, "location"), "unlocated installed failure")
         self.assertEqual(self.runner.location("AssertionError control.py@81"), ("control", 81))
@@ -152,6 +163,23 @@ class Installation(unittest.TestCase):
                 self.assertTrue(callable(getattr(control.Installed, fn, None)), "missing review operation")
         self.assertTrue({"test_current_facts", "test_stopped_read", "test_x_missing_predecessor",
                          "test_grant_ends"} <= self.runner.CASES)
+
+    def test_offline_read_closes_request(self):
+        from unittest.mock import Mock
+        with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
+                                        str(HERE.parent/"frappe_qualification"), *sys.path]):
+            control = importlib.import_module("control")
+        trial = control.Installed("test_current_facts")
+        trial.p = Mock()
+        trial.p.proc.poll.return_value = -15
+        trial.p.api.side_effect = ConnectionRefusedError
+        trial.b = Mock()
+        trial.b.rpc.return_value = {"request_id": "once", "encounter_ref": "current"}
+        trial.b.peer.side_effect = [True, None]
+        event = dict(encounter_ref="current", delivery_id="delivered", route_id="route",
+                     link_id="current", purpose="billing")
+        self.assertIsNone(trial.review(0, 0, event, fault="offline"))
+        trial.b.peer.assert_called_with("end_review", packet=None)
 
     def test_callback_coverage(self):
         with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),

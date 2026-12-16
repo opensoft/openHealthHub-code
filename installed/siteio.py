@@ -6,6 +6,9 @@ import json
 import queue
 import secrets
 import threading
+import time
+
+from observer import first_attempt
 
 import frappe
 import frappe.app
@@ -78,13 +81,23 @@ class Endpoint:
             client.trust_env = False
             response = client.post(url, headers=headers, json=fields, timeout=(2, 16),
                                    allow_redirects=False)
+        if method == "review" and response.status_code >= 400:
+            check(response.json().get("exc_type") == "Refused")
+            return None
         check(response.status_code == 200)
         return response.json()["message"]
 
-    def schedule(self):
+    def schedule(self, mid):
         frappe.init(site=self.peer.site)
         try:
             frappe.connect()
+            now = int(time.time())
+            rows = frappe.db.sql("""SELECT message_id,status,attempts,next_due
+                FROM ehr_outbox WHERE pair=%s AND status IN ('ready','sending')
+                AND next_due<=%s ORDER BY seq LIMIT 1""",
+                (self.peer.gate.pair_id(self.peer.cfg), now + 10))
+            check(first_attempt(mid, rows, now))
+            frappe.db.rollback()
             return self.peer.module("ehr_site").dispatch(limit=1)
         finally:
             frappe.destroy()

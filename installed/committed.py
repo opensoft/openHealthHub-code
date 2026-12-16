@@ -8,6 +8,7 @@ import frappe
 from frappe.utils.password import decrypt
 
 from fixture import check
+from fresh import Fresh
 from observer import confirmed, opaque
 from siteio import Endpoint, packet
 
@@ -31,7 +32,7 @@ def snapshot(encounter):
                                period=dict(start="2026-12-12T10:00:00Z")))
 
 
-class Transactions:
+class Transactions(Fresh):
     def __init__(self, peer):
         self.peer = peer
         self.endpoint = Endpoint(peer)
@@ -44,6 +45,7 @@ class Transactions:
         with reading() as sql:
             if self.peer.role == "practice":
                 return dict(receipts=sql("SELECT COUNT(*) FROM ehr_receipts")[0][0],
+                            evidence=sql("SELECT COUNT(*) FROM ehr_evidence")[0][0],
                             billing=sql("SELECT COUNT(*) FROM `tabOpenPractice Billing Case`")[0][0],
                             batches=sql("SELECT COUNT(*) FROM `tabOpenPractice Claim Batch`")[0][0])
             return dict(events=sql("SELECT COUNT(*) FROM ehr_events")[0][0],
@@ -52,11 +54,18 @@ class Transactions:
                         outbound=sql("SELECT COUNT(*) FROM ehr_outbox WHERE envelope IS NOT NULL")[0][0],
                         accepted=sql("SELECT COUNT(*) FROM ehr_outbox WHERE status='accepted'")[0][0])
 
-    def sign(self, visit, rollback=False):
+    def sign(self, visit, rollback=False, correction=False):
         check(self.peer.role == "chart")
         encounter = self.encounters[visit]
         event = str(uuid4())
         body = dict(encounter=encounter, event=event, snapshot=snapshot(encounter))
+        if correction:
+            payload = body["snapshot"]
+            payload["encounter"]["version"] = 2
+            condition = payload["conditions"][0]
+            condition["version"] = 2
+            condition["code"]["code"] = "Z23"
+            condition["supersedes"] = dict(resource_type="Condition", id=condition["id"], version=1)
         if rollback:
             previous = frappe.session.user
             try:
@@ -86,6 +95,8 @@ class Transactions:
         encounter, = [p for p in targets if p["kind"] == "Encounter"]
         mid = str(UUID(message["message_id"]))
         change = dict(type=kinds[message["message_type"]], targets=targets)
+        if change["type"] == "correction":
+            change["previous"] = [self.pointer(p) for p in payload["supersedes"]]
         return dict(message_id=mid, delivery_id=self.ref("delivery", mid),
                     encounter_ref=encounter["ref"], change=change)
 
@@ -132,6 +143,8 @@ class Transactions:
             return signed["action"] if ok else None
 
     def handle(self, action, data):
+        if action in ("begin_review", "read", "current", "disturb", "history", "status"):
+            return getattr(self, action)(**data)
         if action == "ledger":
             return self.ledger()
         if action == "sign":
@@ -139,7 +152,7 @@ class Transactions:
         if action == "source":
             return self.source(**data)
         if action == "start":
-            return self.endpoint.start(self.endpoint.schedule)
+            return self.endpoint.start(lambda: self.endpoint.schedule(data["mid"]))
         if action == "receive":
             return self.endpoint.receive(**data)
         if action == "confirm":

@@ -38,3 +38,21 @@ def confirmed(bound, outcome, rows, *, pending, expired, staged, exact):
         return datetime.fromisoformat(row[4]).utcoffset() is not None
     except (TypeError, ValueError):
         return False
+
+
+def same_versions(expected, actual):
+    def versions(points):
+        return {(p["kind"], p["ref"]): p["version"] for p in points}
+
+    wanted = versions(expected)
+    return (0 < len(wanted) == len(expected) == len(actual)
+            and all(type(row["version"]) is int for row in actual)
+            and wanted == versions(actual))
+
+
+def first_attempt(expected, rows, now):
+    # Includes earlier attempts due within the bounded dispatch window.
+    if not rows:
+        return False
+    mid, status, attempts, due = rows[0]
+    return mid == expected and status == "ready" and attempts == 0 and due <= now

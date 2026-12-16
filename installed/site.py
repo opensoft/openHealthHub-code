@@ -229,7 +229,7 @@ def main():
         frames = []
         while trace:
             path = Path(trace.tb_frame.f_code.co_filename)
-            if path.name in ("site.py", "committed.py", "siteio.py") and path.parent == Path("/tmp/source"):
+            if path.name in ("site.py", "committed.py", "siteio.py", "fresh.py") and path.parent == Path("/tmp/source"):
                 frames.append((path.stem, trace.tb_lineno))
             trace = trace.tb_next
         name, line = frames[-1] if frames else ("site", 0)

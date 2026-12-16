@@ -59,8 +59,12 @@ class Failure(Exception):
 def receive(proc, seconds=180):
     result = launcher.receive(proc, seconds)
     if isinstance(result, dict) and "fault" in result:
+        if set(result) == {"operation", "index", "fault"} and result["operation"] == "disturb":
+            require(result["fault"] in ("key", "link", "verification", "restore"))
+            return result
+        require(set(result) == {"file", "fault"})
         stage = result.get("file")
-        require(stage in ("site", "committed", "siteio"))
+        require(stage in ("site", "committed", "siteio", "fresh"))
         raise Failure(stage, int(result["fault"]))
     return result
 
@@ -92,12 +96,12 @@ def send_all(sites, action, bodies):
 
 def install(active, label, packages):
     pairs = agreements(active, label)
-    files = upload("site.py", "inputs.py", "committed.py", "siteio.py", "observer.py")
+    files = upload("site.py", "inputs.py", "committed.py", "siteio.py", "observer.py", "fresh.py")
     files["fixture.py"] = launcher.upload([launcher.HERE/"site.py"])["site.py"]
     files["retention.py"] = GATE
     sites = []
     for n, pair in enumerate(pairs):
-        pair["encounters"] = ["SYN-"+uuid4().hex[:14] for _ in range(12)]
+        pair["encounters"] = ["SYN-"+uuid4().hex[:14] for _ in range(14)]
         pair["subscriber"] = f"BILLING-TEST-{n+1:06d}"
         for role, other in zip(ROLES, reversed(ROLES)):
             name = f"{label}-{n}-{role}"
@@ -148,6 +152,7 @@ class Handoff:
     def __init__(self, sites):
         self.sites = sites
         self.frames = {}
+        self.reads = {}
 
     @staticmethod
     def call(site, action, **data):
@@ -157,13 +162,42 @@ class Handoff:
     def handle(self, index, operation, **data):
         require(type(index) is int and index in (0, 2))
         source, practice = self.sites[2*index:2*index+2]
+        if operation == "begin_review":
+            require(index not in self.reads)
+            query = self.call(practice, operation, **data)
+            self.reads[index] = query.pop("frame")
+            return query
+        if operation == "direct_read":
+            require(index == 2)
+            frame = self.reads.pop(index)
+            result = self.call(source, "read", frame=frame, **data)
+            require(self.call(source, "current", **data) is True)
+            answer = b64encode(bytes.fromhex(result["packet"])).decode()
+            return self.call(practice, "finish", answer=answer)
+        if operation == "read":
+            return self.call(source, operation, frame=self.reads[index], **data)
+        if operation in ("current", "disturb"):
+            require(index in self.reads)
+            return self.call(source, operation, **data)
+        if operation == "end_review":
+            self.reads.pop(index)
+            raw = data["packet"]
+            answer = b64encode(bytes.fromhex(raw)).decode() if raw else None
+            return self.call(practice, "finish", answer=answer)
+        if operation == "history":
+            observed = self.call(practice, operation, **data)
+            require(observed == self.call(source, operation, **data))
+            observed.pop("digest")
+            return observed
+        if operation == "status":
+            return self.call(practice, operation, **data)
         if operation == "ledger":
             return self.call(source, "ledger") | self.call(practice, "ledger")
         if operation in ("source", "sign"):
             return self.call(source, operation, **data)
         if operation == "start":
             require(index not in self.frames)
-            self.frames[index] = self.call(source, "start")
+            self.frames[index] = self.call(source, "start", **data)
             return True
         require(index in self.frames)
         if operation == "deliver":
@@ -203,7 +237,7 @@ def relay(hub, admin, client, name, bindings, sites):
             launcher.send(hub, bindings)
         else:
             browser.site_request(admin, hub, request)
-    require(not handoff.frames)
+    require(not handoff.frames and not handoff.reads)
     browser.observe(name)
     require(browser.browser_request(client, {"browser": "reset"}, name) == {})
     result = request["results"]

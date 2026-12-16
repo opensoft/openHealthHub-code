@@ -47,6 +47,15 @@ class Confirmation(unittest.TestCase):
             self.assertFalse(match([target, other], actual))
         self.assertFalse(match([], []))
 
+    def test_only_intended_first_attempt(self):
+        guard = self.observer.first_attempt
+        valid = ("new", "ready", 0, 90)
+        self.assertTrue(guard("new", [valid], 100))
+        for rows in ([], [("other", "ready", 0, 10), valid],
+                     [("prior", "ready", 1, 101), valid], [("new", "sending", 1, 90)],
+                     [("new", "ready", 1, 90)], [("new", "ready", 0, 101)]):
+            self.assertFalse(guard("new", rows, 100))
+
     def test_scoped_projection(self):
         project = self.observer.opaque
         value = project("a"*64, "Condition", "SYN-reference")
