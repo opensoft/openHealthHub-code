@@ -1,0 +1,150 @@
+"""Stopped inventory and interruption tests on a private synthetic directory."""
+from pathlib import Path
+import secrets
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import install
+import seal
+import service
+
+RELEASE_FILES = {seal.BINARY: b"synthetic", "adapters/sample": b"adapter"}
+
+
+class Publication(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.home = self.root/"exchange"
+        self.enterContext(patch.object(install, "HOME", self.home))
+        self.enterContext(patch.object(service, "ROOT", self.root))
+        self.owner = install.Ownership(secrets.token_bytes(32))
+        self.home.mkdir(mode=0o700)
+
+    def advance(self, action):
+        with patch.object(install, "report"):
+            install.dispatch(action, self.owner, None, RELEASE_FILES)
+
+    def pending(self, phase, inventory=None):
+        with patch.object(Path, "replace", side_effect=InterruptedError), \
+                self.assertRaises(InterruptedError):
+            self.owner.publish(phase, inventory)
+        self.assertTrue((self.home/"owner.next").is_file())
+
+    def stage(self):
+        self.owner.publish("reserved")
+        install.store_members(RELEASE_FILES)
+        self.owner.publish("staged")
+
+    def initialized(self):
+        self.stage()
+        for subdir in install.RESOURCE:
+            (self.home/subdir).mkdir(mode=0o700)
+        data = self.home/"data"
+        (data/"global").mkdir()
+        (data/"global/pg_control").write_bytes(secrets.token_bytes(8192))
+        (data/"base").mkdir()
+        for name in install.PROTECTED:
+            (data/name).write_bytes(b"configuration")
+        (self.home/"journal/witness").write_bytes(b"state")
+        self.owner.publish("initialized")
+
+    def test_interrupt_before_first_rename(self):
+        self.pending("reserved")
+        self.advance("remove")
+        self.assertFalse(self.home.exists())
+
+    def test_interrupted_staging_resumed(self):
+        self.owner.publish("reserved")
+        install.store_members(RELEASE_FILES)
+        self.pending("staged")
+        with patch.object(install, "initialize", side_effect=InterruptedError), \
+                self.assertRaises(InterruptedError):
+            self.advance("apply")
+        self.assertEqual(self.owner.inspect(RELEASE_FILES), "staged")
+
+    def test_interrupted_removal(self):
+        self.stage()
+        self.pending("removing", self.owner.resources("staged") | {"prior": "staged"})
+        self.advance("remove")
+        self.assertFalse(self.home.exists())
+
+    def test_read_only_and_start_do_not_promote(self):
+        self.owner.publish("reserved")
+        install.store_members(RELEASE_FILES)
+        self.pending("staged")
+        for action in ("status", "preflight", "start"):
+            with self.assertRaises(seal.Refusal):
+                self.advance(action)
+            self.assertTrue((self.home/"owner.next").is_file())
+
+    def test_malformed_or_out_of_order_pending_rejected(self):
+        self.stage()
+        original = (self.home/"owner").read_bytes()
+        for marker in (original, original+b"!", self.owner.encode("reserved",
+                       self.owner.resources("reserved"))):
+            (self.home/"owner.next").write_bytes(marker)
+            with self.assertRaises(seal.Refusal):
+                self.advance("remove")
+            self.assertEqual((self.home/"owner").read_bytes(), original)
+            self.assertEqual((self.home/"owner.next").read_bytes(), marker)
+
+    def test_extra_directory_or_link_preserved(self):
+        self.stage()
+        other = self.home/"release/other"
+        for link in (False, True):
+            with self.subTest(link=link):
+                if link:
+                    other.symlink_to(self.root, target_is_directory=True)
+                else:
+                    other.mkdir()
+                try:
+                    with self.assertRaises(seal.Refusal):
+                        self.owner.inspect(RELEASE_FILES)
+                finally:
+                    other.unlink() if link else other.rmdir()
+
+    def test_nested_foreign_entry_preserved(self):
+        self.initialized()
+        foreign = self.home/"data/base/foreign"
+        foreign.write_bytes(b"unowned")
+        with self.assertRaises(seal.Refusal):
+            self.advance("remove")
+        self.assertEqual(foreign.read_bytes(), b"unowned")
+
+    def test_missing_subtree(self):
+        self.initialized()
+        (self.home/"data/base").rmdir()
+        with self.assertRaises(seal.Refusal):
+            self.owner.inspect(RELEASE_FILES)
+
+    def test_changed_ledger_bytes_and_mode(self):
+        self.initialized()
+        witness = self.home/"journal/witness"
+        witness.write_bytes(b"other")
+        with self.assertRaises(seal.Refusal):
+            self.owner.inspect(RELEASE_FILES)
+        witness.write_bytes(b"state")
+        witness.chmod(0o500)
+        with self.assertRaises(seal.Refusal):
+            self.owner.inspect(RELEASE_FILES)
+
+    def test_bounded_owner_before_read(self):
+        self.stage()
+        with (self.home/"owner").open("wb") as out:
+            out.truncate(16385)
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("unbounded read")), \
+                self.assertRaises(seal.Refusal):
+            self.owner.inspect(RELEASE_FILES)
+
+    def test_bounded_payload_before_read(self):
+        self.stage()
+        file = self.home/"release"/seal.BINARY
+        file.chmod(0o600)
+        file.write_bytes(b"damaged, too large")
+        file.chmod(0o500)
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("unbounded read")), \
+                self.assertRaises(seal.Refusal):
+            install.intact(RELEASE_FILES)
