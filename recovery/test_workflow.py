@@ -24,6 +24,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual([step["run"] for step in steps],
                          ["python3 -IB recovery/test_schedule.py",
                           "python3 -IB recovery/test_supervisor.py",
+                          "python3 -IB recovery/test_quality.py",
                           "python3 -IB recovery/qualify.py",
                           "python3 -IB recovery/test_orphan.py"])
 

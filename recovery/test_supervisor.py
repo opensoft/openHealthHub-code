@@ -114,6 +114,39 @@ class Supervisor(unittest.TestCase):
             observed["tasks"][-1]["event"]["change"]["targets"][-1]["version"] += 1
             self.assertNotEqual(encoded(observed), encoded(frame))
 
+    def test_held_checkpoint(self):
+        run = self.runbook
+        run.request = Mock(return_value="ok")
+        run.relay.call = Mock(side_effect=[{"receipts": {}, "reads": []}, {}])
+        run.hold(self.task)
+        self.assertEqual(run.compare(), "ok")
+        self.assertEqual(run.request.call_args.kwargs["held"], [self.task])
+        self.assertEqual(run.request.call_args.kwargs["tasks"], [])
+        for call in run.relay.call.call_args_list:
+            self.assertEqual(call.kwargs["held"], [self.task])
+
+    def test_full_backlog_reaches_host(self):
+        import subprocess
+        from probe import encoded, ident
+        rows = []
+        for _ in range(8):
+            task = item(self.binding)
+            task["event"]["change"]["targets"].extend(
+                {"kind": "Condition", "ref": ident(), "version": 1} for _ in range(127))
+            rows.append(task)
+        payload = encoded(rows)
+        self.assertGreater(len(payload), 65536)
+        echo = ("import sys;sys.stdin.buffer.readline();"
+                "sys.stdout.buffer.write(sys.argv[1].encode()+b'\\n')")
+        with subprocess.Popen([sys.executable, "-IB", "-c", echo, payload],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as source:
+            self.runbook.peers[0] = source
+            try:
+                with patch.object(rehearse.sites, "authority", return_value=True):
+                    self.assertEqual(self.runbook.sweep(), rows)
+            finally:
+                source.kill()
+
     def test_observation_counts_toward_wait(self):
         costs = []
 
