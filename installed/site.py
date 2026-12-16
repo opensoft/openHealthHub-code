@@ -210,7 +210,11 @@ class Peer:
             return self.stage(**data)
         if action == "inventory":
             return self.inventory()
-        raise ValueError("unsupported operation")
+        if action == "serve":
+            from committed import Transactions
+            self.transactions = Transactions(self)
+            return True
+        return self.transactions.handle(action, data)
 
 
 def main():
@@ -225,10 +229,11 @@ def main():
         frames = []
         while trace:
             path = Path(trace.tb_frame.f_code.co_filename)
-            if path.name == "site.py" and path.parent == Path("/tmp/source"):
-                frames.append(trace.tb_lineno)
+            if path.name in ("site.py", "committed.py", "siteio.py") and path.parent == Path("/tmp/source"):
+                frames.append((path.stem, trace.tb_lineno))
             trace = trace.tb_next
-        reply({"fault": frames[-1] if frames else 0})
+        name, line = frames[-1] if frames else ("site", 0)
+        reply({"fault": line, "file": name})
         raise SystemExit(1)
 
 

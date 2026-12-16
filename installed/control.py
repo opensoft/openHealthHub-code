@@ -14,6 +14,7 @@ import controller
 from screen_cases import InstalledScreen
 from test_activation import Activation
 from test_delivery import Delivery
+from handoff import DeliveryAdapter, Exchange
 from test_administration import command
 from test_exchange import uid
 from transport import AssignedPilot, Provision
@@ -52,9 +53,9 @@ def new_schema(before, limit=5):
     raise TimeoutError("missing isolated ledger")
 
 
-class Adapter:
-    def __init__(self, binding):
-        self.binding = binding
+class Adapter(DeliveryAdapter):
+    def rpc(self, **data):
+        return rpc(**data)
 
     def probe(self):
         # Negative controls only. A probe has no committed chart event.
@@ -63,13 +64,8 @@ class Adapter:
                     message_id=uid(), delivery_id=uid(),
                     change=dict(type="final", targets=[dict(kind="Encounter", ref=ref, version=1)]))
 
-    def call(self, op, id, request_id=None):
-        if op == "grant":
-            return id == self.binding["route_id"] and rpc(authority=self.binding) is True
-        return None
 
-
-class Installed(Activation, Delivery, unittest.TestCase):
+class Installed(Activation, Delivery, Exchange, unittest.TestCase):
     ui = InstalledScreen.ui
     screen = InstalledScreen.screen
     login = InstalledScreen.login
@@ -86,7 +82,7 @@ class Installed(Activation, Delivery, unittest.TestCase):
 
     def setUp(self):
         self.c = c = self.controller
-        bindings = rpc(bindings=True)
+        self.bindings = bindings = rpc(bindings=True)
         self.p, self.q = (self.start(binding) for binding in bindings[:2])
         self.assertNotEqual(self.p.schema, self.q.schema)
         self.b = self.p.adapter

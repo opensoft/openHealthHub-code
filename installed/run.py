@@ -58,7 +58,9 @@ class Failure(Exception):
 def receive(proc, seconds=180):
     result = launcher.receive(proc, seconds)
     if isinstance(result, dict) and "fault" in result:
-        raise Failure("installation", int(result["fault"]))
+        stage = result.get("file")
+        require(stage in ("site", "committed", "siteio"))
+        raise Failure(stage, int(result["fault"]))
     return result
 
 
@@ -89,7 +91,7 @@ def send_all(sites, action, bodies):
 
 def install(active, label, packages):
     pairs = agreements(active, label)
-    files = upload("site.py", "inputs.py")
+    files = upload("site.py", "inputs.py", "committed.py", "siteio.py", "observer.py")
     files["fixture.py"] = launcher.upload([launcher.HERE/"site.py"])["site.py"]
     files["retention.py"] = GATE
     sites = []
@@ -115,6 +117,7 @@ def install(active, label, packages):
         launcher.send(site, {"action": "inventory"})
         rows.append(receive(site))
     check_sites(rows)
+    send_all(sites, "serve", [{} for _ in sites])
     return sites, [dict(tenant_id=p["cfg"]["tenant"], source_id=p["cfg"]["chart"],
                         destination_id=p["cfg"]["practice"], link_id=p["uid"],
                         route_id=str(uuid4()), purpose="billing", profile="openchart-billing-v1",
@@ -134,16 +137,50 @@ def authority(sites, bindings, binding):
 
 def location(text):
     allowed = {"control", "controller", "screen_cases", "test_activation", "test_delivery",
-               "test_review", "test_withdrawal", "observer", "transport"}
+               "test_review", "test_withdrawal", "observer", "handoff"}
     frames = [(name, int(line)) for name, line in re.findall(
         r"(?:^| )([a-z_]+)\.py@([0-9]{1,4})(?= |$)", text) if name in allowed]
     return frames[-1] if frames else ("qualification", 0)
+
+
+class Handoff:
+    def __init__(self, sites):
+        self.sites = sites
+        self.frames = {}
+
+    @staticmethod
+    def call(site, action, **data):
+        launcher.send(site, dict(action=action, **data))
+        return receive(site, 20)
+
+    def handle(self, index, operation, **data):
+        require(type(index) is int and index in (0, 2))
+        source, practice = self.sites[2*index:2*index+2]
+        if operation == "ledger":
+            return self.call(source, "ledger") | self.call(practice, "ledger")
+        if operation in ("source", "sign"):
+            return self.call(source, operation, **data)
+        if operation == "start":
+            require(index not in self.frames)
+            self.frames[index] = self.call(source, "start")
+            return True
+        require(index in self.frames)
+        if operation == "deliver":
+            return self.call(practice, "receive", frame=self.frames[index])
+        if operation == "confirm":
+            return self.call(practice, "confirm", **data)
+        if operation == "finish":
+            self.frames.pop(index)
+            answer = self.call(practice, "resolve", **data)
+            return self.call(source, "finish", answer=answer)
+        raise ValueError("unknown handoff")
 
 
 def relay(hub, admin, client, name, bindings, sites):
     require(receive(admin, 240) == "installed")
     launcher.send(hub, "installed")
     passed = []
+    handoff = Handoff(sites)
     while True:
         request = receive(hub)
         if "results" in request:
@@ -157,12 +194,15 @@ def relay(hub, admin, client, name, bindings, sites):
             launcher.send(hub, "received")
         elif "browser" in request:
             launcher.send(hub, browser.browser_request(client, request, name))
+        elif "operation" in request and "index" in request:
+            launcher.send(hub, handoff.handle(**request))
         elif set(request) == {"authority"}:
             launcher.send(hub, authority(sites, bindings, request["authority"]))
         elif request == {"bindings": True}:
             launcher.send(hub, bindings)
         else:
             browser.site_request(admin, hub, request)
+    require(not handoff.frames)
     browser.observe(name)
     require(browser.browser_request(client, {"browser": "reset"}, name) == {})
     result = request["results"]
@@ -183,7 +223,7 @@ def qualify(active, label, sites, bindings):
     require(len(sites) == 6 and all(site.poll() is None for site in sites))
     tests = launcher.upload([launcher.HERE/name for name in
                              ("controller.py", "scenarios.py", "inspection.py")])
-    tests.update(upload("test_activation.py", "test_delivery.py", "control.py"))
+    tests.update(upload("test_activation.py", "test_delivery.py", "control.py", "handoff.py"))
     tests["screen_cases.py"] = b64encode(browser.browser_files()[0]).decode()
     participant = upload("client.py", "session.py", "transport.py", folder=CODE/"participant")
     tests.update({"participant/"+key: val for key, val in participant.items()})
