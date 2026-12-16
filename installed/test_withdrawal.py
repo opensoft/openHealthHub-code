@@ -57,6 +57,7 @@ class Withdrawal:
         event = self.withdraw(12, permitted=True)
         self.assertCountEqual(event["change"]["targets"], published["change"]["targets"])
         self.assertEqual(event["change"]["type"], "withdrawal")
+        self.assertEqual(event["change"]["reason"], "withdrawn")
         self.assertIsNone(self.history_proof())
         self.assertEqual(self.p.api("publisher", EVENT, event), (404, None))
         self.allow_history(event, published)

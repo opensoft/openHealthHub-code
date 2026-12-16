@@ -97,6 +97,9 @@ class Transactions(Fresh, Ended):
         encounter, = [p for p in targets if p["kind"] == "Encounter"]
         mid = str(UUID(message["message_id"]))
         change = dict(type=kinds[message["message_type"]], targets=targets)
+        if change["type"] == "withdrawal":
+            check(payload.get("retraction_reason") == "withdrawn")
+            change["reason"] = payload["retraction_reason"]
         if change["type"] == "correction":
             change["previous"] = [self.pointer(p) for p in payload["supersedes"]]
         return dict(message_id=mid, delivery_id=self.ref("delivery", mid),

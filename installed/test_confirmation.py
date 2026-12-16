@@ -93,6 +93,30 @@ class Confirmation(unittest.TestCase):
         self.assertNotEqual(value, project("b"*64, "Condition", "SYN-reference"))
         self.assertNotEqual(value, project("a"*64, "Condition", "SYN-other"))
 
+    def test_exact_native_reason(self):
+        from unittest.mock import Mock, patch
+        from uuid import uuid4
+        fixture = Mock()
+        fixture.check.side_effect = self.assertTrue
+        harness = {name: Mock() for name in ("frappe", "frappe.utils", "frappe.utils.password",
+                                              "siteio")}
+        with patch.dict(sys.modules, harness | {"fixture": fixture}):
+            installed = importlib.import_module("committed")
+            source = Mock()
+            source.wire.RETRACT = "retract"
+            source.pointer.side_effect = lambda p: p
+            payload = dict(resource_refs=[dict(kind="Encounter", ref="visit", version=1)],
+                           retraction_reason="withdrawn")
+            msg = dict(message_type="retract", message_id=str(uuid4()), payload=payload)
+            project = installed.Transactions.project
+            self.assertEqual(project(source, msg)["change"].get("reason"), "withdrawn")
+            payload["retraction_reason"] = "entered_in_error"
+            with self.assertRaises(AssertionError):
+                project(source, msg)
+            del payload["retraction_reason"]
+            with self.assertRaises(AssertionError):
+                project(source, msg)
+
     def test_wrong_identity(self):
         for n in range(3):
             row = list(self.record)
