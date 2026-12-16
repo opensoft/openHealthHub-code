@@ -349,6 +349,16 @@ class Installation(unittest.TestCase):
                 self.assertEqual(decisions, [side])
                 send.assert_not_called()
 
+    def test_complete_discovered_roster(self):
+        control = controller()
+        scheduled = [name for group in self.runner.RUNS for name in group]
+        self.assertCountEqual(scheduled, unittest.TestLoader().getTestCaseNames(control.Installed))
+        self.assertTrue(hasattr(control, "verify_roster"), "missing discovery gate")
+        control.verify_roster(scheduled, self.runner.RUNS[0])
+        for invalid in (scheduled[:-1], scheduled + scheduled[:1], scheduled + ["unknown"]):
+            with self.subTest(), self.assertRaises(ValueError):
+                control.verify_roster(invalid, self.runner.RUNS[0])
+
     def test_no_schedule_after_pending(self):
         terminal = {"test_x_missing_predecessor", "test_y_unproven", "test_z_no_shortcut",
                     "test_za_stop_destination", "test_zb_stop_source", "test_zc_after_observation",

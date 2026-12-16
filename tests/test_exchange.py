@@ -177,6 +177,28 @@ class Protocol(unittest.TestCase):
         self.assertEqual(self.api("publisher", EVENT, event), (404, None))
         self.assertEqual(self.b.dispatches, 2)
 
+    def test_ended_scope_precedes_verification(self):
+        withdrawal, _ = self.historical()
+        checked = []
+        backend = self.b.call
+
+        def observe(op, id, request_id=None):
+            if op == "verify":
+                checked.append(id)
+            return backend(op, id, request_id)
+
+        self.b.call = observe
+        outside = [self.e, {**self.e, "message_id": uid()}, {**self.e, "delivery_id": uid()},
+                   {**withdrawal, "source_event_id": uid()}, {**withdrawal, "message_id": uid()}]
+        changed = deepcopy(withdrawal)
+        changed["change"]["targets"][0]["version"] += 1
+        responses = [self.api("publisher", EVENT, row) for row in [*outside, changed]]
+        self.assertEqual(responses, [(404, None)] * (len(outside) + 1))
+        self.assertEqual(checked, [])
+        self.assertEqual(self.b.dispatches, 1)
+        self.accept(withdrawal)
+        self.assertEqual(self.b.dispatches, 2)
+
     def test_unconfirmed_original(self):
         event, _ = self.historical(acknowledged=False)
         self.assertEqual(self.api("publisher", EVENT, event), (404, None))
