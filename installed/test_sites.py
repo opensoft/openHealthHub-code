@@ -278,6 +278,37 @@ class Installation(unittest.TestCase):
         self.assertTrue({"test_current_facts", "test_stopped_read", "test_x_missing_predecessor",
                          "test_grant_ends"} <= self.runner.CASES)
 
+    def test_no_restore_between_decision_and_practice(self):
+        from unittest.mock import Mock
+        trial = controller().Installed("test_current_facts")
+        trial.b, trial.p = Mock(), Mock()
+        trial.b.rpc.return_value = {"request_id": "once", "encounter_ref": "current"}
+        event = dict(encounter_ref="current", delivery_id="delivered", route_id="route",
+                     link_id="current", purpose="billing")
+        observed = {("hub", "item", "hash")}
+        trial.rows = Mock(side_effect=[observed, observed | {("witness", "consumed", "digest")}])
+        state = {"state": "active"}
+        trial.observe = lambda: state.copy()
+        effects = []
+
+        def answer(*args):
+            trial.b.observed = True
+            return 200, dict(request_id="once", packet="01")
+
+        def handle(operation, **data):
+            if operation == "disturb":
+                state["state"] = "paused"
+            if operation == "end_review" and data["packet"]:
+                effects.append(state["state"])
+            return True
+
+        trial.p.api.side_effect = answer
+        trial.b.peer.side_effect = handle
+        trial.b.read_authority.return_value = True
+        trial.review(0, 0, event)
+        self.assertEqual(effects, ["active"])
+        trial.b.peer.assert_called_once_with("end_review", packet="01")
+
     def test_offline_read_closes_request(self):
         from unittest.mock import Mock
         control = controller()

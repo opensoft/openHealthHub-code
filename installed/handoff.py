@@ -254,6 +254,9 @@ class Exchange:
                     packet = answer["packet"]
         finally:
             b.query = None
-            self.assertIs(b.peer("disturb", fault="restore"), True)
-            result = b.peer("end_review", packet=packet)
+            try:
+                if packet is None and fault in ("key", "link", "verification", "late_link"):
+                    self.assertIs(b.peer("disturb", fault="restore"), True)
+            finally:
+                result = b.peer("end_review", packet=packet)
         return result
