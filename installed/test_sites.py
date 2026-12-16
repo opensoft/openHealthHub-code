@@ -87,6 +87,47 @@ class Installation(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.runner.package(HERE, "other")
 
+    def test_live_authority(self):
+        with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
+                                        str(HERE.parent/"frappe_qualification"), *sys.path]):
+            control = importlib.import_module("control")
+        binding = {"route_id": "assigned", "link_id": "current"}
+        adapter = control.Adapter(binding)
+        with patch.object(control, "rpc", side_effect=[True, False, "yes"]) as observe:
+            self.assertIs(adapter.call(op="grant", id="assigned"), True)
+            self.assertIs(adapter.call(op="grant", id="assigned"), False)
+            self.assertIs(adapter.call(op="grant", id="assigned"), False)
+            self.assertIs(adapter.call(op="grant", id="foreign"), False)
+            self.assertEqual(observe.call_count, 3)
+            observe.assert_called_with(authority=binding)
+
+    def test_bounded_preflight_evidence(self):
+        self.assertTrue(hasattr(self.runner, "verify_preflight"), "unfiltered preflight stream")
+        for text in (b"", b"unapproved", b"Entry preflight passed.\n"):
+            with self.assertRaises(ValueError):
+                self.runner.verify_preflight(text)
+
+    def test_schema_readiness(self):
+        with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
+                                        str(HERE.parent/"frappe_qualification"), *sys.path]):
+            control = importlib.import_module("control")
+        old, new = "pilot_"+"a"*32, "pilot_"+"b"*32
+        self.assertTrue(hasattr(control, "new_schema"), "observer assumes immediate database readiness")
+        with patch.object(control, "select", side_effect=[old, old, old+"\n"+new]):
+            self.assertEqual(control.new_schema({old}), new)
+        with patch.object(control, "select", return_value=old+"\n"+new):
+            with self.assertRaises(RuntimeError):
+                control.new_schema(set())
+        with patch.object(control, "select", return_value=old):
+            with self.assertRaises(TimeoutError):
+                control.new_schema({old}, limit=0.01)
+
+    def test_safe_location(self):
+        self.assertTrue(hasattr(self.runner, "location"), "unlocated installed failure")
+        self.assertEqual(self.runner.location("AssertionError control.py@81"), ("control", 81))
+        self.assertEqual(self.runner.location("secret.py@37"), ("qualification", 0))
+        self.assertEqual(self.runner.location("control.py@81 test_activation.py@42"), ("test_activation", 42))
+
     def test_interrupted_installation(self):
         stopped = []
         with patch.object(self.runner.launcher, "cleanup", side_effect=stopped.extend):
