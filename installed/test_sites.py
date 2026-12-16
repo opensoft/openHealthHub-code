@@ -21,15 +21,15 @@ class Installation(unittest.TestCase):
         self.runner = importlib.import_module("installed.run")
 
     def inventory(self):
-        return [dict(role=role, app="open_"+role, version="0.1.0",
-                     site=f"s{i}.localhost", ledger=str(i), redis=str(i),
-                     tables=23, network=str(i), pid=str(i), mount=str(i), ipc=str(i),
-                     token=str(i), retired=True, digest=self.runner.PACKAGES[role],
-                     pair=str(i//2), key=str(i//2), link=str(i//2), tenant=str(i//2),
-                     scope=str(i//2), link_key="LK"+str(i//2), mapping_key="MK"+str(i//2),
-                     chart_signer="C"+str(i//2), practice_signer="P"+str(i//2),
-                     facts=self.runner.FACTS, link_pin=self.runner.LINK,
-                     mapping=self.runner.MAPPING)
+        return [{"role": role, "app": "open_"+role, "version": "0.1.0",
+                     "site": f"s{i}.localhost", "ledger": str(i), "redis": str(i),
+                     "tables": 23, "network": str(i), "pid": str(i), "mount": str(i), "ipc": str(i),
+                     "token": str(i), "retired": True, "digest": self.runner.PACKAGES[role],
+                     "pair": str(i//2), "key": str(i//2), "link": str(i//2), "tenant": str(i//2),
+                     "scope": str(i//2), "link_key": "LK"+str(i//2), "mapping_key": "MK"+str(i//2),
+                     "chart_signer": "C"+str(i//2), "practice_signer": "P"+str(i//2),
+                     "facts": self.runner.FACTS, "link_pin": self.runner.LINK,
+                     "mapping": self.runner.MAPPING}
                 for i, role in enumerate(("chart", "practice")*3)]
 
     def test_separate_trust_roles(self):
@@ -110,34 +110,38 @@ class Installation(unittest.TestCase):
 
     def test_distinct_sites(self):
         for field in ("site", "ledger", "redis", "network", "pid", "ipc", "mount", "token"):
-            with self.subTest(field=field), self.assertRaises(ValueError):
+            with self.subTest(field=field):
                 rows = self.inventory()
                 rows[3][field] = rows[0][field]
-                self.runner.check_sites(rows)
+                with self.assertRaises(ValueError):
+                    self.runner.check_sites(rows)
 
     def test_distinct_relationships(self):
         for field in ("key", "link", "pair", "tenant"):
-            with self.subTest(field=field), self.assertRaises(ValueError):
+            with self.subTest(field=field):
                 rows = self.inventory()
                 rows[4][field] = rows[5][field] = rows[0][field]
-                self.runner.check_sites(rows)
+                with self.assertRaises(ValueError):
+                    self.runner.check_sites(rows)
 
     def test_peer_subject_mismatch(self):
         for field in ("scope", "link_key"):
-            with self.subTest(field=field), self.assertRaises(ValueError):
+            with self.subTest(field=field):
                 rows = self.inventory()
                 rows[1][field] = "different"
-                self.runner.check_sites(rows)
+                with self.assertRaises(ValueError):
+                    self.runner.check_sites(rows)
 
     def test_refuse_mismatch(self):
         for field, value in (("version", "0.0.0"), ("retired", 1), ("role", "practice"),
                              ("tables", 22), ("digest", "modified"), ("app", "simulator"),
                              ("key", "foreign"), ("link", "foreign"), ("facts", "1.0"),
                              ("link_pin", "other"), ("mapping", "other"), ("token", "")):
-            with self.subTest(field=field), self.assertRaises(ValueError):
+            with self.subTest(field=field):
                 rows = self.inventory()
                 rows[0][field] = value
-                self.runner.check_sites(rows)
+                with self.assertRaises(ValueError):
+                    self.runner.check_sites(rows)
 
     def test_false_success_and_redaction(self):
         cases = self.runner.CASES
@@ -195,8 +199,9 @@ class Installation(unittest.TestCase):
                 case.journal()
         with patch.object(control.time, "monotonic", side_effect=[0, 0, 6, 6]):
             with patch.object(control, "select", return_value=case.p.schema):
+                before = set()
                 with self.assertRaises(TimeoutError):
-                    control.new_schema(set())
+                    control.new_schema(before)
 
     def test_preparation_before_install(self):
         self.assertTrue(hasattr(self.runner, "prepare"))
@@ -234,8 +239,9 @@ class Installation(unittest.TestCase):
         with patch.object(control, "select", side_effect=[old, old, old+"\n"+new]):
             self.assertEqual(control.new_schema({old}), new)
         with patch.object(control, "select", return_value=old+"\n"+new):
+            before = set()
             with self.assertRaises(RuntimeError):
-                control.new_schema(set())
+                control.new_schema(before)
         with patch.object(control, "select", return_value=old):
             with self.assertRaises(TimeoutError):
                 control.new_schema({old}, limit=0.01)
@@ -259,7 +265,7 @@ class Installation(unittest.TestCase):
 
     def test_installed_delivery_roster(self):
         expected = {"test_atomic_final", "test_lost_reply", "test_y_unproven", "test_z_no_shortcut"}
-        self.assertTrue(expected <= self.runner.CASES, "missing installed delivery cases")
+        self.assertLessEqual(expected, self.runner.CASES, "missing installed delivery cases")
 
     def test_release_needs_fresh_proof(self):
         control = controller()
@@ -275,16 +281,17 @@ class Installation(unittest.TestCase):
         for fn in ("review", "apply", "correct", "status", "versions", "interrupt"):
             with self.subTest(fn=fn):
                 self.assertTrue(callable(getattr(control.Installed, fn, None)), "missing review operation")
-        self.assertTrue({"test_current_facts", "test_stopped_read", "test_x_missing_predecessor",
-                         "test_grant_ends"} <= self.runner.CASES)
+        expected = {"test_current_facts", "test_stopped_read", "test_x_missing_predecessor",
+                    "test_grant_ends"}
+        self.assertLessEqual(expected, self.runner.CASES)
 
     def test_no_restore_between_decision_and_practice(self):
         from unittest.mock import Mock
         trial = controller().Installed("test_current_facts")
         trial.b, trial.p = Mock(), Mock()
         trial.b.rpc.return_value = {"request_id": "once", "encounter_ref": "current"}
-        event = dict(encounter_ref="current", delivery_id="delivered", route_id="route",
-                     link_id="current", purpose="billing")
+        event = {"encounter_ref": "current", "delivery_id": "delivered", "route_id": "route",
+                     "link_id": "current", "purpose": "billing"}
         observed = {("hub", "item", "hash")}
         trial.rows = Mock(side_effect=[observed, observed | {("witness", "consumed", "digest")}])
         state = {"state": "active"}
@@ -293,7 +300,7 @@ class Installation(unittest.TestCase):
 
         def answer(*args):
             trial.b.observed = True
-            return 200, dict(request_id="once", packet="01")
+            return 200, {"request_id": "once", "packet": "01"}
 
         def handle(operation, **data):
             if operation == "disturb":
@@ -319,8 +326,8 @@ class Installation(unittest.TestCase):
         trial.b = Mock()
         trial.b.rpc.return_value = {"request_id": "once", "encounter_ref": "current"}
         trial.b.peer.side_effect = [True, None]
-        event = dict(encounter_ref="current", delivery_id="delivered", route_id="route",
-                     link_id="current", purpose="billing")
+        event = {"encounter_ref": "current", "delivery_id": "delivered", "route_id": "route",
+                     "link_id": "current", "purpose": "billing"}
         self.assertIsNone(trial.review(0, 0, event, fault="offline"))
         trial.b.peer.assert_called_with("end_review", packet=None)
 
@@ -333,7 +340,7 @@ class Installation(unittest.TestCase):
     def test_stop_and_history_coverage(self):
         expected = {"test_za_stop_destination", "test_zb_stop_source",
                     "test_outage", "test_zz_historical"}
-        self.assertTrue(expected <= self.runner.CASES, "missing installed stop cases")
+        self.assertLessEqual(expected, self.runner.CASES, "missing installed stop cases")
 
     def test_revoke_before_handoff(self):
         control = controller()
@@ -420,10 +427,11 @@ class Installation(unittest.TestCase):
     def test_interrupted_installation(self):
         stopped = []
         with patch.object(self.runner.launcher, "cleanup", side_effect=stopped.extend):
+            first, second = object(), object()
             with self.assertRaises(InterruptedError):
                 with self.runner.pool() as active:
-                    active["first"] = object()
-                    active["second"] = object()
+                    active["first"] = first
+                    active["second"] = second
                     raise InterruptedError
         self.assertEqual([name for name, _ in stopped], ["second", "first"])
 

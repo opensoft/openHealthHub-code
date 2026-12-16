@@ -15,11 +15,11 @@ class Fresh:
     def begin_review(self, visit):
         check(self.peer.role == "practice")
         encounter = self.encounters[visit]
-        frame = self.endpoint.start(lambda: self.endpoint.post("review", dict(encounter=encounter)))
+        frame = self.endpoint.start(lambda: self.endpoint.post("review", {"encounter": encounter}))
         query = self.channel.unpack("read", packet(frame))
         check(query["encounter"] == encounter)
-        return dict(frame=frame, request_id=str(UUID(hex=query["nonce"])),
-                    encounter_ref=self.ref("Encounter", encounter))
+        return {"frame": frame, "request_id": str(UUID(hex=query["nonce"])),
+                    "encounter_ref": self.ref("Encounter", encounter)}
 
     def read(self, frame, event, request_id):
         check(self.peer.role == "chart" and self.peer.authority(event))
@@ -41,7 +41,7 @@ class Fresh:
             old = [p for p in change["previous"] if p["kind"] == "Condition"]
             check(same_versions(old, previous))
         self.reading = (encounter, self.fingerprint(payload), self.fingerprint(event), request_id)
-        return dict(request_id=request_id, packet=response.hex())
+        return {"request_id": request_id, "packet": response.hex()}
 
     def current(self, event, request_id):
         if not self.reading or not self.peer.authority(event):
@@ -97,16 +97,20 @@ class Fresh:
             rows = frappe.db.sql("""SELECT ref,previous,retired,withdrawn,content
                 FROM ehr_fact_history WHERE scope=%s AND encounter=%s""",
                 (self.channel.scope, self.fingerprint(encounter)))
-            refs = {ref for ref, _, _, _, _ in rows}
-            check(all(content and not withdrawn and (not previous or previous in refs)
-                      for _, previous, _, withdrawn, content in rows))
-            return dict(retired=sum(bool(row[2]) for row in rows),
-                        current=sum(not row[2] for row in rows),
-                        predecessors=sum(bool(row[1]) for row in rows),
-                        digest=self.fingerprint(sorted(rows)))
+            expected = set()
+            for kind, key in (("Encounter", encounter), ("Condition", encounter+"-DX")):
+                prior = self.fingerprint((kind, key, 1))
+                current = self.fingerprint((kind, key, 2))
+                expected.update(((prior, None, 1, 0), (current, prior, 0, 0)))
+            check(len(rows) == len(expected) == 4 and all(row[4] for row in rows))
+            check({tuple(row[:4]) for row in rows} == expected)
+            return {"retired": sum(bool(row[2]) for row in rows),
+                        "current": sum(not row[2] for row in rows),
+                        "predecessors": sum(bool(row[1]) for row in rows),
+                        "digest": self.fingerprint(sorted(rows))}
         finally:
             frappe.db.rollback()
 
     def status(self, visit, revision):
-        return self.endpoint.post("review_status", dict(encounter=self.encounters[visit],
-                                                        revision=revision))
+        return self.endpoint.post("review_status", {"encounter": self.encounters[visit],
+                                                        "revision": revision})

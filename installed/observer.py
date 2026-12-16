@@ -71,7 +71,7 @@ def effects(before, after):
 
 
 def read_only(before, after):
-    if not before or not before < after or len(after) != len(before) + 1:
+    if not before or not before.issubset(after) or len(after) != len(before) + 1:
         return False
     row, = after - before
     return len(row) == 3 and row[:2] == ("witness", "consumed")

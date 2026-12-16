@@ -20,11 +20,13 @@ from fixture import check
 
 class Silent(WSGIRequestHandler):
     def log(self, *args):
+        # Suppress request data in the synthetic application server.
         pass
 
 
 class Origin(BaseHTTPRequestHandler):
     def log_message(self, *args):
+        # The loopback relay exports no addresses or request paths.
         pass
 
     def do_POST(self):

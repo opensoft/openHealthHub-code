@@ -103,6 +103,7 @@ impl Exchange {
         let grant = self
             .adapter
             .ask::<Grant>(json!({"op":"grant","id":b.route_id}))?;
+        let historical = matches!(grant, Grant::Historical(_));
         match grant {
             Grant::Ordinary(true) => self.actors.ordinary()?,
             Grant::Ordinary(false) => return Err(404),
@@ -137,7 +138,14 @@ impl Exchange {
                     json!({"profile":b.profile,"direction":direction,"operations":ops,"mapping_pin":b.mapping_pin}),
                 ))
             }
-            "/v1/events" if role == 0 => self.admit(peer, decode(&r.body)?),
+            "/v1/events" if role == 0 => {
+                let event: EventData = decode(&r.body)?;
+                if historical {
+                    // Conceal out-of-scope events before verification or conflict lookup.
+                    self.actors.check(peer, event.work(), Event)?;
+                }
+                self.admit(peer, event)
+            }
             "/v1/receipts" if role == 1 => self.receipt(peer, decode(&r.body)?),
             "/v1/facts/read" if role == 1 => self.read(peer, decode(&r.body)?),
             path => {

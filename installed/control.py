@@ -68,7 +68,7 @@ class Adapter(DeliveryAdapter):
         ref = uid()
         return dict(self.binding, encounter_ref=ref, source_event_id=uid(),
                     message_id=uid(), delivery_id=uid(),
-                    change=dict(type="final", targets=[dict(kind="Encounter", ref=ref, version=1)]))
+                    change={"type": "final", "targets": [{"kind": "Encounter", "ref": ref, "version": 1}]})
 
 
 class Installed(Activation, Delivery, Review, Withdrawal, Exchange, unittest.TestCase):
@@ -103,9 +103,9 @@ class Installed(Activation, Delivery, Review, Withdrawal, Exchange, unittest.Tes
             key = secrets.token_hex(32)
             account = f"user{n}@example.invalid"
             c.channels[key] = pilot, role, account
-            users[account] = dict(user=account, role=role, key=key, port=c.server.server_port,
-                                  tenant_id=pilot.adapter.binding["tenant_id"],
-                                  route_id=pilot.adapter.binding["route_id"])
+            users[account] = {"user": account, "role": role, "key": key, "port": c.server.server_port,
+                                  "tenant_id": pilot.adapter.binding["tenant_id"],
+                                  "route_id": pilot.adapter.binding["route_id"]}
         c.site("reset", users=users)
         self.ui("reset")
 
@@ -137,7 +137,7 @@ class Installed(Activation, Delivery, Review, Withdrawal, Exchange, unittest.Tes
         schema = (pilot or self.p).schema
         result = select(f"SELECT (SELECT count(*) FROM {schema}.hub WHERE kind='outbox'),"
                         f"(SELECT count(*) FROM {schema}.peers WHERE kind='effect')", timeout=0.6)
-        if not re.fullmatch(r"[0-9]+\|[0-9]+", result):
+        if not re.fullmatch(r"\d+\|\d+", result, re.ASCII):
             raise ValueError("invalid ledger snapshot")
         return tuple(map(int, result.split("|")))
 
@@ -150,10 +150,17 @@ class Installed(Activation, Delivery, Review, Withdrawal, Exchange, unittest.Tes
         return {tuple(line.split("|")) for line in select(sql).splitlines()}
 
 
-if __name__ == "__main__":
-    selected = json.loads((HERE/"cases.json").read_text())
-    loader = unittest.defaultTestLoader
-    if not selected or not set(selected) <= set(loader.getTestCaseNames(Installed)):
+def verify_roster(all_cases, selected):
+    discovered = unittest.TestLoader().getTestCaseNames(Installed)
+    if sorted(all_cases) != sorted(discovered):
+        raise ValueError("incomplete installed roster")
+    if not selected or len(selected) != len(set(selected)) or not set(selected) <= set(discovered):
         raise ValueError("unrecognized case")
+
+
+if __name__ == "__main__":
+    roster, selected = json.loads((HERE/"cases.json").read_text())
+    verify_roster(roster, selected)
+    loader = unittest.defaultTestLoader
     loader.testNamePatterns = ["*."+name for name in selected]
     controller.main(Installed)

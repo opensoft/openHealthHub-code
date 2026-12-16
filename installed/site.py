@@ -23,9 +23,9 @@ from inputs import FACTS, LINK, MAPPING, PACKAGES, verify_package
 def token(user, role):
     from frappe.core.doctype.user.user import generate_keys
     if not frappe.db.exists("Role", role):
-        frappe.get_doc(dict(doctype="Role", role_name=role, desk_access=1)).insert()
-    doc = frappe.get_doc(dict(doctype="User", email=user, first_name="Synthetic", enabled=1,
-                              send_welcome_email=0, user_type="System User")).insert()
+        frappe.get_doc({"doctype": "Role", "role_name": role, "desk_access": 1}).insert()
+    doc = frappe.get_doc({"doctype": "User", "email": user, "first_name": "Synthetic", "enabled": 1,
+                              "send_welcome_email": 0, "user_type": "System User"}).insert()
     doc.add_roles(role)
     if role == "Synthetic practice":
         doc.add_roles("OpenPractice Test Biller")
@@ -49,7 +49,8 @@ def install(site, app):
         "enable_telemetry": 0, "disable_error_snapshot": 1, "disable_change_log": 1}))
     check(frappe.__version__ == "15.128.0")
     frappe.init(site=site, new_site=True)
-    defaults = Path("/tmp/import.cnf")
+    # The private staged scripts directory is outside the site web root.
+    defaults = Path(__file__).with_name("import-" + secrets.token_hex(16) + ".cnf")
     get_command = database.get_command
 
     def private_import(*args, **kw):
@@ -115,10 +116,10 @@ class Peer:
                         operators={self.actor: secrets.token_hex(16)}, link_operators=[self.actor],
                         origin="http://127.0.0.1:17813", patient_link_pin=LINK,
                         current_record="/proc/self/fd/"+str(self.current),
-                        links={boot["uid"]: dict(encounters=boot["encounters"],
-                                                patient=boot["patient"],
-                                                subscriber=boot["subscriber"],
-                                                billing_access="active")})
+                        links={boot["uid"]: {"encounters": boot["encounters"],
+                                                "patient": boot["patient"],
+                                                "subscriber": boot["subscriber"],
+                                                "billing_access": "active"}})
         self.uid = boot["uid"]
         self.mapping_key = boot["mapping_key"]
 
@@ -238,7 +239,7 @@ def main():
         frames = []
         while trace:
             path = Path(trace.tb_frame.f_code.co_filename)
-            if path.name in ("site.py", "committed.py", "siteio.py", "fresh.py", "ended.py") and path.parent == Path("/tmp/source"):
+            if path.name in ("site.py", "committed.py", "siteio.py", "fresh.py", "ended.py") and path.parent == Path(__file__).parent:
                 frames.append((path.stem, trace.tb_lineno))
             trace = trace.tb_next
         name, line = frames[-1] if frames else ("site", 0)

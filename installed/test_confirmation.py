@@ -17,14 +17,14 @@ class Confirmation(unittest.TestCase):
         self.record = (*self.bound, self.action, "2026-12-15T16:20:00+00:00")
 
     def valid(self, rows, **changes):
-        fields = dict(pending=False, expired=False, staged=False, exact=True)
+        fields = {"pending": False, "expired": False, "staged": False, "exact": True}
         return self.observer.confirmed(self.bound, self.action, rows, **(fields | changes))
 
     def test_count_matches_actual_notification(self):
         for kind, action in (("correction", "read_corrected_facts"),
                              ("withdrawal", "review_withdrawal")):
-            change = dict(type=kind, targets=["one", "two"])
-            positive = dict(action=action, count=2)
+            change = {"type": kind, "targets": ["one", "two"]}
+            positive = {"action": action, "count": 2}
             if kind == "withdrawal":
                 positive.update(reason="withdrawn", reconcile=False)
             else:
@@ -38,8 +38,8 @@ class Confirmation(unittest.TestCase):
 
     def test_durable_counts(self):
         same = self.observer.effects
-        observed = dict(accepted=1, receipts=1, outbound=0, billing=0, batches=0,
-                        events=1, deliveries=1, encounters=1, evidence=0)
+        observed = {"accepted": 1, "receipts": 1, "outbound": 0, "billing": 0, "batches": 0,
+                        "events": 1, "deliveries": 1, "encounters": 1, "evidence": 0}
         before = dict(observed, accepted=0, receipts=0, outbound=1)
         self.assertTrue(same(before, observed))
         for field in observed:
@@ -59,7 +59,7 @@ class Confirmation(unittest.TestCase):
                           pending=False, expired=False, staged=False, exact=True), False)
 
     def test_pending_or_conflicting(self):
-        for changes in (dict(pending=True), dict(expired=True), dict(staged=True), dict(exact=False)):
+        for changes in ({"pending": True}, {"expired": True}, {"staged": True}, {"exact": False}):
             self.assertIs(self.valid([self.record], **changes), False)
         for rows in ([], [self.record]*2):
             self.assertIs(self.valid(rows), False)
@@ -159,9 +159,9 @@ class Confirmation(unittest.TestCase):
             source = Mock()
             source.wire.RETRACT = "retract"
             source.pointer.side_effect = lambda p: p
-            payload = dict(resource_refs=[dict(kind="Encounter", ref="visit", version=1)],
-                           retraction_reason="withdrawn")
-            msg = dict(message_type="retract", message_id=str(uuid4()), payload=payload)
+            payload = {"resource_refs": [{"kind": "Encounter", "ref": "visit", "version": 1}],
+                           "retraction_reason": "withdrawn"}
+            msg = {"message_type": "retract", "message_id": str(uuid4()), "payload": payload}
             project = installed.Transactions.project
             self.assertEqual(project(source, msg)["change"].get("reason"), "withdrawn")
             payload["retraction_reason"] = "entered_in_error"

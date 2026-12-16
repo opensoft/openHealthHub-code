@@ -36,8 +36,8 @@ class DeliveryAdapter:
             if not self.peer("prior", event=withdrawal):
                 return False
             if id == self.binding["route_id"]:
-                return dict(original=published["delivery_id"], withdrawal=withdrawal["delivery_id"],
-                            source_event=withdrawal["source_event_id"], message=withdrawal["message_id"])
+                return {"original": published["delivery_id"], "withdrawal": withdrawal["delivery_id"],
+                            "source_event": withdrawal["source_event_id"], "message": withdrawal["message_id"]}
             return id == withdrawal["delivery_id"]
         if not (id == self.binding["route_id"] or current or id in self.accepted):
             return False
@@ -80,9 +80,9 @@ class DeliveryAdapter:
         action = self.peer("confirm", event=event)
         if not action:
             return None
-        return dict(route_id=event["route_id"], delivery_id=event["delivery_id"],
-                    recipient_id=event["destination_id"], event_sha256=digest(event),
-                    action=action, status="accepted")
+        return {"route_id": event["route_id"], "delivery_id": event["delivery_id"],
+                    "recipient_id": event["destination_id"], "event_sha256": digest(event),
+                    "action": action, "status": "accepted"}
 
 
 class Exchange:
@@ -95,23 +95,24 @@ class Exchange:
     def final(self, index, visit):
         return self.bindings[index] | self.b.rpc(index=index, operation="sign", visit=visit)
 
+    def ready_for_delivery(self, event, current, baseline, revision, fault):
+        if self.journal() != (current[0]+1, current[1]) or self.ledger(0) != baseline:
+            return False
+        if fault == "late_revoke":
+            self.b.revoke("source")
+        return (self.b.grant(event["delivery_id"], True) is True and
+                revision["state"] == "active" and self.observe() == revision)
+
     def attempt(self, event, fault=None):
         baseline = self.ledger(0)
         current = self.journal()
         b = self.b
         b.fault = fault
         b.sends = b.lookups = 0
-        b.pending = dict(event=event, sequence=1 if event["change"]["type"] == "final" else 2)
+        b.pending = {"event": event, "sequence": 1 if event["change"]["type"] == "final" else 2}
         revision = self.observe() if self.p.proc.poll() is None else None
         b.revoke = lambda side: self.decide(side, "revoke")
-        def ready():
-            if self.journal() != (current[0]+1, current[1]) or self.ledger(0) != baseline:
-                return False
-            if fault == "late_revoke":
-                b.revoke("source")
-            return (b.grant(event["delivery_id"], True) is True and
-                    revision["state"] == "active" and self.observe() == revision)
-        b.fenced = ready
+        b.fenced = lambda: self.ready_for_delivery(event, current, baseline, revision, fault)
         self.assertIs(b.peer("start", mid=event["message_id"]), True)
         accepted = False
         try:
@@ -213,6 +214,14 @@ class Exchange:
         elif fault:
             self.assertIs(self.b.peer("disturb", fault=fault), True)
 
+    def release_allowed(self, event, active, late_fault):
+        if late_fault:
+            self.race(late_fault[5:])
+        eligible = (self.b.read_authority("release", event["delivery_id"], None)
+                    and self.observe() == active and active["state"] == "active")
+        self.assertEqual(eligible, late_fault is None)
+        return eligible
+
     def review(self, index, visit, event, fault=None):
         b = self.b
         frame = b.rpc(index=index, operation="begin_review", visit=visit)
@@ -222,36 +231,10 @@ class Exchange:
             return b.rpc(index=2, operation="direct_read", event=event, request_id=nonce)
         self.assertEqual(index, 0)
         self.last_request = request(event, nonce)
-        b.query = dict(event=event, request_id=nonce)
-        late = fault in ("late_link", "late_pause")
-        before = self.rows() if fault != "offline" else None
-        active = self.observe() if fault != "offline" else None
-        b.before_release = lambda: self.race(None if late else fault)
-        b.observed = False
+        b.query = {"event": event, "request_id": nonce}
         packet = None
         try:
-            try:
-                code, answer = self.p.api("recipient", READ, self.last_request)
-            except ConnectionRefusedError:
-                if fault != "offline" or self.p.proc.poll() is None:
-                    raise
-                return None
-            self.assertTrue(b.observed)
-            self.assertTrue(read_only(before, self.rows()))
-            if fault and not late:
-                self.assertEqual((code, answer), (404, None))
-                if fault == "pause":
-                    self.assertEqual(self.observe()["state"], "paused")
-            else:
-                self.assertEqual(code, 200)
-                self.assertEqual(answer["request_id"], nonce)
-                if late:
-                    self.race(fault[5:])
-                eligible = (b.read_authority("release", event["delivery_id"], None)
-                            and self.observe() == active and active["state"] == "active")
-                self.assertEqual(eligible, not late)
-                if eligible:
-                    packet = answer["packet"]
+            packet = self.read_packet(event, nonce, fault)
         finally:
             b.query = None
             try:
@@ -259,4 +242,29 @@ class Exchange:
                     self.assertIs(b.peer("disturb", fault="restore"), True)
             finally:
                 result = b.peer("end_review", packet=packet)
-        return result
+        return None if fault == "offline" else result
+
+    def read_packet(self, event, nonce, fault):
+        if fault == "offline":
+            with self.assertRaises(ConnectionRefusedError):
+                self.p.api("recipient", READ, self.last_request)
+            self.assertIsNotNone(self.p.proc.poll())
+            return None
+        late = fault in ("late_link", "late_pause")
+        before = self.rows()
+        active = self.observe()
+        self.b.before_release = lambda: self.race(None if late else fault)
+        self.b.observed = False
+        code, answer = self.p.api("recipient", READ, self.last_request)
+        self.assertTrue(self.b.observed)
+        self.assertTrue(read_only(before, self.rows()))
+        if fault and not late:
+            self.assertEqual((code, answer), (404, None))
+            if fault == "pause":
+                self.assertEqual(self.observe()["state"], "paused")
+            return None
+        self.assertEqual(code, 200)
+        self.assertEqual(answer["request_id"], nonce)
+        if self.release_allowed(event, active, fault if late else None):
+            return answer["packet"]
+        return None

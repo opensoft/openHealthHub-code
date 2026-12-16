@@ -7,13 +7,16 @@ from fixture import check
 from observer import same_versions, retired
 
 
+READ_ONLY = "START TRANSACTION READ ONLY"
+
+
 class Ended:
     permit = None
 
     def end_link(self):
         peer = self.peer
         event = str(uuid4())
-        args = dict(uid=peer.uid, event=event, reason="peer_request")
+        args = {"uid": peer.uid, "event": event, "reason": "peer_request"}
         check(self.endpoint.post("revoke", args) == event)
         frappe.db.rollback()
         try:
@@ -34,11 +37,12 @@ class Ended:
     def withdraw(self, visit, permitted, wrong=False):
         check(self.peer.role == "chart")
         encounter = self.encounters[visit]
-        points = [dict(resource_type="Encounter", id=encounter, version=1),
-                  dict(resource_type="Condition", id=encounter+"-DX", version=2 if wrong else 1)]
-        fields = dict(encounter=encounter, event=str(uuid4()), targets=points)
+        points = [{"resource_type": "Encounter", "id": encounter, "version": 1},
+                  {"resource_type": "Condition", "id": encounter+"-DX", "version": 2 if wrong else 1}]
+        event = str(uuid4())
+        fields = {"encounter": encounter, "event": event, "targets": points}
         mid = self.endpoint.post("withdraw", fields, denied=wrong or not permitted)
-        return self.source(mid) if mid else None
+        return self.requested(mid, event, encounter) if mid else None
 
     def authorize_history(self, event, published):
         check(self.permit is None and published["change"]["type"] == "final")
@@ -60,20 +64,22 @@ class Ended:
         published = self.permit[1]
         frappe.db.rollback()
         try:
-            frappe.db.sql("START TRANSACTION READ ONLY")
+            frappe.db.sql(READ_ONLY)
             if self.peer.role == "chart":
-                rows = frappe.db.sql("""SELECT status FROM ehr_outbox
-                    WHERE pair=%s AND scope=%s AND source_event=%s AND message_id=%s
-                    AND envelope IS NULL AND accepted IS NOT NULL""",
-                    (self.peer.gate.pair_id(self.peer.cfg), self.channel.scope,
-                     published["source_event_id"], published["message_id"]))
-                return rows == (("accepted",),)
-            bound = self.publication[1]
-            rows = frappe.db.sql("""SELECT content FROM ehr_receipts
-                WHERE issuer=%s AND event=%s AND accepted IS NOT NULL""", bound[:2])
-            return rows == ((bound[2],),)
+                return self.chart_accepted(frappe.db.sql, published)
+            original, bound, signed, stamp = self.publication
+            return (original == published and bool(stamp)
+                    and self.receipt(frappe.db.sql, bound, signed, published["change"], True) == stamp)
         finally:
             frappe.db.rollback()
+
+    def chart_accepted(self, sql, event):
+        rows = sql("""SELECT status FROM ehr_outbox
+            WHERE pair=%s AND scope=%s AND source_event=%s AND message_id=%s
+            AND envelope IS NULL AND accepted IS NOT NULL""",
+            (self.peer.gate.pair_id(self.peer.cfg), self.channel.scope,
+             event["source_event_id"], event["message_id"]))
+        return rows == (("accepted",),)
 
     def submitted(self, revision):
         # Ask the real practice's advisory policy about this saved review.
@@ -90,13 +96,13 @@ class Ended:
         check(self.peer.role == "practice")
         frappe.db.rollback()
         try:
-            frappe.db.sql("START TRANSACTION READ ONLY")
+            frappe.db.sql(READ_ONLY)
             def digest(table):
                 values = frappe.db.sql("SELECT * FROM " + table)
                 return self.fingerprint(sorted(repr(row) for row in values))
-            return dict(evidence=digest("ehr_evidence"),
-                        cases=digest("`tabOpenPractice Billing Case`"),
-                        claims=digest("`tabOpenPractice Claim Batch`"))
+            return {"evidence": digest("ehr_evidence"),
+                        "cases": digest("`tabOpenPractice Billing Case`"),
+                        "claims": digest("`tabOpenPractice Claim Batch`")}
         finally:
             frappe.db.rollback()
 
@@ -106,11 +112,11 @@ class Ended:
                     for kind, key in (("Encounter", encounter), ("Condition", encounter+"-DX"))}
         frappe.db.rollback()
         try:
-            frappe.db.sql("START TRANSACTION READ ONLY")
+            frappe.db.sql(READ_ONLY)
             rows = frappe.db.sql("""SELECT ref,retired,withdrawn FROM ehr_fact_history
                                 WHERE scope=%s AND encounter=%s""",
                                 (self.channel.scope, self.fingerprint(encounter)))
             check(retired(expected, rows))
-            return dict(count=len(rows), digest=self.fingerprint(sorted(rows)))
+            return {"count": len(rows), "digest": self.fingerprint(sorted(rows))}
         finally:
             frappe.db.rollback()

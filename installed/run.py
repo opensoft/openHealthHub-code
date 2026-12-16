@@ -39,6 +39,9 @@ RUNS = (
     ("test_atomic_final", "test_lost_reply", "test_stopped_read", "test_zz_historical"),
 )
 ROLES = ("chart", "practice")
+BENCH_PYTHON = "env/bin/python"
+SITE = launcher.SITE_SCRIPT
+RETENTION = "retention.py"
 WEB = [*launcher.WEB, "--network=none"]
 GATE = b64encode(launcher.gate().encode()).decode()
 
@@ -95,9 +98,9 @@ def inputs(peers):
 
 def agreements(active, label):
     files = upload("approval.py")
-    files["retention.py"] = GATE
+    files[RETENTION] = GATE
     name = label+"-approval"
-    proc = active[name] = launcher.launch(WEB, IMAGE, name, "env/bin/python", files, "approval.py")
+    proc = active[name] = launcher.launch(WEB, IMAGE, name, BENCH_PYTHON, files, "approval.py")
     data = receive(proc, 30)
     require(len(data) == 3 and proc.wait(timeout=10) == 0)
     launcher.removed(name)
@@ -113,26 +116,26 @@ def send_all(sites, action, bodies):
 
 def install(active, label, packages):
     pairs = agreements(active, label)
-    files = upload("site.py", "inputs.py", "committed.py", "siteio.py", "observer.py", "fresh.py", "ended.py")
-    files["fixture.py"] = launcher.upload([launcher.HERE/"site.py"])["site.py"]
-    files["retention.py"] = GATE
+    files = upload(SITE, "inputs.py", "committed.py", "siteio.py", "observer.py", "fresh.py", "ended.py")
+    files["fixture.py"] = launcher.upload([launcher.HERE/SITE])[SITE]
+    files[RETENTION] = GATE
     sites = []
     for n, pair in enumerate(pairs):
         pair["encounters"] = ["SYN-"+uuid4().hex[:14] for _ in range(17)]
         pair["subscriber"] = f"BILLING-TEST-{n+1:06d}"
         for role, other in zip(ROLES, reversed(ROLES)):
             name = f"{label}-{n}-{role}"
-            proc = active[name] = launcher.launch(WEB, IMAGE, name, "env/bin/python",
-                                                   files | packages[role], "site.py")
+            proc = active[name] = launcher.launch(WEB, IMAGE, name, BENCH_PYTHON,
+                                                   files | packages[role], SITE)
             sites.append(proc)
-            launcher.send(proc, dict(site=pair["names"][role], peer=pair["names"][other],
-                                      role=role, mapping_key=pair["mapping_key"], cfg=pair["cfg"], uid=pair["uid"], patient=pair["patient"],
-                                      encounters=pair["encounters"], subscriber=pair["subscriber"]))
+            launcher.send(proc, {"site": pair["names"][role], "peer": pair["names"][other],
+                                      "role": role, "mapping_key": pair["mapping_key"], "cfg": pair["cfg"], "uid": pair["uid"], "patient": pair["patient"],
+                                      "encounters": pair["encounters"], "subscriber": pair["subscriber"]})
     tokens = [receive(p, 240)["integration"] for p in sites]
-    send_all(sites, "migrate", [dict(peer_token=tokens[i ^ 1]) for i in range(len(sites))])
+    send_all(sites, "migrate", [{"peer_token": tokens[i ^ 1]} for i in range(len(sites))])
     for step in range(4):
         for published in ([False, True] if step else [True]):
-            send_all(sites, "stage", [dict(proof=p["proofs"][step], published=published)
+            send_all(sites, "stage", [{"proof": p["proofs"][step], "published": published}
                                      for p in pairs for _ in ROLES])
     rows = []
     for site in sites:
@@ -140,10 +143,10 @@ def install(active, label, packages):
         rows.append(receive(site))
     check_sites(rows)
     send_all(sites, "serve", [{} for _ in sites])
-    return sites, [dict(tenant_id=p["cfg"]["tenant"], source_id=p["cfg"]["chart"],
-                        destination_id=p["cfg"]["practice"], link_id=p["uid"],
-                        route_id=str(uuid4()), purpose="billing", profile="openchart-billing-v1",
-                        facts_pin=FACTS, link_pin=LINK, mapping_pin=MAPPING) for p in pairs]
+    return sites, [{"tenant_id": p["cfg"]["tenant"], "source_id": p["cfg"]["chart"],
+                        "destination_id": p["cfg"]["practice"], "link_id": p["uid"],
+                        "route_id": str(uuid4()), "purpose": "billing", "profile": "openchart-billing-v1",
+                        "facts_pin": FACTS, "link_pin": LINK, "mapping_pin": MAPPING} for p in pairs]
 
 
 def authority(sites, bindings, binding):
@@ -152,7 +155,7 @@ def authority(sites, bindings, binding):
     start = 2 * bindings.index(binding)
     pair = sites[start:start+2]
     for peer in pair:
-        launcher.send(peer, dict(action="authority", binding=binding))
+        launcher.send(peer, {"action": "authority", "binding": binding})
     votes = [receive(peer, 2) for peer in pair]
     return len(votes) == 2 and all(vote is True for vote in votes)
 
@@ -161,7 +164,7 @@ def location(text):
     allowed = {"control", "controller", "screen_cases", "test_activation", "test_delivery",
                "test_review", "test_withdrawal", "observer", "handoff"}
     frames = [(name, int(line)) for name, line in re.findall(
-        r"(?:^| )([a-z_]+)\.py@([0-9]{1,4})(?= |$)", text) if name in allowed]
+        r"(?:^| )([a-z_]+)\.py@(\d{1,4})(?= |$)", text, re.ASCII) if name in allowed]
     return frames[-1] if frames else ("qualification", 0)
 
 
@@ -267,6 +270,21 @@ class Handoff:
         raise ValueError("unknown handoff")
 
 
+def complete_case(request, cases, assignment):
+    case = request["case"]
+    require(case in cases and case not in assignment.passed)
+    if request["ok"] is not True:
+        raise Failure(*location(request["where"]))
+    assignment.finish(case)
+
+
+def select_pair(assignment, cases, case, sites, bindings):
+    require(case in cases)
+    if assignment.begin(case) == 1:
+        return Handoff(sites[2:4]+sites[:2]+sites[4:]), [bindings[1], bindings[0], bindings[2]]
+    return Handoff(sites), bindings
+
+
 def relay(hub, admin, client, name, bindings, sites, cases):
     require(receive(admin, 240) == "installed")
     launcher.send(hub, "installed")
@@ -278,11 +296,7 @@ def relay(hub, admin, client, name, bindings, sites, cases):
         if "results" in request:
             break
         if "case" in request:
-            case = request["case"]
-            require(case in cases and case not in passed)
-            if request["ok"] is not True:
-                raise Failure(*location(request["where"]))
-            assignment.finish(case)
+            complete_case(request, cases, assignment)
             launcher.send(hub, "received")
         elif "browser" in request:
             launcher.send(hub, browser.browser_request(client, request, name))
@@ -292,14 +306,8 @@ def relay(hub, admin, client, name, bindings, sites, cases):
             launcher.send(hub, authority(sites, bindings, request["authority"]))
         elif set(request) == {"bindings"}:
             require(not handoff.frames and not handoff.reads)
-            case = request["bindings"]
-            require(case in cases)
-            if assignment.begin(case) == 1:
-                handoff = Handoff(sites[2:4]+sites[:2]+sites[4:])
-                launcher.send(hub, [bindings[1], bindings[0], bindings[2]])
-            else:
-                handoff = Handoff(sites)
-                launcher.send(hub, bindings)
+            handoff, selected = select_pair(assignment, cases, request["bindings"], sites, bindings)
+            launcher.send(hub, selected)
         else:
             browser.site_request(admin, hub, request)
     require(not handoff.frames and not handoff.reads and assignment.current is None)
@@ -307,7 +315,7 @@ def relay(hub, admin, client, name, bindings, sites, cases):
     require(browser.browser_request(client, {"browser": "reset"}, name) == {})
     result = request["results"]
     require(passed == sorted(cases))
-    require(result == dict(count=len(cases), passed=passed, failed=[]))
+    require(result == {"count": len(cases), "passed": passed, "failed": []})
     return passed
 
 
@@ -339,7 +347,7 @@ def qualify(active, label, sites, bindings, image, cases):
                              ("controller.py", "scenarios.py", "inspection.py")])
     tests.update(upload("test_activation.py", "test_delivery.py", "test_review.py", "control.py", "handoff.py",
                         "test_withdrawal.py", "observer.py"))
-    tests["cases.json"] = b64encode(json.dumps(cases).encode()).decode()
+    tests["cases.json"] = b64encode(json.dumps([sorted(CASES), cases]).encode()).decode()
     tests["screen_cases.py"] = b64encode(browser.browser_files()[0]).decode()
     participant = upload("client.py", "session.py", "transport.py", folder=CODE/"participant")
     tests.update({"participant/"+key: val for key, val in participant.items()})
@@ -350,11 +358,11 @@ def qualify(active, label, sites, bindings, image, cases):
         require(receive(hub) == "ready")
         cid = launcher.output("docker", "inspect", "-f", "{{.Id}}", label)
         require(re.fullmatch("[0-9a-f]{64}", cid))
-        files = launcher.upload(launcher.CLIENT + [launcher.HERE/"site.py", launcher.HERE/"inspection.py"])
-        files["retention.py"] = GATE
+        files = launcher.upload(launcher.CLIENT + [launcher.HERE/SITE, launcher.HERE/"inspection.py"])
+        files[RETENTION] = GATE
         web = label+"-web"
         admin = active[web] = launcher.launch([*launcher.WEB, "--network=container:"+cid],
-                                               launcher.IMAGE, web, "env/bin/python", files, "site.py")
+                                               launcher.IMAGE, web, BENCH_PYTHON, files, SITE)
         name = label+"-browser"
         client = browser.browser(active, name, cid, driver, profile, browser.browser_files()[1])
         return relay(hub, admin, client, name, bindings, sites, cases)

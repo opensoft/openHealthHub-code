@@ -2,6 +2,7 @@
 from base64 import b64encode
 from hashlib import sha256
 import json
+from pathlib import Path
 import secrets
 import subprocess
 import sys
@@ -33,17 +34,22 @@ def provision():
     proofs = []
     previous = None
     for seq, phase in enumerate(("legacy", "frozen", "drain", "retired"), 1):
-        record = dict(pair=pair, contract=contract, pins=pins, phase=phase, sequence=seq,
-                      previous=previous, legacy_reconciled=True, entries={}, closed={})
+        record = {"pair": pair, "contract": contract, "pins": pins, "phase": phase, "sequence": seq,
+                      "previous": previous, "legacy_reconciled": True, "entries": {}, "closed": {}}
         signatures = {r: b64encode(k.sign(b"ehr-admission-v1\0"+encode(record))).decode()
                       for r, k in signing.items()}
         proofs.append(dict(record=record, **signatures))
         previous = fingerprint(record)
-    return dict(cfg=cfg, names=names, proofs=proofs, mapping_key=secrets.token_hex(32),
-                 uid=str(uuid4()), patient="SYN-"+secrets.token_hex(12))
+    return {"cfg": cfg, "names": names, "proofs": proofs, "mapping_key": secrets.token_hex(32),
+                 "uid": str(uuid4()), "patient": "SYN-"+secrets.token_hex(12)}
 
 
 if __name__ == "__main__":
-    subprocess.run([sys.executable, "-IB", "/tmp/source/retention.py"],
+    # The isolated launcher creates both files with umask 077.
+    directory = Path(__file__).absolute().parent
+    probe = directory / "retention.py"
+    if any(p.is_symlink() or p.stat().st_mode & 0o077 for p in (directory, probe)):
+        raise PermissionError("retention input is not private")
+    subprocess.run([sys.executable, "-IB", probe],
                    check=True, stdout=subprocess.DEVNULL)
     print(json.dumps([provision() for _ in range(3)]), flush=True)
