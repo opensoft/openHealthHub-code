@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exchange administration · openHealthHub</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/screen.css">
+<script src="/screen.js" defer></script>
+</head>
+<body>
+<header><div class="bar">
+  <div class="brand"><svg aria-hidden="true" width="34" height="34" viewBox="0 0 36 36">
+    <rect width="36" height="36" rx="10" fill="#147065"/>
+    <path d="M9 10v16m18-16v16M9 18h18" fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round"/>
+    <circle cx="18" cy="18" r="4" fill="#a6f0cc"/>
+  </svg><span>open<strong>HealthHub</strong></span></div>
+  <div class="identity" hidden><span id="role"></span><button id="logout" class="secondary">Sign out</button></div>
+</div></header>
+<main>
+  <section id="welcome" aria-labelledby="welcome-title">
+    <div class="intro">
+      <div class="eyebrow">Exchange administration</div>
+      <h1 id="welcome-title">Manage your <br>assigned route.</h1>
+      <p>Sign in with your synthetic Frappe account to open the controls for your role.</p>
+      <svg viewBox="0 0 400 105" aria-hidden="true" class="route">
+        <path d="M22 55h75c52 0 31-36 90-36h47c55 0 40 62 96 62h46" stroke="#66c9aa" stroke-width="3" fill="none"/>
+        <path d="M22 55h70c49 0 40 31 94 31h43c64 0 40-62 103-62h44" stroke="#8bbfc5" stroke-width="2" fill="none" stroke-dasharray="5 6"/>
+        <g stroke="#163c40" stroke-width="6" fill="#a6f0cc"><circle cx="22" cy="55" r="12"/><circle cx="210" cy="19" r="12"/><circle cx="376" cy="81" r="12"/></g>
+      </svg>
+    </div>
+    <div class="credentials">
+      <h2>Sign in</h2>
+      <form id="signin" autocomplete="off">
+        <label for="email">Email</label>
+        <input id="email" type="email" required autocomplete="off" spellcheck="false" maxlength="254">
+        <label for="password">Password</label>
+        <input id="password" type="password" required autocomplete="off" maxlength="256">
+        <button id="login" type="submit">Sign in</button>
+      </form>
+    </div>
+  </section>
+  <section id="workspace" hidden aria-labelledby="title">
+    <div class="eyebrow">Exchange administration</div>
+    <h1 id="title" tabindex="-1">Assigned route</h1>
+    <div id="route" class="columns">
+      <section class="panel">
+        <div class="line"><h2>Route review</h2><button data-operation id="review" class="secondary">Review</button></div>
+        <p id="empty">Select Review to check the latest route state and participant grants.</p>
+        <dl id="snapshot" hidden>
+          <div><dt>Route state</dt><dd id="state"></dd></div>
+          <div><dt>Revision</dt><dd id="revision"></dd></div>
+          <div><dt>Source grant</dt><dd id="source"></dd></div>
+          <div><dt>Destination grant</dt><dd id="destination"></dd></div>
+          <div class="full"><dt>Policy digest</dt><dd id="digest"></dd></div>
+        </dl>
+      </section>
+      <section class="panel actions">
+        <h2>Actions</h2><p id="guidance"></p>
+        <button data-operation id="draft">Save draft</button>
+        <button data-operation id="publish">Publish</button>
+        <button data-operation id="resume">Resume</button>
+        <button data-operation id="pause" class="pause">Pause immediately</button>
+        <div id="retryForm">
+          <label for="delivery">Delivery ID</label>
+          <input id="delivery" spellcheck="false" aria-describedby="retryHint" autocomplete="off">
+          <p id="retryHint">Enter the original lowercase UUID with hyphens. A retry cannot release work on hold.</p>
+          <button data-operation id="retry">Request retry</button>
+        </div>
+      </section>
+    </div>
+    <section class="panel" id="decisions" hidden>
+      <div class="line"><h2>Redacted decisions</h2><button data-operation id="audit">Audit</button></div>
+      <p id="auditHint">Select Audit to view recent decisions for this route.</p>
+      <table hidden id="history"><caption>Route decisions</caption>
+        <thead><tr><th>Time (s)</th><th>Run</th><th>Role</th><th>Revision</th><th>Operation</th><th>Outcome</th><th>Counts</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </section>
+  </section>
+  <output tabindex="-1" id="status" aria-live="polite" aria-atomic="true" data-state="signed-out">Signed out. Use a temporary account for this run.</output>
+  <footer><span>Isolated environment</span><span>Synthetic data only</span></footer>
+</main>
+<dialog id="approval" aria-labelledby="approvalTitle">
+  <h2 id="approvalTitle">Confirm route change</h2><p>Confirm this exact revision and policy digest.</p>
+  <strong id="confirmRevision"></strong><code id="confirmDigest"></code>
+  <div class="line"><button class="secondary" id="cancel" autofocus>Cancel</button><button id="confirm">Confirm</button></div>
+</dialog>
+</body>
+</html>

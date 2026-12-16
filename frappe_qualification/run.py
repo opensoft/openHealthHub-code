@@ -28,7 +28,8 @@ for part in ("sites", "logs"):
 
 # Only fixed, reviewed sources. No mounts, Git metadata, site or operator inputs.
 CLIENT = [APP / name for name in ("__init__.py", "api.py", "broker.py", "hooks.py",
-          "modules.txt", "exchange_admin/__init__.py", "session.py")]
+          "modules.txt", "exchange_admin/__init__.py", "session.py",
+          "screen.py", "screen.html", "screen.js", "screen.css")]
 CONTROLLER_SCRIPT = "controller.py"
 SITE_SCRIPT = "site.py"
 INSPECTION_SCRIPT = "inspection.py"

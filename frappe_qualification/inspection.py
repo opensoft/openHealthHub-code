@@ -79,7 +79,7 @@ def inspect(db, site, forbidden):
     import redis
     caches = [redis.Redis(host="127.0.0.1", db=n, socket_timeout=3) for n in range(3)]
     marker = b"synthetic-inspection-control"
-    db.sql("CREATE TEMPORARY TABLE inspection_control (sample VARBINARY(128))")
+    db.sql("CREATE TEMPORARY TABLE IF NOT EXISTS inspection_control (sample VARBINARY(128))")
     db.sql("INSERT INTO inspection_control VALUES (%s)", (marker,))
     caches[0].set("inspection_control", marker)
     try:

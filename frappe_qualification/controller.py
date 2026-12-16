@@ -76,7 +76,7 @@ class Controller:
         elif reply != "ok":
             raise RuntimeError("fixture")
 
-    def reset(self):
+    def reset(self, login=True):
         self.channels = {}
         self.stack.close()
         self.fault = None
@@ -89,12 +89,14 @@ class Controller:
         for i, role in enumerate(("editor", "approver", "operator", "auditor", "editor")):
             pilot = other if i == 4 else self.p
             key = secrets.token_hex(32)
-            login = f"user{i}@example.invalid"
-            self.channels[key] = pilot, role, login
-            users[login] = dict(user=login, key=key, port=self.server.server_port,
+            account = f"user{i}@example.invalid"
+            self.channels[key] = pilot, role, account
+            users[account] = dict(user=account, role=role, key=key, port=self.server.server_port,
                                 tenant_id=pilot.adapter.binding["tenant_id"],
                                 route_id=pilot.adapter.binding["route_id"])
         self.site("reset", users=users)
+        if not login:
+            return self.p, other, []
         return self.p, other, [Browser(user, self.credentials[user]) for user in users]
 
     def queued(self, pilot=None):
@@ -119,7 +121,7 @@ class Controller:
         return event
 
 
-def main():
+def main(cases=Installed):
     sp.run(["python3", "-I", "/retention.py"], stdout=sp.DEVNULL, check=True)
     os.mkdir("/tmp/socket", 0o700)
     sp.run(["initdb", "-D", "/tmp/data", "--auth-local=peer", "--auth-host=reject",
@@ -154,17 +156,17 @@ def main():
                 tb = tb.tb_next
             return " ".join([test.id(), err[0].__name__, *frames])
 
-    Installed.controller = Controller()
+    cases.controller = Controller()
     try:
         result = Results()
         result.passed = []
-        names = unittest.defaultTestLoader.getTestCaseNames(Installed)
+        names = unittest.defaultTestLoader.getTestCaseNames(cases)
         names.sort(key=lambda name: (name == "test_exhausted", name != "test_expiry", name))
-        unittest.TestSuite(Installed(name) for name in names).run(result)
+        unittest.TestSuite(cases(name) for name in names).run(result)
         emit({"results": {"count": result.testsRun, "passed": result.passed,
                           "failed": [s for _, s in result.errors + result.failures + result.skipped]}})
     finally:
-        Installed.controller.close()
+        cases.controller.close()
 
 
 if __name__ == "__main__":
