@@ -52,9 +52,13 @@ class Decision:
             return self.review()
         if action and action == line:
             return self.choose(action, previous)
-        if pending and pending[0] == line and pending[1] == "grant":
-            send(self.transport, b"grant")
-            return read(self.transport, time.monotonic()+6).decode("ascii")
+        if pending and pending[0] == line:
+            operation = pending[1]
+            send(self.transport, operation.encode("ascii"))
+            answer = read(self.transport, time.monotonic()+6).decode("ascii")
+            if operation == "revoke" and answer != "confirmed revoke":
+                answer += ". For an urgent pause contact the independent operator."
+            return answer
         return "No change. Type review."
 
 

@@ -150,17 +150,19 @@ class Control:
         if status != 200:
             return b"refused"
         expected = dict(previous, revision=previous["revision"]+1)
-        expected[self.side] = True
+        expected[self.side] = action == "grant"
+        if action == "revoke" and previous["state"] == "active":
+            expected["state"] = "paused"
         if policy(body) != expected:
             return b"refused"
-        return b"confirmed grant"
+        return b"confirmed " + action.encode("ascii")
 
     def handle(self, packet):
         previous, self.snapshot = self.snapshot, None
         if not self.owner.live(self.side):
             return b"expired"
-        if packet == b"grant":
-            return self.commit("grant", previous)
+        if packet in (b"grant", b"revoke"):
+            return self.commit(packet.decode("ascii"), previous)
         if packet != b"review":
             return b"refused"
         try:
