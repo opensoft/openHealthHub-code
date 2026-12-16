@@ -1,4 +1,5 @@
 """Separate installed streams for late effects and recovery of changes."""
+import time
 from uuid import uuid4
 import unittest
 
@@ -99,6 +100,21 @@ class InstalledHold(unittest.TestCase):
         self.assertEqual(after["batches"], before["batches"])
         self.assertEqual(x.sweep(), [first])
         self.assertEqual(x.status()["held"], 1)
+        self.assertEqual(x.blocked(first), "denied")
+        x.kill_chart(2, "after")
+        waiting, third = x.sweep()
+        self.assertEqual(waiting, first)
+        self.assertEqual(x.admit(third), "ok")
+        mid = first["event"]["message_id"]
+        delay = x.relay.call(x.peers[0], "due", mid=mid, attempt=1)
+        self.assertGreater(delay, 6)
+        time.sleep(delay-6)
+        left = x.relay.call(x.peers[0], "due", mid=mid, attempt=1)
+        self.assertTrue(0 < left <= 10)
+        self.assertEqual(x.send("direct", third), "accepted")
+        self.assertEqual(x.sweep(), [first])
+        self.assertEqual(x.ledger()["receipts"], before["receipts"]+2)
+        self.assertEqual(x.ledger()["accepted"], before["accepted"]+2)
         self.assertEqual(x.blocked(first), "denied")
         x.fence("hub")
         self.assertEqual(x.compare(), "ok")
