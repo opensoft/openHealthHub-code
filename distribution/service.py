@@ -164,6 +164,18 @@ def service(home, selection, fresh):
                 raise seal.Refusal("shutdown") from None
 
 
+def overflow_map():
+    # The first large committed state can allocate a PostgreSQL TOAST free-space map.
+    query = ("SELECT pg_relation_filepath(reltoastrelid), pg_relation_size(reltoastrelid, 'fsm') "
+             "FROM pg_class WHERE oid = 'public.recovery'::regclass")
+    row = checked(PG/"psql", "-XAtq", "-h", SOCKET, "-d", "postgres", "-c", query)
+    fields = re.fullmatch(rb"(base/[0-9]{1,10}/[0-9]{1,10})\|([0-9]{1,9})\n?", row)
+    require(fields, "storage")
+    size = int(fields[2])
+    require(size <= 448 << 20 and size % 8192 == 0, "storage")
+    return {fields[1].decode("ascii")+"_fsm": size} if size else {}
+
+
 def supervise(home, selection):
     with database(home, False), service(home, selection, False) as (proc, ready):
         seal.emit(ready)
@@ -172,3 +184,4 @@ def supervise(home, selection):
             proc.stdin.write(line)
             proc.stdin.flush()
             seal.emit(read(proc))
+        return overflow_map()

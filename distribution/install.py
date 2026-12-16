@@ -125,14 +125,11 @@ def stopped_inventory():
     # Authenticate every stopped resource, including empty directories and modes.
     # Bound logical sizes separately from allocated tmpfs blocks.
     digest = hashlib.sha256()
-    layout = hashlib.sha256()
     remaining = 448 << 20
     for root in ("data", "journal", "socket"):
         for item in entries(HOME/root):
             info = item.lstat()
             record = [str(item.relative_to(HOME)), info.st_mode, info.st_ino]
-            if root == "data":
-                layout.update(seal.encode(record[:2]))
             if stat.S_ISDIR(info.st_mode):
                 node(item)
             else:
@@ -141,7 +138,22 @@ def stopped_inventory():
                 with item.open("rb") as source:
                     record.append(hashlib.file_digest(source, "sha256").hexdigest())
             digest.update(seal.encode(record))
-    return {"inventory": digest.hexdigest(), "layout": layout.hexdigest()}
+    return digest.hexdigest()
+
+
+def database_layout():
+    root = HOME/"data"
+    return {str(item.relative_to(root)): item.lstat().st_mode for item in entries(root)}
+
+
+def confirm_layout(before, observed):
+    after = database_layout()
+    if before == after:
+        return
+    require(isinstance(observed, dict) and len(observed) == 1, OCCUPIED)
+    name, size = next(iter(observed.items()))
+    require(name not in before and after == before | {name: stat.S_IFREG | 0o600}, OCCUPIED)
+    require(size_of(HOME/"data"/name, size) == size, OCCUPIED)
 
 
 def sync(folder):
@@ -202,7 +214,7 @@ class Ownership:
             values[RELEASE] = private_node(HOME/RELEASE)
         if phase in (INITIALIZED, INSTALLED):
             values.update({name: private_node(HOME/name) for name in RESOURCE})
-            values.update(stopped_inventory())
+            values["inventory"] = stopped_inventory()
             values["database"] = database_identity()
         return values
 
@@ -347,7 +359,9 @@ def dispatch(action, owner, selection, files):
     elif action == "start":
         require(phase == INSTALLED, OCCUPIED)
         marker = regular(HOME/RECORD)
-        service.supervise(HOME, selection)
+        layout = database_layout()
+        observed = service.supervise(HOME, selection)
+        confirm_layout(layout, observed)
         require(marker == regular(HOME/RECORD), OCCUPIED)
         intact(files)
         owned(HOME, {RECORD, RELEASE, *RESOURCE})
