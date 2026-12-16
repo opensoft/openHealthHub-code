@@ -1,4 +1,5 @@
 """Black-box package drill. Synthetic provisioning stays outside the distribution."""
+from contextlib import contextmanager
 import hmac
 from pathlib import Path
 import sys
@@ -103,9 +104,21 @@ def dependencies():
     return seal.INPUTS
 
 
+@contextmanager
+def peers_with_readers():
+    active = {}
+    try:
+        with sites.pool() as active:
+            yield active
+    finally:
+        for client in active.values():
+            if client is not None and client.stdout is not None:
+                client.stdout.close()
+
+
 def acceptance(bundle, packages, exercise):
     data, trust, bootstrap = bundle
-    with sites.pool() as active:
+    with peers_with_readers() as active:
         peers, bindings = sites.install(active, "ohh-012-"+uuid4().hex, packages, supervise=True)
         with target.private(data, trust, bootstrap, dependencies()) as machine:
             machine.provision(bindings[0])
