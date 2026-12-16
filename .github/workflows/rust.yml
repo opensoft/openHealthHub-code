@@ -44,6 +44,10 @@ jobs:
         run: python3 -IB ci/test_exchange.py
       - name: Exercise the running HTTPS service with isolated protocol fixtures
         run: python3 -IB ci/exchange.py
+      - name: Check participant launcher and cleanup controls
+        run: python3 -IB participant/test_run.py
+      - name: Verify isolated participant opt-in and revocation
+        run: python3 -IB participant/run.py
 
   rust:
     needs: preflight
