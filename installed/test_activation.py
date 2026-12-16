@@ -67,3 +67,19 @@ class Activation:
         self.assertEqual(self.p.api("publisher", STATUS+event["delivery_id"]), (404, None))
         self.assertEqual(self.observe(self.q)["state"], "disabled")
         self.assertEqual(self.journal(), (0, 0))
+
+
+    def test_active_foreign(self):
+        self.activate()
+        self.activate_other()
+        event = self.final(0, 16)
+        self.deliver(event)
+        self.assertEqual(self.review(0, 16, event)["diagnosis_count"], 1)
+        self.assertEqual(self.p.api("publisher", STATUS+event["delivery_id"])[0], 200)
+        baseline = self.ledger(0), self.ledger(1), self.journal(), self.journal(self.q)
+        self.assertEqual(self.q.api("publisher", CAPS)[0], 200)
+        self.assertEqual(self.q.api("publisher", STATUS+event["delivery_id"]), (404, None))
+        self.assertEqual(self.q.api("recipient", READ, request(event)), (404, None))
+        self.assertEqual(self.q.api("publisher", EVENT, event), (422, None))
+        self.assertEqual(self.q.api("publisher", EVENT, event | self.bindings[1]), (422, None))
+        self.assertEqual(baseline, (self.ledger(0), self.ledger(1), self.journal(), self.journal(self.q)))

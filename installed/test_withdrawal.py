@@ -76,3 +76,14 @@ class Withdrawal:
         self.assertEqual(after["evidence"], original["evidence"])
         self.assertEqual(after["billing"], original["billing"])
         self.assertEqual(after["batches"], original["batches"])
+
+
+    def test_zc_after_observation(self):
+        self.activate()
+        event = self.final(0, 15)
+        baseline = self.ledger(0)
+        self.assertFalse(self.attempt(event, fault="late_revoke"))
+        self.assertFalse(self.observe()["source"])
+        self.assertEqual(self.observe()["state"], "paused")
+        self.assertEqual(self.b.sends, 0)
+        self.assertEqual(self.ledger(0), baseline)

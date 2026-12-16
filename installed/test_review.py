@@ -66,3 +66,14 @@ class Review:
         other = self.final(0, 7)
         self.deliver(other)
         self.assertEqual(self.review(0, 7, other)["diagnosis_count"], 1)
+
+
+    def test_after_response(self):
+        self.activate()
+        event = self.final(0, 14)
+        self.deliver(event)
+        before = self.ledger(0)
+        for fault in ("late_link", "late_pause"):
+            self.assertIsNone(self.review(0, 14, event, fault=fault))
+            self.assertEqual(self.ledger(0), before)
+        self.assertEqual(self.observe()["state"], "paused")

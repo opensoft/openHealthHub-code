@@ -93,6 +93,60 @@ class Confirmation(unittest.TestCase):
         self.assertNotEqual(value, project("b"*64, "Condition", "SYN-reference"))
         self.assertNotEqual(value, project("a"*64, "Condition", "SYN-other"))
 
+    def test_mapping_survives_rotation(self):
+        from unittest.mock import Mock, patch
+        modules = {n: Mock() for n in ("frappe", "frappe.utils", "frappe.utils.password",
+                                      "fixture", "siteio")}
+        with patch.dict(sys.modules, modules):
+            source = importlib.import_module("committed").Transactions
+            peer = Mock(cfg={"transport_key": "1"*64}, mapping_key="a"*64)
+            instance = Mock(peer=peer)
+            before = source.ref(instance, "delivery", "same")
+            peer.cfg["transport_key"] = "2"*64
+            self.assertEqual(before, source.ref(instance, "delivery", "same"))
+            peer.mapping_key = "b"*64
+            self.assertNotEqual(before, source.ref(instance, "delivery", "same"))
+
+    def test_complete_withdrawal(self):
+        verify = self.observer.retired
+        expected = {"one", "two"}
+        a, b = ("one", 1, 1), ("two", 1, 1)
+        self.assertTrue(verify(expected, [a, b]))
+        for bad in ([a], [a, a], [a, b, ("foreign", 1, 1)], [a, ("two", 0, 0)],
+                    [a, ("two", 1, 0)], [a, ("foreign", 1, 1)]):
+            self.assertFalse(verify(expected, bad))
+
+    def test_read_only_adds_one_nonce(self):
+        original = {("hub", "item", "a"), ("peers", "effect", "b")}
+        one = ("witness", "consumed", "c")
+        valid = original | {one}
+        verify = self.observer.read_only
+        self.assertTrue(verify(original, valid))
+        for wrong in (original, {one}, valid | {("hub", "packet", "d")},
+                      valid | {("witness", "consumed", "e")},
+                      {one, ("hub", "item", "changed"), ("peers", "effect", "b")}):
+            self.assertFalse(verify(original, wrong))
+
+    def test_preserve_saved_review(self):
+        self.assertFalse(self.observer.preserved({"cases":"old", "evidence":"one"},
+                                                  {"cases":"new", "evidence":"one"}))
+        self.assertFalse(self.observer.preserved({"cases":"old", "evidence":"one"},
+                                                  {"cases":"old", "evidence":"two"}))
+
+    def test_restore_preserves_newer_authority(self):
+        import tempfile
+        import json
+        from unittest.mock import Mock, patch
+        with patch.dict(sys.modules, {"fixture": Mock(), "siteio": Mock()}), tempfile.TemporaryDirectory() as tmp:
+            fresh = importlib.import_module("fresh").Fresh()
+            path = Path(tmp)/"fixture.json"
+            fresh.peer = Mock(path=path, cfg={"transport_key": "initial"}, role="chart")
+            path.write_text(json.dumps({"ehr_exchange": fresh.peer.cfg}))
+            fresh.disturb("key")
+            path.write_text(json.dumps({"ehr_exchange": {"transport_key": "later"}}))
+            self.assertFalse(fresh.disturb("restore"))
+            self.assertIn("later", path.read_text())
+
     def test_exact_native_reason(self):
         from unittest.mock import Mock, patch
         from uuid import uuid4

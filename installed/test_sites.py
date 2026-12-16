@@ -20,10 +20,82 @@ class Installation(unittest.TestCase):
                      tables=23, network=str(i), pid=str(i), mount=str(i), ipc=str(i),
                      token=str(i), retired=True, digest=self.runner.PACKAGES[role],
                      pair=str(i//2), key=str(i//2), link=str(i//2), tenant=str(i//2),
-                     scope=str(i//2), link_key="LK"+str(i//2),
+                     scope=str(i//2), link_key="LK"+str(i//2), mapping_key="MK"+str(i//2),
+                     chart_signer="C"+str(i//2), practice_signer="P"+str(i//2),
                      facts=self.runner.FACTS, link_pin=self.runner.LINK,
                      mapping=self.runner.MAPPING)
                 for i, role in enumerate(("chart", "practice")*3)]
+
+    def test_separate_trust_roles(self):
+        for field, other, pair in (("key", "link_key", 0), ("mapping_key", "key", 2),
+                                   ("chart_signer", "practice_signer", 0),
+                                   ("practice_signer", "practice_signer", 2),
+                                   ("chart_signer", "chart_signer", 2),
+                                   ("mapping_key", "mapping_key", 2)):
+            rows = self.inventory()
+            rows[0][field] = rows[1][field] = rows[pair][other]
+            with self.subTest(field=field, other=other), self.assertRaises(ValueError):
+                self.runner.check_sites(rows)
+        for field in ("chart_signer", "practice_signer", "mapping_key"):
+            rows = self.inventory()
+            del rows[0][field]
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.runner.check_sites(rows)
+
+    def test_complete_only_the_selected_case(self):
+        assignment = self.runner.Assignments()
+        with self.assertRaises(ValueError):
+            assignment.finish("test_activation")
+        self.assertEqual(assignment.begin("test_activation"), 0)
+        with self.assertRaises(ValueError):
+            assignment.begin("test_activation")
+        with self.assertRaises(ValueError):
+            assignment.finish("test_zz_historical")
+        assignment.finish("test_activation")
+        with self.assertRaises(ValueError):
+            assignment.begin("test_activation")
+        self.assertEqual(assignment.begin("test_zz_historical"), 1)
+        self.assertEqual(set(self.runner.ASSIGNMENTS), self.runner.CASES)
+
+    def test_outer_output(self):
+        from contextlib import redirect_stdout
+        import io
+        from types import SimpleNamespace
+        module = importlib.import_module("installed.test_installed")
+        trial = module.Installed("test_qualification")
+        trial.peers = HERE
+        for status, line in ((1, "Stopped at syntheticprivate 157"),
+                             (0, "Verified 6 migrated peers, 2 tenant bindings, 1 direct control, "
+                                 "1 administration site, 2 installed cases and removal."),
+                             (0, "Verified 6 migrated peers, 2 tenant bindings, 1 direct control, "
+                                 "1 administration site, 99 installed cases and removal.")):
+            stub = SimpleNamespace(returncode=status, stdout=(line+"\n").encode(), stderr=b"")
+            output = io.StringIO()
+            with self.subTest(status=status, line=line), redirect_stdout(output):
+                with patch.object(module.subprocess, "run", return_value=stub), self.assertRaises(AssertionError):
+                    trial.test_qualification()
+                self.assertEqual(output.getvalue(), "")
+
+    def test_callback_must_finish(self):
+        with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
+                                        str(HERE.parent/"frappe_qualification"), *sys.path]):
+            control = importlib.import_module("control")
+        adapter = control.Adapter({"route_id": "current"})
+        adapter.query = {"event": {"delivery_id": "one"}, "request_id": "nonce"}
+        adapter.accepted.add("one")
+        def stop():
+            raise RuntimeError
+        adapter.before_release = stop
+        with patch.object(control, "rpc", return_value={}), self.assertRaises(RuntimeError):
+            adapter.call("read", "one", "nonce")
+        self.assertFalse(adapter.observed)
+
+    def test_active_tenant_evidence(self):
+        self.assertIn("test_active_foreign", self.runner.CASES)
+
+    def test_pause_before_practice_acceptance(self):
+        self.assertIn("test_after_response", self.runner.CASES)
+        self.assertIn("test_zc_after_observation", self.runner.CASES)
 
     def test_exact_inventory(self):
         rows = self.inventory()
@@ -106,6 +178,51 @@ class Installation(unittest.TestCase):
         for text in (b"", b"unapproved", b"Entry preflight passed.\n"):
             with self.assertRaises(ValueError):
                 self.runner.verify_preflight(text)
+
+    def test_journal_timing(self):
+        from unittest.mock import Mock
+        with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
+                                        str(HERE.parent/"frappe_qualification"), *sys.path]):
+            control = importlib.import_module("control")
+        case = control.Installed("test_foreign_relationship")
+        case.p = Mock(schema="pilot_"+"a"*32)
+        with patch.object(control, "select", return_value="1|0") as probe:
+            self.assertEqual(case.journal(), (1, 0))
+            self.assertEqual(probe.call_count, 1)
+            self.assertLess(probe.call_args.kwargs["timeout"], 3)
+        with patch.object(control, "select", return_value="1"):
+            with self.assertRaises(ValueError):
+                case.journal()
+        with patch.object(control.time, "monotonic", side_effect=[0, 0, 6, 6]):
+            with patch.object(control, "select", return_value=case.p.schema):
+                with self.assertRaises(TimeoutError):
+                    control.new_schema(set())
+
+    def test_preparation_before_install(self):
+        self.assertTrue(hasattr(self.runner, "prepare"))
+        with patch.object(self.runner, "prepare", side_effect=TimeoutError), \
+             patch.object(self.runner, "inputs"), patch.object(self.runner, "verify_abandonment"), \
+             patch.object(self.runner, "install") as install:
+            with self.assertRaises(TimeoutError):
+                self.runner.main(HERE)
+            install.assert_not_called()
+
+    def test_maintainable_boundaries(self):
+        import ast
+        for name, functions in (("run.py", ("handle",)), ("handoff.py", ("call",))):
+            module = ast.parse((HERE/name).read_text())
+            for node in ast.walk(module):
+                if isinstance(node, ast.FunctionDef) and node.name in functions:
+                    with self.subTest(name=name):
+                        self.assertLessEqual(sum(isinstance(x, ast.If) for x in ast.walk(node)), 9)
+        source = (HERE/"test_sites.py").read_text()
+        self.assertEqual(source.count('importlib.import_module("control")'), 1)
+        for name in ("control.py", "test_activation.py"):
+            tree = ast.parse((HERE/name).read_text())
+            used = {x.id for x in ast.walk(tree) if isinstance(x, ast.Name)}
+            for x in tree.body:
+                if isinstance(x, ast.ImportFrom) and x.module == "test_administration":
+                    self.assertIn("command", used)
 
     def test_schema_readiness(self):
         with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
