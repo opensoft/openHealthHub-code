@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import socket
 import stat
 import subprocess
@@ -74,8 +75,13 @@ def isolation():
     own = [fields for fields in mounts if Path(fields[4]).is_relative_to(ROOT)]
     require(len(own) == 1 and own[0][4] == str(ROOT) and "tmpfs" in own[0] and
             {"rw", "nodev", "nosuid"} <= set(own[0][5].split(",")), UNSAFE)
-    return seal.digest_of(seal.encode([os.readlink("/proc/self/ns/"+k)
-                                      for k in ("net", "pid", "mnt", "ipc")]))
+    return target_identity(socket.gethostname())
+
+
+def target_identity(host):
+    require(re.fullmatch("ohh-[0-9a-f]{32}", host), UNSAFE)
+    names = [os.readlink("/proc/self/ns/"+k) for k in ("net", "pid", "mnt", "ipc")]
+    return seal.digest_of(seal.encode([host, *names]))
 
 
 def disabled(row):
