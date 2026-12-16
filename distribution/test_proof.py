@@ -51,8 +51,9 @@ class Evidence(unittest.TestCase):
         for index, obj in enumerate((left, right)):
             with patch.object(obj, "view", return_value={"ledger": index, "witness": index}):
                 records.append(obj.identities() | {"removed": True})
+        verifier = accept.Fresh()
         with self.assertRaisesRegex(AssertionError, "shared"):
-            accept.Fresh().verify_records(records)
+            verifier.verify_records(records)
 
     def test_stable_ledger_evidence(self):
         obj = synthetic()
@@ -75,8 +76,8 @@ class Evidence(unittest.TestCase):
 
             head = secrets.token_bytes(8)
             one = observe(head)
-            self.assertTrue(one == observe(head))
-            self.assertTrue(one != observe(secrets.token_bytes(8)))
+            self.assertEqual(one, observe(head))
+            self.assertNotEqual(one, observe(secrets.token_bytes(8)))
 
     def run_command(self, data, *, refuse=True):
         obj = synthetic()
@@ -143,7 +144,7 @@ class Evidence(unittest.TestCase):
                 self.assertRaises(InterruptedError):
             drill.sites.install({}, "private", {role: {} for role in drill.sites.ROLES},
                                 supervise=True, observer=observer)
-        self.assertTrue(b64decode(launch.call_args.args[4]["observer.py"]) == observer)
+        self.assertEqual(b64decode(launch.call_args.args[4]["observer.py"]), observer)
 
     @staticmethod
     def adapters():
@@ -162,7 +163,7 @@ class Evidence(unittest.TestCase):
     def test_documented_signer(self):
         instructions = Path(__file__).with_name("operator.md").read_text()
         for token in ("HMAC-SHA-256", "rotate/", "current/", 'envelope(row, {"op": "status"}, "auditor", sign)'):
-            self.assertTrue(token in instructions, "missing signer contract "+token)
+            self.assertIn(token, instructions, "missing signer contract "+token)
 
     def test_mismatched_publication_aborts_before_signing(self):
         with patch.object(build_release, "build", side_effect=(b"one", b"two")) as build, \

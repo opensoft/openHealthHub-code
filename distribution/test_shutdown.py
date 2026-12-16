@@ -21,9 +21,9 @@ class Shutdown(unittest.TestCase):
 
     def test_failed_or_killed_before_stop(self):
         for status in (1, -9):
+            proc = MagicMock()
+            proc.wait.return_value = status
             with self.subTest(status=status), self.assertRaises(seal.Refusal):
-                proc = MagicMock()
-                proc.wait.return_value = status
                 self.supervisor(proc)
 
     def test_terminated_child_is_not_a_success(self):

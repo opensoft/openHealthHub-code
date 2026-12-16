@@ -2,7 +2,6 @@
 from base64 import b64encode
 import io
 import json
-from pathlib import Path
 import subprocess as sp
 import tarfile
 from uuid import uuid4
@@ -42,10 +41,13 @@ def install_app(bundle):
     launcher = drill.sites.launcher
     check(drill.sites.IMAGE == "sha256:"+meta["inputs"]["image"], "unverified bench")
     name = "ohh-012-app-"+uuid4().hex
-    script = Path(__file__).with_name("app_check.py").read_text()
+    entry = "app_check.py"
+    source = drill.build_release.read(meta["code"], "distribution/"+entry)
+    script = launcher.gate().encode()+b"\n"+source
+    transfer = seal.encode({entry: b64encode(script).decode("ascii")})+b"\n"+packet
     result = sp.run([*drill.sites.WEB, "--name", name, "-i", drill.sites.IMAGE, "timeout",
                      "-s", "KILL", "80", drill.sites.BENCH_PYTHON, "-IBu", "-c",
-                     launcher.gate()+"\n"+script], input=packet, timeout=100,
+                     launcher.BOOT, entry], input=transfer, timeout=100,
                     capture_output=True, check=False)
     launcher.removed(name)
     check(result.returncode == 0, "offline app installation")

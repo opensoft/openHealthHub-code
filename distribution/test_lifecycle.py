@@ -61,6 +61,6 @@ class Ownership(unittest.TestCase):
 
     def test_one_writer(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(service, "ROOT", Path(folder)):
+            contender = install.exclusive()
             with install.exclusive(), self.assertRaisesRegex(seal.Refusal, "busy"):
-                with install.exclusive():
-                    self.fail("accepted a parallel writer")
+                contender.__enter__()

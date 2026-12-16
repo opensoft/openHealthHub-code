@@ -10,7 +10,7 @@ class DistributionGate(unittest.TestCase):
         doc = Path(__file__).resolve().parents[1]/".github/workflows/rust.yml"
         workflow = yaml.load(doc.read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(workflow["permissions"], {"contents": "read"})
-        self.assertTrue({"pull_request", "workflow_dispatch"} <= set(workflow["on"]))
+        self.assertLessEqual({"pull_request", "workflow_dispatch"}, set(workflow["on"]))
         jobs = workflow["jobs"]
         self.assertIn("distribution", jobs)
         job = jobs["distribution"]

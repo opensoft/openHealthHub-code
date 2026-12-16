@@ -86,8 +86,9 @@ class Release(unittest.TestCase):
 
     def test_no_omission(self):
         for name in self.files:
+            missing = {k: v for k, v in self.files.items() if k != name}
             with self.subTest(member=name), self.assertRaises(self.reject):
-                self.build.package(SOURCE, {k: v for k, v in self.files.items() if k != name})
+                self.build.package(SOURCE, missing)
 
     def test_narrow_distribution(self):
         for extra in ("site.sql", "patient.json", "open_chart/facts.py", "open_practice/app.py",
@@ -103,8 +104,9 @@ class Release(unittest.TestCase):
                        [(rows[0][0], b"", 0o400, tarfile.SYMTYPE)] + rows[1:],
                        [(rows[0][0], b"", 0o400, tarfile.CHRTYPE)] + rows[1:],
                        [(rows[0][0], rows[0][1], 0o777, tarfile.REGTYPE)] + rows[1:]):
+            packet = raw(change)
             with self.assertRaises(self.reject):
-                self.seal.inspect_archive(raw(change))
+                self.seal.inspect_archive(packet)
         for blob in (self.archive + bytes(512), self.archive[:-10], b"malformed"):
             with self.assertRaises(self.reject):
                 self.seal.inspect_archive(blob)
@@ -114,8 +116,9 @@ class Release(unittest.TestCase):
         for index, (name, value, mode, kind) in enumerate(rows):
             changed = rows.copy()
             changed[index] = (name, value+b"!", mode, kind)
+            packet = raw(changed)
             with self.subTest(name=name), self.assertRaises(self.reject):
-                self.seal.inspect_archive(raw(changed))
+                self.seal.inspect_archive(packet)
 
     def test_conflicting_manifest(self):
         rows = members(self.archive)
@@ -126,8 +129,9 @@ class Release(unittest.TestCase):
                 changed = rows.copy()
                 edit = json.loads(value) | {key: "substituted"}
                 changed[index] = (name, self.seal.encode(edit), mode, kind)
+                packet = raw(changed)
                 with self.subTest(key=key), self.assertRaises(self.reject):
-                    self.seal.inspect_archive(raw(changed))
+                    self.seal.inspect_archive(packet)
             return
         self.fail("missing manifest")
 

@@ -88,8 +88,9 @@ def release(code):
     return first, approval
 
 
-def publish(folder):
+def publish():
     code = revision()
+    folder = Path.cwd()/("openhealthhub-"+seal.VERSION)
     data, approval = release(code)
     folder.mkdir(mode=0o700)
     (folder/("openhealthhub-"+seal.VERSION+".tar")).write_bytes(data)
@@ -102,9 +103,9 @@ def publish(folder):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    if len(sys.argv) != 2:
-        raise SystemExit("expected a new private output directory")
+    if len(sys.argv) != 1:
+        raise SystemExit("run without arguments in a private delivery directory")
     try:
-        publish(Path(sys.argv[1]))
+        publish()
     except (OSError, ValueError, subprocess.SubprocessError):
         raise SystemExit("release refused") from None
