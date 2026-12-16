@@ -66,7 +66,8 @@ def isolation():
             and ROOT.stat().st_uid == os.getuid() and stat.S_IMODE(ROOT.stat().st_mode) == 0o700,
             UNSAFE)
     require(os.statvfs("/").f_flag & os.ST_RDONLY and
-            os.statvfs(ROOT.parent).f_flag & os.ST_NOEXEC, UNSAFE)
+            os.statvfs(ROOT.parent).f_flag & os.ST_NOEXEC and
+            not os.statvfs(ROOT).f_flag & os.ST_NOEXEC, UNSAFE)
     require({name for _, name in socket.if_nameindex()} == {"lo"}, UNSAFE)
     require(Path("/proc/1/cmdline").read_bytes().split(b"\0") ==
             [b"timeout", b"-s", b"KILL", b"600", b"sleep", b"630", b""], UNSAFE)

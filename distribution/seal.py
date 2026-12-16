@@ -6,8 +6,7 @@ import re
 import subprocess
 import tarfile
 import sys
-import tempfile
-from pathlib import Path
+from zipfile import ZipFile
 
 VERSION = "0.12.0"
 BUILDER = "ff314e7df746d1242ad7367fc4235ba1ab85ccb3b82354f3c7e4f69bbc13714b"
@@ -185,10 +184,13 @@ def operate(stream):
     plan = stream.read(header["plan"])
     store = stream.read(header["store"])
     require((len(plan), len(store)) == (header["plan"], header["store"]), "protocol")
-    with tempfile.TemporaryDirectory() as directory:
-        for name in ("configuration.py", "install.py", "service.py"):
-            (Path(directory)/name).write_bytes(files[name])
-        sys.path.insert(0, directory)
+    # Authenticate first. Anonymous storage dies even on an uncatchable stop.
+    with os.fdopen(os.memfd_create("operator"), "w+b") as module:
+        with ZipFile(module, "w") as library:
+            for name in ("configuration.py", "install.py", "service.py"):
+                library.writestr(name, files[name])
+        module.flush()
+        sys.path.insert(0, f"/proc/self/fd/{module.fileno()}")
         import install
         install.operate(header, files, plan, store)
 
