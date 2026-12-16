@@ -194,6 +194,22 @@ class Installation(unittest.TestCase):
                     "test_outage", "test_zz_historical"}
         self.assertTrue(expected <= self.runner.CASES, "missing installed stop cases")
 
+    def test_revoke_before_handoff(self):
+        with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
+                                        str(HERE.parent/"frappe_qualification"), *sys.path]):
+            control = importlib.import_module("control")
+        for side in ("source", "destination"):
+            adapter = control.Adapter({"route_id": "bound"})
+            adapter.pending = {"event": {"delivery_id": "one"}}
+            adapter.fault = side
+            decisions = []
+            adapter.revoke = decisions.append
+            adapter.fenced = lambda: not decisions
+            with patch.object(control, "rpc", return_value=False) as send:
+                self.assertIsNone(adapter.call("dispatch", "one"))
+                self.assertEqual(decisions, [side])
+                send.assert_not_called()
+
     def test_interrupted_runtime(self):
         self.assertTrue(callable(getattr(self.runner, "interruption", None)),
                         "missing independent abandonment exercise")
