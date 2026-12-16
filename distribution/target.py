@@ -163,6 +163,9 @@ exe, = [p.parent/'exe' for p in Path('/proc').glob('[0-9]*/comm') if p.read_text
 out(digest(exe.read_bytes()))
 """)
 
+    def fingerprints(self):
+        return frozenset(seal.digest_of(bytes.fromhex(v)) for v in self.keys["keys"].values())
+
     def identities(self):
         observed = self.view("""
 home = root/"exchange"
@@ -170,7 +173,7 @@ out({"ledger": digest((home/"data/global/pg_control").read_bytes()[:8]),
      "witness": digest((home/"journal/witness").read_bytes())})
 """)
         binding = self.plan["binding"]
-        keys = frozenset(seal.digest_of(bytes.fromhex(v)) for v in self.keys["keys"].values())
+        keys = self.fingerprints()
         check(len(keys) == 10, "role separation")
         return observed | {"target": self.target, "keys": keys,
                            "peer": binding["destination_id"], "scope": binding["tenant_id"],

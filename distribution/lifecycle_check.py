@@ -86,11 +86,19 @@ def removal(machine, initial):
     check(machine.plan is None and machine.keys is None, "retained credentials")
 
 
+def fresh_credentials(machine, used):
+    machine.provision(binding())
+    fingerprints = machine.fingerprints()
+    check(len(fingerprints) == 10 and used.isdisjoint(fingerprints), "repeated authority")
+    used.update(fingerprints)
+
+
 def recovery(bundle):
     with target.private(*bundle, drill.dependencies()) as machine:
-        machine.provision(binding())
+        used = set()
         initial = machine.view(SENTINEL)
         for index, stage in enumerate(STAGES):
+            fresh_credentials(machine, used)
             interrupt(machine, "walk", STAGES[:index+1])
             check(machine.command("status")["state"] == stage, "unrecoverable state")
             if stage != "installed":
@@ -106,6 +114,7 @@ def recovery(bundle):
             removal(machine, initial)
             print("Interrupted, resumed and removed", stage, flush=True)
         for index in range(3):
+            fresh_credentials(machine, used)
             interrupt(machine, "walk", STAGES[:index+1])
             removal(machine, initial)
         check(machine.view("out(snapshot())") == initial, "sentinel")
