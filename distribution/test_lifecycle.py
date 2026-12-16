@@ -46,13 +46,13 @@ class Ownership(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
             with patch.object(install, "HOME", root/"exchange"):
-                install.HOME.mkdir()
-                (install.HOME/"release").mkdir()
+                install.HOME.mkdir(mode=0o700)
+                (install.HOME/"release").mkdir(mode=0o700)
                 current = self.owner.resources("staged")
                 self.assertIn("home", current)
                 self.assertIn("release", current)
                 (install.HOME/"release").rename(root/"saved")
-                (install.HOME/"release").mkdir()
+                (install.HOME/"release").mkdir(mode=0o700)
                 self.assertNotEqual(current, self.owner.resources("staged"))
                 (install.HOME/"release").rmdir()
                 (install.HOME/"release").symlink_to(root/"saved")

@@ -40,7 +40,10 @@ def store_members(files):
     directory.mkdir(mode=0o700)
     for name, content in files.items():
         path = directory/name
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        folder = directory
+        for part in path.relative_to(directory).parts[:-1]:
+            folder = folder/part
+            folder.mkdir(mode=0o700, exist_ok=True)
         with path.open("xb") as output:
             output.write(content)
         path.chmod(0o500 if name == seal.BINARY else 0o400)
@@ -52,7 +55,7 @@ def intact(files):
     directories = {parent for path in members for parent in path.parents
                    if parent.is_relative_to(directory)}
     for path in directories:
-        node(path)
+        private_node(path)
     expected = (directories | members.keys()) - {directory}
     for entry in directory.rglob("*"):
         require(entry in expected, RELEASE)
@@ -86,6 +89,12 @@ def node(path):
     return info.st_ino
 
 
+def private_node(path):
+    identifier = node(path)
+    require(stat.S_IMODE(path.lstat().st_mode) == 0o700, OCCUPIED)
+    return identifier
+
+
 def size_of(path, maximum):
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
@@ -116,11 +125,14 @@ def stopped_inventory():
     # Authenticate every stopped resource, including empty directories and modes.
     # Bound logical sizes separately from allocated tmpfs blocks.
     digest = hashlib.sha256()
+    layout = hashlib.sha256()
     remaining = 448 << 20
     for root in ("data", "journal", "socket"):
         for item in entries(HOME/root):
             info = item.lstat()
             record = [str(item.relative_to(HOME)), info.st_mode, info.st_ino]
+            if root == "data":
+                layout.update(seal.encode(record[:2]))
             if stat.S_ISDIR(info.st_mode):
                 node(item)
             else:
@@ -129,7 +141,7 @@ def stopped_inventory():
                 with item.open("rb") as source:
                     record.append(hashlib.file_digest(source, "sha256").hexdigest())
             digest.update(seal.encode(record))
-    return digest.hexdigest()
+    return {"inventory": digest.hexdigest(), "layout": layout.hexdigest()}
 
 
 def sync(folder):
@@ -185,19 +197,30 @@ class Ownership:
 
     @staticmethod
     def resources(phase):
-        values = {"home": node(HOME)}
+        values = {"home": private_node(HOME)}
         if phase != RESERVED:
-            values[RELEASE] = node(HOME/RELEASE)
+            values[RELEASE] = private_node(HOME/RELEASE)
         if phase in (INITIALIZED, INSTALLED):
-            values.update({name: node(HOME/name) for name in RESOURCE})
-            values["inventory"] = stopped_inventory()
+            values.update({name: private_node(HOME/name) for name in RESOURCE})
+            values.update(stopped_inventory())
             values["database"] = database_identity()
         return values
+
+    @staticmethod
+    def check_resources(prior, current):
+        for key, value in prior.items():
+            if key not in ("inventory", "previous"):
+                require(current.get(key) == value, OCCUPIED)
 
     def publish(self, phase, resources=None):
         record = HOME/RECORD
         marker = self.resources(phase) if resources is None else resources
-        previous = seal.digest_of(regular(record)) if os.path.lexists(record) else None
+        previous = None
+        if os.path.lexists(record):
+            raw = regular(record)
+            previous = seal.digest_of(raw)
+            _, prior = self.decode(raw)
+            self.check_resources(prior, marker)
         data = self.encode(phase, marker | {"previous": previous})
         with (HOME/PENDING).open("xb") as output:
             output.write(data)
@@ -225,9 +248,7 @@ class Ownership:
             require(prior.get("inventory") != resources.get("inventory"), OCCUPIED)
         else:
             require(PROGRESS.index(phase) == PROGRESS.index(before)+1, OCCUPIED)
-        for key, value in prior.items():
-            if key not in ("inventory", "previous"):
-                require(resources.get(key) == value, OCCUPIED)
+        self.check_resources(prior, resources)
         return phase, resources
 
     def inspect(self, files, action=None):
@@ -295,6 +316,7 @@ def apply(owner, phase, selection, files, interactive):
         phase = next_phase(owner, phase, selection, files)
         if interactive:
             acknowledge(phase)
+            require(owner.inspect(files) == phase, OCCUPIED)
     report(phase)
 
 
@@ -324,7 +346,11 @@ def dispatch(action, owner, selection, files):
         remove(owner, phase, files, action == "walk-remove")
     elif action == "start":
         require(phase == INSTALLED, OCCUPIED)
+        marker = regular(HOME/RECORD)
         service.supervise(HOME, selection)
+        require(marker == regular(HOME/RECORD), OCCUPIED)
+        intact(files)
+        owned(HOME, {RECORD, RELEASE, *RESOURCE})
         private_store()
         owner.publish(INSTALLED)
     else:
