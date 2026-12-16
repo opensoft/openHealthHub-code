@@ -77,9 +77,12 @@ def references(names, keys, seen):
 class Selection:
     boot: dict
     owner: bytes
+    release: str
+    plan: str
 
     def report(self):
-        return {"version": seal.VERSION, "schema": 1, "state": "planned", "purpose": "billing"}
+        return {"version": seal.VERSION, "schema": 1, "state": "planned", "purpose": "billing",
+                "release": self.release, "plan": self.plan}
 
 
 def resolve(data, provisioned, target, release):
@@ -97,4 +100,4 @@ def resolve(data, provisioned, target, release):
     owner = hmac.digest(master, binding, "sha256")
     boot = {"binding": plan["binding"], "secret": list(master),
             "principals": {role: list(value) for role, value in values.items()}}
-    return Selection(boot, owner)
+    return Selection(boot, owner, release, trust["plan"])

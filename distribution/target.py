@@ -59,6 +59,31 @@ def read(process):
     return result
 
 
+def response(data, refuse):
+    check(data.count(b"\n") == 1 and data.endswith(b"\n"), "single reply")
+    try:
+        value = json.loads(data)
+    except (ValueError, RecursionError):
+        raise AssertionError("invalid operator response") from None
+    check(isinstance(value, dict) and seal.encode(value)+b"\n" == data, "canonical reply")
+    if refuse:
+        categories = set(REFUSALS.values()) | {"isolation", "ownership", "release", "busy"}
+        check(value.keys() == {"error"} and value["error"] in categories, "unexpected refusal")
+        return value
+    state = value.get("state")
+    check(state in ("empty", "reserved", "staged", "initialized", "installed", "removing", "planned"),
+          "operator state")
+    fields = {"version", "schema", "state"}
+    if state == "planned":
+        fields.update(("plan", "release", "purpose"))
+        check(value.get("purpose") == "billing", "purpose")
+        for field in ("release", "plan"):
+            seal.material(value.get(field), 32, "identity")
+    check(value.keys() == fields and value["version"] == seal.VERSION and
+          seal.encode(value["schema"]) == b"1", "operator response")
+    return value
+
+
 def inspect(identity, host):
     info, = json.loads(output("inspect", identity))
     control = info["HostConfig"]
@@ -82,7 +107,11 @@ def private(data, trust, bootstrap, inputs):
                                timeout=20, stderr=sp.DEVNULL).decode().strip()
     try:
         inspect(identity, host)
-        yield Target(identity, host, data, trust, bootstrap, inputs)
+        machine = Target(identity, host, data, trust, bootstrap, inputs)
+        try:
+            yield machine
+        finally:
+            machine.discard()
     finally:
         try:
             output("kill", identity)
@@ -103,6 +132,9 @@ class Target:
         check(self.files["seal.py"] == bootstrap, "trusted bootstrap differs")
         namespaces = self.view("out([os.readlink('/proc/self/ns/'+n) for n in ('net','pid','mnt','ipc')])")
         self.target = seal.digest_of(seal.encode([host, *namespaces]))
+
+    def discard(self):
+        self.plan, self.keys = None, None
 
     def provision(self, scope):
         self.plan, self.keys = provision(self.target, self.trust["digest"], scope)
@@ -134,11 +166,13 @@ out(digest(exe.read_bytes()))
     def identities(self):
         observed = self.view("""
 home = root/"exchange"
-out({"ledger": digest((home/"data/global/pg_control").read_bytes()),
+out({"ledger": digest((home/"data/global/pg_control").read_bytes()[:8]),
      "witness": digest((home/"journal/witness").read_bytes())})
 """)
         binding = self.plan["binding"]
-        return observed | {"target": self.target, "keys": seal.digest_of(seal.encode(self.keys["keys"])),
+        keys = frozenset(seal.digest_of(bytes.fromhex(v)) for v in self.keys["keys"].values())
+        check(len(keys) == 10, "role separation")
+        return observed | {"target": self.target, "keys": keys,
                            "peer": binding["destination_id"], "scope": binding["tenant_id"],
                            "manifest": seal.digest_of(seal.encode(self.metadata)),
                            "release": self.trust["digest"], "executable": self.metadata["sha256"][seal.BINARY]}
@@ -165,11 +199,11 @@ out({str(p.relative_to(directory)): digest(p.read_bytes()) for p in directory.rg
         result = sp.run(self.argv(), input=self.packet(action, **changes),
                         timeout=50, capture_output=True, check=False)
         check(not result.stderr and result.stdout, "installer diagnostics")
-        lines = result.stdout.splitlines()
-        value = json.loads(lines[-1])
-        if not refuse and "error" in value:
-            raise AssertionError("operator refusal " + value["error"])
         check(result.returncode == int(refuse), "operator exit")
+        value = response(result.stdout, refuse)
+        if action == "remove" and not refuse:
+            check(value["state"] == "empty", "removal incomplete")
+            self.discard()
         return value
 
     def start(self):

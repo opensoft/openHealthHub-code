@@ -102,7 +102,9 @@ as PID 1 with independent automatic container removal.
 ## Lifecycle commands
 
 Use `preflight` on an empty dedicated target first. Expect planned state
-for billing, schema 1 and version 0.12.0. Use `apply` to install or continue
+for billing, schema 1 and version 0.12.0. Compare the private `release`
+and `plan` fields to the SHA-256 digests of the approved archive and exact
+plan bytes. Keep both off logs. Use `apply` to install or continue
 the same installation. Expect installed state with no active route.
 Repeating that same request leaves the existing state unchanged. An altered
 release, signer, plan or credential requires a separately reviewed transition.
@@ -116,7 +118,36 @@ unexpected resources, missing witnesses or unproven state. Do not improvise
 a repair or remove other files. The independent supervisor must discard
 an ambiguous disposable target and its credentials.
 
+If power is lost just before a marker rename, status and start refuse.
+Only the original verified apply or removal can complete a pending rename.
+Use removal alone for pending removal. The marker authenticates the prior
+marker, next legal phase, ownership, complete stopped storage inventory and
+release. A failed service shutdown can invalidate that proof. Quarantine
+and discard that disposable installation under the independent supervisor.
+
 Use `start` to reopen an installed ledger. Wait for a private ready frame.
+For a read-only check, load `envelope` from the verified
+`adapters/channel.py` and give it the latest private response as `row`.
+Supply a private callback `sign(role, message)` separately.
+
+```python
+frame = envelope(row, {"op": "status"}, "auditor", sign)
+```
+
+For the auditor role, return the lowercase hex HMAC-SHA-256 over the exact
+message bytes. The adapter generates compact sorted JSON with command,
+generation, revision and challenge. For status return an empty string for
+each independent `current/` callback. A privileged operation requires
+fresh approvals for source, destination and pause over that prefix followed
+by the same message bytes. Decline any vote without current authority.
+Use the corresponding raw 32-byte role key for generation one. For a later
+generation the isolated signer derives each role key as the raw HMAC-SHA-256
+under the master key over ASCII `rotate/`, the unsigned eight-byte big-endian
+generation and the original raw role key, concatenated in that order.
+Never expose the master or role keys to the channel adapter. Do not reuse
+a challenge or sign a stale response. Bound the payload to 65536 bytes
+except for the approved comparison operation.
+
 Send authenticated UTF-8 JSON lines of at most 4194304 bytes including LF,
 one at a time. Use the channel adapter with the latest revision, generation
 and challenge, the assigned command signer and separate fresh source,

@@ -52,7 +52,8 @@ def refuse_changes(target):
         require(failure == {"error": target.expected(category)}, "unscoped refusal " + category)
         require(target.snapshot() == before and target.quiet(), "effect before approval")
     require(target.command("preflight") == {"version": seal.VERSION, "schema": 1,
-            "state": "planned", "purpose": "billing"}, "invalid preflight")
+            "state": "planned", "purpose": "billing", "release": target.trust["digest"],
+            "plan": seal.digest_of(seal.encode(target.plan))}, "invalid preflight")
     require(target.snapshot() == before and target.quiet(), "preflight changed target")
 
 
@@ -77,7 +78,9 @@ class Fresh(unittest.TestCase):
 
     def verify_records(self, records):
         self.assertEqual(len(records), 2)
-        for key in ("target", "keys", "ledger", "witness", "peer", "scope"):
+        left, right = records
+        self.assertTrue(left["keys"].isdisjoint(right["keys"]), "shared credential")
+        for key in ("target", "ledger", "witness", "peer", "scope"):
             self.assertEqual(len({record[key] for record in records}), 2, "shared resource")
         for key in ("manifest", "release", "executable"):
             self.assertEqual(len({record[key] for record in records}), 1, "different release")
