@@ -146,6 +146,22 @@ class Publication(unittest.TestCase):
         with patch.object(service, "checked", return_value=b"base/5/16389|24576\n"):
             self.assertEqual(service.overflow_map(), {"base/5/16389_fsm": 24576})
 
+    def test_unauthenticated_witness_change(self):
+        self.altered_session("journal/witness")
+
+    def test_copy_evidence_from_successful_operations_only(self):
+        self.assertTrue(hasattr(service, "track_copies"))
+        observed = {"witness": "old"}
+        for operation in ("backup", "restore"):
+            command = seal.encode({"command": {"op": operation}}).decode()
+            line = seal.encode({"payload": command})
+            service.track_copies(observed, line, {"result": "denied"})
+            self.assertNotIn("checkpoint" if operation == "backup" else "restored", observed)
+            service.track_copies(observed, line, {"result": "ok"})
+            observed["witness"] = "new"
+        self.assertEqual(observed["checkpoint"], "old")
+        self.assertEqual(observed["restored"], "old")
+
     def test_foreign_journal_entries(self):
         self.initialized()
         self.owner.publish("installed")
