@@ -1,0 +1,46 @@
+"""No acceptance from correlation errors, pending work or uncertain evidence."""
+import importlib
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+
+class Confirmation(unittest.TestCase):
+    def setUp(self):
+        self.assertTrue(Path(__file__).with_name("observer.py").exists(),
+                        "missing independent practice observation")
+        self.observer = importlib.import_module("observer")
+        self.bound = ("issuer", "message", "binding")
+        self.action = {"action": "read_final_facts"}
+        self.record = (*self.bound, self.action, "2026-12-15T16:20:00+00:00")
+
+    def valid(self, rows, **changes):
+        fields = dict(pending=False, expired=False, staged=False, exact=True)
+        return self.observer.confirmed(self.bound, self.action, rows, **(fields | changes))
+
+    def test_exact(self):
+        self.assertIs(self.valid([self.record]), True)
+
+    def test_pending_or_conflicting(self):
+        for changes in (dict(pending=True), dict(expired=True), dict(staged=True), dict(exact=False)):
+            self.assertIs(self.valid([self.record], **changes), False)
+        for rows in ([], [self.record]*2):
+            self.assertIs(self.valid(rows), False)
+
+    def test_wrong_identity(self):
+        for n in range(3):
+            row = list(self.record)
+            row[n] = "foreign"
+            self.assertIs(self.valid([tuple(row)]), False)
+
+    def test_unconfirmed(self):
+        for partial in ({"retry": True}, {"reconcile": True}, {"action": "read_corrected_facts"}):
+            self.assertIs(self.valid([(*self.bound, self.action | partial, self.record[-1])]), False)
+        for value in (None, "", "2026-12-15", "unknown"):
+            self.assertIs(self.valid([(*self.bound, self.action, value)]), False)
+
+
+if __name__ == "__main__":
+    unittest.main()

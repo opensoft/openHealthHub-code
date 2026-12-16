@@ -18,7 +18,8 @@ import screen_run as browser
 from inputs import (FACTS, LINK, MAPPING, PACKAGES, IMAGE, LAYERS,
                     check_sites, package, require, verify_package)
 
-CASES = {"test_activation", "test_foreign_relationship", "test_current_eligibility"}
+CASES = {"test_activation", "test_foreign_relationship", "test_current_eligibility",
+         "test_atomic_final", "test_lost_reply", "test_y_unproven", "test_z_no_shortcut"}
 ROLES = ("chart", "practice")
 WEB = [*launcher.WEB, "--network=none"]
 GATE = b64encode(launcher.gate().encode()).decode()
@@ -182,7 +183,7 @@ def qualify(active, label, sites, bindings):
     require(len(sites) == 6 and all(site.poll() is None for site in sites))
     tests = launcher.upload([launcher.HERE/name for name in
                              ("controller.py", "scenarios.py", "inspection.py")])
-    tests.update(upload("test_activation.py", "control.py"))
+    tests.update(upload("test_activation.py", "test_delivery.py", "control.py"))
     tests["screen_cases.py"] = b64encode(browser.browser_files()[0]).decode()
     participant = upload("client.py", "session.py", "transport.py", folder=CODE/"participant")
     tests.update({"participant/"+key: val for key, val in participant.items()})

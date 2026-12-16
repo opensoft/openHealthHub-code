@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).parent/"participant"))
 import controller
 from screen_cases import InstalledScreen
 from test_activation import Activation
+from test_delivery import Delivery
 from test_administration import command
 from test_exchange import uid
 from transport import AssignedPilot, Provision
@@ -67,7 +68,7 @@ class Adapter:
         return None
 
 
-class Installed(Activation, unittest.TestCase):
+class Installed(Activation, Delivery, unittest.TestCase):
     ui = InstalledScreen.ui
     screen = InstalledScreen.screen
     login = InstalledScreen.login

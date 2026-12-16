@@ -128,6 +128,10 @@ class Installation(unittest.TestCase):
         self.assertEqual(self.runner.location("secret.py@37"), ("qualification", 0))
         self.assertEqual(self.runner.location("control.py@81 test_activation.py@42"), ("test_activation", 42))
 
+    def test_installed_delivery_roster(self):
+        expected = {"test_atomic_final", "test_lost_reply", "test_y_unproven", "test_z_no_shortcut"}
+        self.assertTrue(expected <= self.runner.CASES, "missing installed delivery cases")
+
     def test_interrupted_installation(self):
         stopped = []
         with patch.object(self.runner.launcher, "cleanup", side_effect=stopped.extend):
