@@ -12,3 +12,4 @@ if __name__ == "__main__":
         raise SystemExit("expected verified private input directory")
     packages = drill.sites.inputs(Path(sys.argv[1]).resolve(strict=True))
     qualify_release.accept(drill.prepare(), packages)
+    print("Verified all eleven package scenarios and removal", flush=True)

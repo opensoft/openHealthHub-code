@@ -70,4 +70,3 @@ def accept(bundle, packages):
     populated(bundle, packages)
     recovery(bundle)
     conflicts(bundle)
-    print("Verified all eleven package scenarios and removal", flush=True)
