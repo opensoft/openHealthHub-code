@@ -51,8 +51,7 @@ out('stopped')
             check(outcome == "stopped" and proc.wait(timeout=15) == 137, "interruption")
         finally:
             if proc.poll() is None:
-                proc.stdin.close()
-                proc.wait(timeout=15)
+                target.stop_client(proc, 15)
 
 
 def same(machine, snapshot):

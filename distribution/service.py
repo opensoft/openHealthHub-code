@@ -156,10 +156,11 @@ def service(home, selection, fresh):
         finally:
             proc.stdin.close()
             try:
-                proc.wait(timeout=4)
+                require(proc.wait(timeout=4) == 0, "shutdown")
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+                raise seal.Refusal("shutdown") from None
 
 
 def supervise(home, selection):

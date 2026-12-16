@@ -39,6 +39,16 @@ def output(*args):
     return sp.check_output(["docker", *args], stderr=sp.DEVNULL, timeout=30)
 
 
+def stop_client(process, limit):
+    try:
+        process.stdin.close()
+        return process.wait(timeout=limit)
+    except (sp.TimeoutExpired, OSError):
+        process.kill()
+        process.wait()
+        raise
+
+
 def read(process):
     check(select.select([process.stdout], [], [], 20)[0], "supervisor deadline")
     line = process.stdout.readline(65536)

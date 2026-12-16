@@ -31,10 +31,9 @@ class Live(Runbook):
 
     def stop(self):
         if self.hub is not None:
-            with self.hub:
-                self.hub.stdin.close()
-                check(self.hub.wait(timeout=35) == 0, "shutdown")
-            self.hub = None
+            peer, self.hub = self.hub, None
+            with peer:
+                check(target.stop_client(peer, 35) == 0, "shutdown")
 
     def current(self):
         if self.voting:

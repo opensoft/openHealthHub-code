@@ -47,6 +47,10 @@ fn run() -> Result<()> {
         writeln!(out)?;
         out.flush()?;
         drop(out);
+        // The supervisor closes stdin between requests to end a clean session.
+        if input.fill_buf()?.is_empty() {
+            return Ok(());
+        }
         let request: Envelope = next(&mut input)?;
         let mut durable = journal.verified()?;
         require(current.revision == durable.revision)?;
