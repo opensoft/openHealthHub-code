@@ -41,9 +41,10 @@ class RecoveryQuality(unittest.TestCase):
             self.assertNotEqual(getattr(clause.type, "id", None), "BaseException")
 
     def test_command_branch_budget(self):
-        for fn in nodes(HERE/"bridge.py", ast.FunctionDef):
-            with self.subTest(name=fn.name):
-                self.assertLessEqual(sum(map(branch_cost, fn.body)), 15)
+        for path in HERE.glob("*.py"):
+            for fn in nodes(path, ast.FunctionDef):
+                with self.subTest(source=path.name, name=fn.name):
+                    self.assertLessEqual(sum(map(branch_cost, fn.body)), 15)
 
 
 if __name__ == "__main__":
