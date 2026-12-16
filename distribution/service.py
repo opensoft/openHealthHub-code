@@ -1,0 +1,143 @@
+"""One isolated cluster, one authenticated service and a private duplex pipe."""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import platform
+import socket
+import stat
+import subprocess
+import sys
+
+import seal
+from seal import require
+
+ROOT = Path("/tmp/source")
+SOCKET = ROOT/"socket"
+PG = Path("/usr/lib/postgresql/15/bin")
+PG_TOOLS = ("postgres", "psql", "pg_ctl", "initdb")
+TOOLS = {name: PG/name for name in PG_TOOLS} | {
+    "openssl": Path(seal.OPENSSL), "python3": Path("/usr/local/bin/python3"),
+    "libseccomp": Path("/usr/lib/x86_64-linux-gnu/libseccomp.so.2")}
+DEPENDENCIES = {
+    "packages": "58791a45165dad7bf31b5453f01808b69222e4e3dfb5e8b73221e5327622ab96",
+    "libseccomp": "df79d556924ecb71a946482802a0a0d584c30a7a25e564eccf19b7b72996bbbe",
+    "postgres": "4d22e86a2fe2e869b2d16e8e050d540f7a8506dee5ae6ed40a55f51646a4420d",
+    "psql": "a1a88af404a5780be42feac5407e705bc665fa70a02de68c029222702793d925",
+    "pg_ctl": "7fdcf20418124116a569ad6b31b7b0c2cfc45833c9f680c0d9497254ca56be68",
+    "initdb": "cd7256448c9943220bca65e19132b9d666968c16df02ed9d109fe2c29889f5d6",
+    "openssl": "66521161cfad981e189bbc746560e0cc71a141b3765b3fe3658704d877c6ad7d",
+    "python3": "4dbf3143240288fb2170257ffaa7bd030cdda5d2703d1f5f30b627042267e2e3",
+}
+POLICY = {"mode": "private-pipe", "start": [seal.BINARY, "open"],
+          "initialize": [seal.BINARY, "init"], "restart": "explicit",
+          "watchdog": 600, "database": "private-postgres-15"}
+MISSING = "prerequisite"
+UNSAFE = "isolation"
+CHILD_ENV = {"HOME": str(ROOT), "PATH": f"{PG}:/usr/bin:/bin", "LANG": "C"}
+MAX_FRAME = 4194304
+
+
+def checked(*args):
+    return subprocess.check_output(args, timeout=18, stdin=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, env=CHILD_ENV)
+
+
+def verify_inventory(actual, peers):
+    require(actual == DEPENDENCIES and peers == seal.INPUTS, MISSING)
+
+
+def prerequisites(peers):
+    try:
+        observed = {name: seal.digest_of(path.read_bytes()) for name, path in TOOLS.items()}
+        observed["packages"] = seal.digest_of(checked("/usr/bin/dpkg-query", "-W"))
+    except (OSError, subprocess.SubprocessError):
+        raise seal.Refusal(MISSING) from None
+    verify_inventory(observed, peers)
+
+
+def isolation():
+    require(platform.machine() == "x86_64" and sys.version_info[:3] == (3, 12, 16)
+            and Path("/etc/debian_version").read_text().strip() == "12.15", MISSING)
+    require(os.getuid() == os.getgid() == 65534 and ROOT.resolve() == ROOT and ROOT.is_mount()
+            and ROOT.stat().st_uid == os.getuid() and stat.S_IMODE(ROOT.stat().st_mode) == 0o700,
+            UNSAFE)
+    require(os.statvfs("/").f_flag & os.ST_RDONLY and
+            os.statvfs(ROOT.parent).f_flag & os.ST_NOEXEC, UNSAFE)
+    require({name for _, name in socket.if_nameindex()} == {"lo"}, UNSAFE)
+    require(Path("/proc/1/cmdline").read_bytes().split(b"\0") ==
+            [b"timeout", b"-s", b"KILL", b"600", b"sleep", b"630", b""], UNSAFE)
+    require("NoNewPrivs:\t1" in Path("/proc/self/status").read_text(), UNSAFE)
+    for name, bound in (("pids.max", 256), ("memory.max", 768 << 20), ("memory.swap.max", 0)):
+        require(int((Path("/sys/fs/cgroup")/name).read_text()) == bound, UNSAFE)
+    mounts = [line.split() for line in Path("/proc/self/mountinfo").read_text().splitlines()]
+    own = [fields for fields in mounts if Path(fields[4]).is_relative_to(ROOT)]
+    require(len(own) == 1 and own[0][4] == str(ROOT) and "tmpfs" in own[0] and
+            {"rw", "nodev", "nosuid"} <= set(own[0][5].split(",")), UNSAFE)
+    return seal.digest_of(seal.encode([os.readlink("/proc/self/ns/"+k)
+                                      for k in ("net", "pid", "mnt", "ipc")]))
+
+
+def disabled(row):
+    expected = {"result": "ready", "revision": 0, "generation": 1, "path": "paused",
+                "jobs": 0, "receipts": 0, "decisions": 0, "retired": False}
+    require(all(seal.encode(row.get(k)) == seal.encode(v) for k, v in expected.items()), "initial")
+
+
+@contextmanager
+def database(home, fresh):
+    data = home/"data"
+    if fresh:
+        checked(PG/"initdb", "-D", data, "--auth-local=peer", "--auth-host=reject",
+                "--no-locale", "-E", "UTF8")
+    require(data.is_dir() and data.resolve() == data, "storage")
+    SOCKET.symlink_to(home/"socket", target_is_directory=True)
+    command = (PG/"pg_ctl", "-D", data, "-w", "-t", "12")
+    options = (f"-k {home}/socket -h '' -c unix_socket_permissions=0700 "
+               "-c shared_buffers=16MB -c log_min_messages=fatal -c log_min_error_statement=panic")
+    try:
+        checked(*command, "-o", options, "-l", "/dev/null", "start")
+        try:
+            yield
+        finally:
+            checked(*command, "-m", "fast", "stop")
+    finally:
+        SOCKET.unlink()
+
+
+def read(process):
+    line = process.stdout.readline(65536)
+    require(line.endswith(b"\n"), "service")
+    return json.loads(line)
+
+
+@contextmanager
+def service(home, selection, fresh):
+    mode = "initialize" if fresh else "start"
+    binary, operation = POLICY[mode]
+    with subprocess.Popen([home/"release"/binary, operation], cwd=home/"journal", env=CHILD_ENV,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as proc:
+        try:
+            proc.stdin.write(seal.encode(selection.boot)+b"\n")
+            proc.stdin.flush()
+            ready = read(proc)
+            require(ready.get("result") == "ready", "service")
+            yield proc, ready
+        finally:
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+def supervise(home, selection):
+    with database(home, False), service(home, selection, False) as (proc, ready):
+        seal.emit(ready)
+        while line := sys.stdin.buffer.readline(MAX_FRAME):
+            require(line.endswith(b"\n"), "protocol")
+            proc.stdin.write(line)
+            proc.stdin.flush()
+            seal.emit(read(proc))

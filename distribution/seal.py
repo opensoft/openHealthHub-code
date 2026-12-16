@@ -5,6 +5,9 @@ import os
 import re
 import subprocess
 import tarfile
+import sys
+import tempfile
+from pathlib import Path
 
 VERSION = "0.12.0"
 BUILDER = "ff314e7df746d1242ad7367fc4235ba1ab85ccb3b82354f3c7e4f69bbc13714b"
@@ -15,6 +18,14 @@ CONTRACTS = {
     "facts_pin": "716d24015cb1a25455241f54681435ee1b79bad0bc028c3438e1710b4317da73",
     "link_pin": "82d87592de7101a5aa0ac4a4c926a4c5ebced906f48508ca4961685905f600a3",
     "mapping_pin": "b29b3169874e0e5a372c8af6e90874ef360c635d81a443667d8891a5ee01168b",
+}
+INPUTS = {
+    "frappe": "15.128.0", "image": PEERS, "setuptools": "84.2.1",
+    "frappe_license": "bc6001a54ffcc4ab520424d7dbb85b293578efcdcb7d8f8055e00dddf942e5d7",
+    "peer_license": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "upstreams": "e53c186cb1f8990e02f30f73f8c9572ef849363ab08d3cf1ddfc8d9712d2a78d",
+    "chart": ["0.1.0", "d83fbd56c2872395c2e71eab135dd441d3fd34652f6e25458968e84153a9201f"],
+    "practice": ["0.1.0", "52697d4ad6b988fae22f3b7cdb49c485ef5c505b891d170137944ba8294030ad"],
 }
 ADMIN = "exchange_admin/exchange_admin/"
 BINARY = "bin/recovery"
@@ -65,14 +76,7 @@ def manifest(code, files):
         "toolchain": {"image": BUILDER, "rustc": "1.93.1", "cargo": "1.93.1",
                       "python": "3.11.2", "gcc": "12.2.0", "cargo_lock": LOCK,
                       "profile": "release", "offline": True},
-        "inputs": {
-            "frappe": "15.128.0", "image": PEERS, "setuptools": "84.2.1",
-            "frappe_license": "bc6001a54ffcc4ab520424d7dbb85b293578efcdcb7d8f8055e00dddf942e5d7",
-            "peer_license": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-            "upstreams": "e53c186cb1f8990e02f30f73f8c9572ef849363ab08d3cf1ddfc8d9712d2a78d",
-            "chart": ["0.1.0", "d83fbd56c2872395c2e71eab135dd441d3fd34652f6e25458968e84153a9201f"],
-            "practice": ["0.1.0", "52697d4ad6b988fae22f3b7cdb49c485ef5c505b891d170137944ba8294030ad"],
-        },
+        "inputs": INPUTS,
         "restrictions": "Private isolated qualification only. Redistribution rights unverified.",
         "sha256": {path: digest_of(data) for path, data in files.items()},
     }
@@ -153,3 +157,49 @@ def verify(data, *, digest, signer, signature):
     proof = material(signature, 64, "signature")
     require(authentic(public, proof, DOMAIN + bytes.fromhex(digest)), "signature")
     return inspect_archive(data)
+
+
+def request(stream):
+    line = stream.readline(8192)
+    fields = {"action", "digest", "signer", "signature", "inputs", "size", "plan", "store"}
+    header = json.loads(line)
+    require(isinstance(header, dict) and header.keys() == fields and
+            line == encode(header) + b"\n", "protocol")
+    for name, limit in (("size", LIMIT), ("plan", 16384), ("store", 16384)):
+        require(type(header[name]) is int and 0 < header[name] <= limit, "protocol")
+    return header
+
+
+def emit(value):
+    sys.stdout.buffer.write(encode(value)+b"\n")
+    sys.stdout.buffer.flush()
+
+
+def operate(stream):
+    # Only the trusted operator writes this pipe, including the independently
+    # supplied digest and signer. The archive cannot set any approval field.
+    header = request(stream)
+    data = stream.read(header["size"])
+    _, files = verify(data, **{k: header[k] for k in ("digest", "signer", "signature")})
+    plan = stream.read(header["plan"])
+    store = stream.read(header["store"])
+    require((len(plan), len(store)) == (header["plan"], header["store"]), "protocol")
+    with tempfile.TemporaryDirectory() as directory:
+        for name in ("configuration.py", "install.py", "service.py"):
+            (Path(directory)/name).write_bytes(files[name])
+        sys.path.insert(0, directory)
+        import install
+        install.operate(header, files, plan, store)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    sys.modules["seal"] = sys.modules[__name__]
+    try:
+        operate(sys.stdin.buffer)
+    except Refusal as failure:
+        emit({"error": str(failure)})
+        raise SystemExit(1) from None
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
+        emit({"error": "unavailable"})
+        raise SystemExit(1) from None
