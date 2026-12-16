@@ -40,6 +40,10 @@ class Publication(unittest.TestCase):
 
     def initialized(self):
         self.stage()
+        self.populate()
+        self.owner.publish("initialized")
+
+    def populate(self):
         for subdir in install.RESOURCE:
             (self.home/subdir).mkdir(mode=0o700)
         data = self.home/"data"
@@ -49,7 +53,57 @@ class Publication(unittest.TestCase):
         for name in install.PROTECTED:
             (data/name).write_bytes(b"configuration")
         (self.home/"journal/witness").write_bytes(b"state")
-        self.owner.publish("initialized")
+
+    def test_master_directory_modes(self):
+        self.initialized()
+        for folder in (*install.RESOURCE, "release"):
+            directory = self.home/folder
+            with self.subTest(folder=folder):
+                directory.chmod(0o755)
+                try:
+                    with self.assertRaises(seal.Refusal):
+                        self.owner.inspect(RELEASE_FILES)
+                finally:
+                    directory.chmod(0o700)
+
+    def test_recheck_after_staged_acknowledgement(self):
+        self.owner.publish("reserved")
+
+        def change(_):
+            (self.home/"release"/seal.BINARY).chmod(0o600)
+
+        with patch.object(install, "acknowledge", side_effect=change), \
+                patch.object(install, "initialize", side_effect=AssertionError("too late")), \
+                self.assertRaises(seal.Refusal):
+            self.advance("walk")
+
+    def test_recheck_after_initialized_acknowledgement(self):
+        self.stage()
+        with patch.object(install, "initialize", side_effect=lambda _: self.populate()), \
+                patch.object(install, "acknowledge", side_effect=lambda _: (self.home/"data/base").rmdir()), \
+                patch.object(service, "database", side_effect=AssertionError("too late")), \
+                self.assertRaises(seal.Refusal):
+            self.advance("walk")
+
+    def altered_session(self, relative):
+        self.initialized()
+        self.owner.publish("installed")
+        previous = (self.home/"owner").read_bytes()
+        path = self.home/relative
+        with patch.object(service, "supervise", side_effect=lambda *_: path.write_bytes(b"foreign")), \
+                self.assertRaises(seal.Refusal):
+            self.advance("start")
+        self.assertEqual((self.home/"owner").read_bytes(), previous)
+        self.assertEqual(path.read_bytes(), b"foreign")
+        with self.assertRaises(seal.Refusal):
+            self.advance("remove")
+        self.assertEqual(path.read_bytes(), b"foreign")
+
+    def test_unrelated_data_during_session(self):
+        self.altered_session("data/base/other")
+
+    def test_protected_configuration_during_session(self):
+        self.altered_session("data/postgresql.conf")
 
     def test_interrupt_before_first_rename(self):
         self.pending("reserved")
