@@ -100,7 +100,8 @@ class Publication(unittest.TestCase):
         self.assertEqual(path.read_bytes(), b"foreign")
 
     def test_running_database_can_add_confirmed_map(self):
-        self.initialized()
+        self.stage()
+        self.populate()
         path = self.home/"data/base/5"
         path.mkdir()
         self.owner.publish("installed")
@@ -119,7 +120,8 @@ class Publication(unittest.TestCase):
             self.owner.inspect(RELEASE_FILES)
 
     def test_unconfirmed_map_size_or_name(self):
-        self.initialized()
+        self.stage()
+        self.populate()
         path = self.home/"data/base/5"
         path.mkdir()
         self.owner.publish("installed")
