@@ -132,6 +132,16 @@ class Installation(unittest.TestCase):
         expected = {"test_atomic_final", "test_lost_reply", "test_y_unproven", "test_z_no_shortcut"}
         self.assertTrue(expected <= self.runner.CASES, "missing installed delivery cases")
 
+    def test_review_operations(self):
+        with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
+                                        str(HERE.parent/"frappe_qualification"), *sys.path]):
+            control = importlib.import_module("control")
+        for fn in ("review", "apply", "correct", "status", "versions", "interrupt"):
+            with self.subTest(fn=fn):
+                self.assertTrue(callable(getattr(control.Installed, fn, None)), "missing review operation")
+        self.assertTrue({"test_current_facts", "test_stopped_read", "test_x_missing_predecessor",
+                         "test_grant_ends"} <= self.runner.CASES)
+
     def test_callback_coverage(self):
         with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
                                         str(HERE.parent/"frappe_qualification"), *sys.path]):
