@@ -290,6 +290,25 @@ class Administration(unittest.TestCase):
             self.assertTrue(any(v["operation"] == "pause" for v in submit("audit")))
             self.assertIsNone(submit("pause"))
 
+    def test_revocation_during_unconfirmed_dispatch(self):
+        self.active()
+        event = self.b.event()
+        original = self.b.call
+        decisions = []
+
+        def interrupt(**args):
+            if args["op"] == "dispatch":
+                active = self.ok("editor", "review")
+                decisions.append(self.ok("recipient", "revoke", active)["state"])
+                return None
+            return original(**args)
+
+        self.b.call = interrupt
+        answer = self.p.api("publisher", EVENT, event)
+        self.assertEqual(decisions, ["paused"])
+        self.assertEqual(answer, (404, None))
+        self.assertEqual(self.b.dispatches, 0)
+
     def test_pausing_during_final_grant_does_not_strand_the_lease(self):
         self.active()
         e = self.b.event()

@@ -1,6 +1,6 @@
 //! Configuration is provisioned through inherited pipes, never via HTTPS.
 use crate::wire::Result;
-use openhealthhub_durable_delivery::{Access, Item};
+use openhealthhub_durable_delivery::{Access, EventData, Item, Kind, Notice};
 use openhealthhub_route_authorization::{
     self as ra,
     transport::{Gateway, Peer},
@@ -94,7 +94,31 @@ struct Boot {
     operator_lifetime: u64,
 }
 
+/// A private grant references the original delivery. No public request
+/// supplies either the grant or the evidence for that delivery.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Grant {
+    Ordinary(bool),
+    Historical(Ended),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ended {
+    pub original: Uuid,
+    pub withdrawal: Uuid,
+    source_event: Uuid,
+    message: Uuid,
+}
+
+struct Scope {
+    grant: Ended,
+    prior: ra::Publication,
+}
+
 pub struct Actors {
+    ended: std::sync::Mutex<Option<Scope>>,
     pub peers: Vec<Peer>,
     config: Boot,
     expires: Instant,
@@ -125,6 +149,7 @@ pub fn bootstrap(listener: &TcpListener, management: &TcpListener) -> Option<(Ga
     Some((
         gateway,
         Actors {
+            ended: std::sync::Mutex::new(None),
             peers,
             operator_until: expires
                 .min(Instant::now() + Duration::from_secs(config.operator_lifetime.min(240))),
@@ -162,6 +187,42 @@ impl Actors {
             change: ra::Change::Final,
         }
     }
+    pub fn ordinary(&self) -> Result<()> {
+        if self.ended.lock().map_err(|_| 404u16)?.is_some() {
+            return Err(404);
+        }
+        Ok(())
+    }
+
+    pub fn restrict(&self, grant: Ended, original: &EventData) -> Result<()> {
+        let targets = match &original.change {
+            Notice::Final { targets } | Notice::Correction { targets, .. } => targets,
+            Notice::Withdrawal { .. } => return Err(404),
+        };
+        if original.route != *self.binding() || original.delivery_id != grant.original {
+            return Err(404);
+        }
+        let prior = ra::Publication {
+            binding: original.route.clone(),
+            event: original.source_event_id,
+            encounter: original.encounter_ref,
+            targets: targets
+                .iter()
+                .map(|point| ra::Pointer {
+                    reference: point.reference,
+                    version: point.version,
+                    kind: match point.kind {
+                        Kind::Encounter => ra::Kind::Encounter,
+                        Kind::Procedure => ra::Kind::Procedure,
+                        Kind::Condition => ra::Kind::Condition,
+                    },
+                })
+                .collect(),
+        };
+        *self.ended.lock().map_err(|_| 404u16)? = Some(Scope { grant, prior });
+        Ok(())
+    }
+
     pub fn authority(&self, known: ra::Work) -> ra::Authority {
         let b = self.binding();
         let [worker, editor, approver] = self.config.actors;
@@ -197,6 +258,27 @@ impl Actors {
             generation: 1,
         })
         .collect();
+        let mut linked = false;
+        let mut historical = None;
+        let mut publication = None;
+        if let Ok(scope) = self.ended.lock() {
+            linked = scope.is_none();
+            if let Some(s) = scope
+                .as_ref()
+                .filter(|s| s.grant.withdrawal == known.delivery)
+            {
+                historical = Some(ra::History {
+                    binding: b.clone(),
+                    original_event: s.prior.event,
+                    encounter: s.prior.encounter,
+                    withdrawal: s.grant.source_event,
+                    message: s.grant.message,
+                    delivery: s.grant.withdrawal,
+                    targets: s.prior.targets.clone(),
+                });
+                publication = Some(s.prior.clone());
+            }
+        }
         ra::Authority::new(ra::Policy {
             verification: ra::Verification::new(&self.peers[0], b, &known),
             binding: b.clone(),
@@ -208,10 +290,10 @@ impl Actors {
             source_opt_in: true,
             destination_opt_in: true,
             pilot: true,
-            linked: true,
+            linked,
             valid_until: self.expires,
-            historical: None,
-            publication: None,
+            historical,
+            publication,
         })
     }
     pub fn access(&self, item: Item) -> Access<'_> {

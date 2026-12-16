@@ -141,6 +141,86 @@ class Protocol(unittest.TestCase):
             self.assertEqual(self.api("publisher", EVENT, self.e, header)[0], 422)
         self.assertEqual(self.b.dispatches, 0)
 
+    def historical(self, acknowledged=True):
+        if acknowledged:
+            self.accept(self.e)
+        else:
+            self.send(self.e)
+        event = self.b.event("withdrawal")
+        event["change"]["targets"] = deepcopy(self.e["change"]["targets"])
+        self.b.items[event["delivery_id"]]["event"] = deepcopy(event)
+        grant = dict(original=self.e["delivery_id"], withdrawal=event["delivery_id"],
+                     source_event=event["source_event_id"], message=event["message_id"])
+        backend = self.b.call
+
+        def limited(op, id, request_id=None):
+            if op == "grant":
+                if id == self.e["route_id"]:
+                    return grant
+                return id == grant["withdrawal"]
+            return backend(op, id, request_id)
+
+        self.b.call = limited
+        return event, grant
+
+    def test_ended_relationship(self):
+        event, grant = self.historical()
+        self.accept(event)
+        self.assertEqual(self.b.dispatches, 2)
+        for row in (self.e, event):
+            self.assertEqual(self.api("recipient", READ, request(row)), (404, None))
+            self.assertEqual(self.api("publisher", STATUS + row["delivery_id"]), (404, None))
+        self.assertEqual(self.api("publisher", CAPS), (404, None))
+        self.assertEqual(self.api("publisher", EVENT, self.e), (404, None))
+        self.assertEqual(self.b.reads, 0)
+        grant["original"] = uid()
+        self.assertEqual(self.api("publisher", EVENT, event), (404, None))
+        self.assertEqual(self.b.dispatches, 2)
+
+    def test_ended_scope_precedes_verification(self):
+        withdrawal, _ = self.historical()
+        checked = []
+        backend = self.b.call
+
+        def observe(op, id, request_id=None):
+            if op == "verify":
+                checked.append(id)
+            return backend(op, id, request_id)
+
+        self.b.call = observe
+        outside = [self.e, {**self.e, "message_id": uid()}, {**self.e, "delivery_id": uid()},
+                   {**withdrawal, "source_event_id": uid()}, {**withdrawal, "message_id": uid()}]
+        changed = deepcopy(withdrawal)
+        changed["change"]["targets"][0]["version"] += 1
+        responses = [self.api("publisher", EVENT, row) for row in [*outside, changed]]
+        self.assertEqual(responses, [(404, None)] * (len(outside) + 1))
+        self.assertEqual(checked, [])
+        self.assertEqual(self.b.dispatches, 1)
+        self.accept(withdrawal)
+        self.assertEqual(self.b.dispatches, 2)
+
+    def test_unconfirmed_original(self):
+        event, _ = self.historical(acknowledged=False)
+        self.assertEqual(self.api("publisher", EVENT, event), (404, None))
+        self.assertEqual(self.b.dispatches, 1)
+
+    def test_historical_grant_binds_both_identities(self):
+        event, _ = self.historical()
+        for field in ("source_event_id", "message_id"):
+            wrong = dict(event, **{field: uid()})
+            self.b.items[event["delivery_id"]]["event"] = deepcopy(wrong)
+            self.assertEqual(self.api("publisher", EVENT, wrong), (404, None))
+        self.assertEqual(self.b.dispatches, 1)
+
+    def test_wrong_historical_target(self):
+        event, grant = self.historical()
+        event["change"]["targets"][0]["version"] += 1
+        self.b.items[event["delivery_id"]]["event"] = deepcopy(event)
+        self.assertEqual(self.api("publisher", EVENT, event), (404, None))
+        grant["withdrawal"] = uid()
+        self.assertEqual(self.api("publisher", EVENT, event), (404, None))
+        self.assertEqual(self.b.dispatches, 1)
+
     def test_no_admission_without_verifier(self):
         self.b.verified = False
         self.assertEqual(self.api("publisher", EVENT, self.e)[0], 422)
