@@ -299,8 +299,7 @@ class Terminal:
     def ask(self, command):
         with self.lock:
             if time.monotonic() >= min(self.owner.expires, self.owner.origin.expires):
-                self.close()
-                return "expired." + URGENT
+                return self.retire("expired.")
             if not isinstance(command, str) or not command.isascii() or "\n" in command or len(command) > 64:
                 command = "invalid"
             if command == "quit":
@@ -310,8 +309,15 @@ class Terminal:
                 send(self.process.stdin.fileno(), command.encode()+b"\n")
                 return self.answer()
             except (EOFError, OSError, ValueError):
-                self.close()
-                return "Outcome unknown. Start a fresh review." + URGENT
+                return self.retire("Outcome unknown. Start a fresh review.")
+
+    def retire(self, outcome):
+        try:
+            self.close()
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            # Fail qualification separately. Preserve the decision status and discard raw errors.
+            print("Participant cleanup unverified.", file=sys.stderr, flush=True)
+        return outcome + URGENT
 
     def close(self):
         with self.lock:
