@@ -121,8 +121,26 @@ def recovery(bundle):
         print("Reversed each incomplete milestone", flush=True)
 
 
+def active_change(bundle, entry):
+    with target.private(*bundle, drill.dependencies()) as machine:
+        machine.provision(binding())
+        machine.command("apply")
+        marker = machine.snapshot()["exchange/owner"]
+        with machine.start() as child:
+            check(target.read(child)["result"] == "ready", "missing service")
+            machine.view("p=root/'exchange/data/"+entry+"'\np.write_bytes(b'# unowned')\nout(True)")
+            check(target.stop_client(child, 35) == 1, "adopted foreign state")
+            check(child.stdout.read() == b'{"error":"ownership"}\n', "unverified change")
+        after = machine.snapshot()
+        check(after["exchange/owner"] == marker, "resigned changed resources")
+        machine.command("remove", refuse=True)
+        same(machine, after)
+
+
 def conflicts(bundle):
     reject_mount(bundle)
+    for entry in ("base/other", "postgresql.conf"):
+        active_change(bundle, entry)
     with target.private(*bundle, drill.dependencies()) as machine:
         machine.provision(binding())
         initial = machine.view(SENTINEL)
