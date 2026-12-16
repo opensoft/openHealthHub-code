@@ -125,9 +125,15 @@ impl State {
     }
 
     pub(super) fn work(&mut self, role: Role, cmd: Command, now: u64) -> Outcome {
+        let sender = match self.path {
+            super::Path::Hub => Role::Worker,
+            super::Path::Direct => Role::Direct,
+        };
         match (role, cmd) {
-            (Role::Worker, Command::Acquire { delivery }) => self.acquire(delivery, now),
-            (Role::Worker, Command::Dispatch { lease }) => {
+            (actor, Command::Acquire { delivery }) if actor == sender => {
+                self.acquire(delivery, now)
+            }
+            (actor, Command::Dispatch { lease }) if actor == sender => {
                 self.use_lease(lease, now, true, |job| {
                     if job.sent {
                         return Outcome::denied();

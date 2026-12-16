@@ -70,6 +70,31 @@ class Runbook:
         self.settled.append(task)
         return "accepted"
 
+    def fence(self, successor):
+        sites.require(self.request("fence", target=successor) == "paused")
+
+    def coordinator_loss(self):
+        sites.require(self.request("restart_paused") == "paused")
+
+    def send(self, sender, task):
+        # Exercise a late request by the old sender before authorizing its successor.
+        event = task["event"]
+        permit = self.request("sender", sender=sender, delivery=event["delivery_id"])
+        if sender == "hub":
+            sites.require(permit is None)
+            return self.deliver(task, "ordinary")
+        # Only the native chart scheduler and practice transport handle this path.
+        sites.require(sender == "direct" and permit["delivery"] == event["delivery_id"])
+        sites.require(self.relay.handle(0, "start", mid=event["message_id"]) is True)
+        sites.require(self.status()["path"] == "direct")
+        sites.require(sites.authority(self.peers, [self.binding], self.binding))
+        sites.require(self.relay.handle(0, "deliver") is True)
+        sites.require(self.relay.handle(0, "confirm", event=event) == "read_final_facts")
+        sites.require(self.relay.handle(0, "finish", accepted=True) == 1)
+        self.request("settle", method="complete", lease=permit, task=task)
+        self.settled.append(task)
+        return "accepted"
+
     def backup(self):
         sites.require(self.request("backup") == "ok")
 
@@ -170,7 +195,7 @@ def exercise(root, image):
             import re
             for unit, line in re.findall(r'/(installed_cases|rehearse|run)\.py", line (\d{1,4})', detail):
                 print("Stopped at", unit, int(line))
-        sites.require(result.testsRun == 4 and result.wasSuccessful() and not result.skipped)
+        sites.require(result.testsRun == 5 and result.wasSuccessful() and not result.skipped)
     sites.require(all(p.returncode == 0 for p in active.values()))
 
 
@@ -186,4 +211,4 @@ if __name__ == "__main__":
         raise SystemExit(1) from None
     except Exception:
         raise SystemExit("installed recovery verification failed") from None
-    print("Verified installed source recovery and removal.")
+    print("Verified five installed recovery cases and removal.")

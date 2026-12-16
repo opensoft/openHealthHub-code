@@ -72,6 +72,20 @@ class Installed(Service):
         return result
 
     def control(self, action, fields):
+        if action == "fence":
+            return self.ok("operator", "fence", **fields)["path"]
+        if action == "restart_paused":
+            self.restart()
+            return self.status()["path"]
+        if action == "sender":
+            delivery = fields["delivery"]
+            direct = fields["sender"] == "direct"
+            self.denied("worker" if direct else "direct", "acquire", delivery=delivery)
+            if not direct:
+                return None
+            lease = self.ok("direct", "acquire", delivery=delivery)["lease"]
+            self.ok("direct", "dispatch", lease=lease)
+            return lease
         if action == "compare":
             tasks = fields["tasks"]
             proofs = [receipt(task) for task in tasks]

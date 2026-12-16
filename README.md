@@ -23,3 +23,26 @@ From this code checkout run `python -I ci/delivery.py --preflight` before tests.
 The launcher builds the Rust service and runs it in a read-only, network-isolated namespace with PostgreSQL on a local socket. It streams private objects into temporary memory only in native mode. The code workflow uses protocol fixtures and receives no private checkout credential.
 
 Each pilot provisions a single synthetic relationship and distinct mTLS leaves. Only the disposable connector process can supply verified events and native results over inherited pipes. Calls use one HTTP/1.1 request per TLS connection. An adapter overrun retires the session. Uncertain dispatch permits receipt lookup under its current lease. Absent evidence cannot authorize redelivery or release. Discard the entire namespace at exit. This pilot has no persistent service installation, recovery across trust domains or site configuration.
+
+## Supervised recovery qualification
+
+The internal Rust recovery executable runs one synthetic binding in a
+dedicated private PostgreSQL database. A supervisor owns its lifetime
+and a private working directory containing the authenticated witness,
+checkpoint and restored copy. Do not supply an existing deployment,
+shared directory, remote database or site credentials. These commands
+operate only in disposable containers. Follow the assembly entry and
+isolation gates in the matching 011 specification before running them.
+
+From the code root, run `python3 -IB recovery/qualify.py` for process loss,
+retry, restore, handback and a real four-minute lifetime. Run
+`python3 -IB recovery/test_orphan.py` for independent watchdog removal.
+For the separately authorized installed drill use
+`python3 -IB recovery/rehearse.py "$PEERS"` with the six pinned private
+bare repositories. Their contents stay outside the service image.
+
+The administrator and exchange API checks remain independent. Recovery
+uses supervised private messages and generated role identities. It adds
+no public listener or site enrollment. Preserve the original backup
+boundary. Never restore the witness or identity material from a hub copy.
+A mismatch, unavailable peer or uncertain outcome must remain held.

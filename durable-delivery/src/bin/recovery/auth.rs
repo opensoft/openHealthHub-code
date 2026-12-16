@@ -17,6 +17,7 @@ pub enum Role {
     Approver,
     Operator,
     Worker,
+    Direct,
     Auditor,
     Pause,
 }
@@ -79,8 +80,8 @@ impl Boot {
         let keys: BTreeSet<_> = self.principals.values().chain([&self.secret]).collect();
         require(
             self.binding.valid()
-                && self.principals.len() == 8
-                && keys.len() == 9
+                && self.principals.len() == 9
+                && keys.len() == 10
                 && !keys.contains(&[0; 32]),
         )
     }

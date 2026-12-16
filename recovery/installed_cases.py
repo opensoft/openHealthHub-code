@@ -91,3 +91,30 @@ class InstalledRestart(unittest.TestCase):
         self.assertEqual(x.resume("approver"), "denied")
         self.assertEqual(x.status()["path"], "paused")
         self.assertEqual(x.ledger(), before)
+
+    def test_y_handback(self):
+        x = self.runbook
+        for visit, sender in enumerate(("direct", "hub"), 3):
+            prior = x.ledger()
+            before = x.status()["generation"]
+            x.fence(sender)
+            self.assertEqual(x.status()["path"], "paused")
+            self.assertGreater(x.status()["generation"], before)
+            x.coordinator_loss()
+            self.assertEqual(x.status()["path"], "paused")
+            self.assertEqual(x.resume("approver"), "denied")
+            self.assertEqual(x.ledger(), prior)
+            self.assertEqual(x.compare(), "ok")
+            self.assertEqual(x.resume("approver"), "ok")
+            self.assertEqual(x.status()["path"], sender)
+            x.kill_chart(visit, "after")
+            task, = x.sweep()
+            self.assertEqual(x.admit(task), "ok")
+            self.assertEqual(x.send(sender, task), "accepted")
+            after = x.ledger()
+            self.assertEqual(after["accepted"], prior["accepted"]+1)
+            self.assertEqual(after["receipts"], prior["receipts"]+1)
+            self.assertEqual(after["billing"], prior["billing"])
+            self.assertEqual(after["batches"], prior["batches"])
+            self.assertEqual(x.sweep(), [])
+            self.assertEqual(x.status()["receipts"], visit+1)

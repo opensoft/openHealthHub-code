@@ -13,7 +13,7 @@ import time
 import uuid
 
 RUNNER = Path("/suite/recovery")
-ROLES = ("editor", "source", "destination", "approver", "operator", "worker", "auditor",
+ROLES = ("editor", "source", "destination", "approver", "operator", "worker", "auditor", "direct",
          "pause")
 PSQL = ("psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-h", "/tmp/socket", "-d", "postgres")
 ARGS = ("-o", "-k /tmp/socket -h '' -c log_min_messages=fatal "

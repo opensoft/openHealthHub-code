@@ -25,6 +25,12 @@ pub enum Command {
     Backup,
     Restore,
     Resume,
+    Fence {
+        target: Path,
+    },
+    Hold {
+        delivery: Uuid,
+    },
     Consume {
         delivery: Uuid,
         request: Uuid,
@@ -57,6 +63,13 @@ pub enum Command {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Path {
+    Hub,
+    Direct,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Job {
     item: Item,
@@ -80,6 +93,8 @@ pub struct State {
     drafted: bool,
     published: bool,
     paused: bool,
+    path: Path,
+    successor: Option<Path>,
     grants: BTreeSet<Role>,
     jobs: Vec<Job>,
     consumed: BTreeSet<Uuid>,
@@ -154,6 +169,8 @@ impl State {
             drafted: false,
             published: false,
             paused: true,
+            path: Path::Hub,
+            successor: None,
             grants: BTreeSet::new(),
             jobs: Vec::new(),
             consumed: BTreeSet::new(),
@@ -189,14 +206,19 @@ impl State {
     }
 
     pub fn report(&self, outcome: &Outcome, challenge: &str) -> Result<Value> {
-        let path = if self.enabled(self.clock()?) {
-            "hub"
+        let clock = self.clock()?;
+        let retired = self.decisions >= 64 || clock - self.created >= 240000;
+        let path = if self.enabled(clock) {
+            match self.path {
+                Path::Hub => "hub",
+                Path::Direct => "direct",
+            }
         } else {
             "paused"
         };
         Ok(
             json!({"result":outcome.result,"generation":self.generation,"revision":self.revision,
-           "challenge":challenge,"path":path,"jobs":self.jobs.len(),"decisions":self.decisions,
+           "challenge":challenge,"path":path,"retired":retired,"jobs":self.jobs.len(),"decisions":self.decisions,
            "lease":outcome.lease, "delay":outcome.delay, "receipts":self.jobs.iter().filter(|j|j.proof.is_some()).count(),
            "consumed":self.consumed.len(),"discrepancy":self.blocked || (self.paused && !self.matched),
            "held":self.jobs.iter().filter(|j|j.held).count()}),
@@ -246,6 +268,24 @@ impl State {
                 self.published = true;
                 self.paused = false;
             }
+            (Operator, Command::Fence { target }) if self.enabled(now) && self.path != target => {
+                self.paused = true;
+                self.matched = false;
+                self.generation += 1;
+                self.successor = Some(target);
+            }
+            (Operator, Command::Hold { delivery }) if self.paused => {
+                let Some(job) = self
+                    .jobs
+                    .iter_mut()
+                    .find(|j| j.item.event.delivery_id == delivery && j.proof.is_none())
+                else {
+                    return Outcome::denied();
+                };
+                job.held = true;
+                job.lease = None;
+                self.matched = false;
+            }
             (Operator, Command::Backup) if self.enabled(now) => return self.backup(),
             (
                 Operator,
@@ -259,6 +299,9 @@ impl State {
             (Approver, Command::Resume)
                 if self.paused && self.matched && !self.blocked && self.grants.len() == 2 =>
             {
+                if let Some(path) = self.successor.take() {
+                    self.path = path;
+                }
                 self.matched = false;
                 self.paused = false;
             }
