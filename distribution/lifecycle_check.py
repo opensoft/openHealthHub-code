@@ -1,0 +1,156 @@
+"""Out-of-process interruption and scoped removal of the actual packaged service."""
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import accept
+import drill
+import target
+from target import check
+from test_configuration import binding
+
+STAGES = ("reserved", "staged", "initialized", "installed")
+SENTINEL = """
+p = root/'other'
+p.write_bytes(os.urandom(32))
+p.chmod(0o640)
+out(snapshot())
+"""
+
+
+def interrupt(machine, action, stages):
+    with subprocess.Popen(machine.argv(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as proc:
+        try:
+            proc.stdin.write(machine.packet(action))
+            proc.stdin.flush()
+            for stage in stages:
+                check(target.read(proc)["state"] == stage, "missing durable milestone")
+                if stage != stages[-1]:
+                    proc.stdin.write(b"continue\n")
+                    proc.stdin.flush()
+            # Only the operator is alive at a durable boundary. Address it by the
+            # verified executable and exact command, never a host PID.
+            check(machine.quiet(), "service during pending setup")
+            outcome = machine.view("""
+import signal
+matches = []
+for p in Path('/proc').glob('[0-9]*/cmdline'):
+    if int(p.parent.name) == os.getpid():
+        continue
+    parts = p.read_bytes().split(b'\\0')
+    if parts[:3] == [b'python3', b'-IBu', b'-c'] and b'def operate(stream):' in parts[3]:
+        matches.append(int(p.parent.name))
+pid, = matches
+os.kill(pid, signal.SIGKILL)
+out('stopped')
+""")
+            check(outcome == "stopped" and proc.wait(timeout=15) == 137, "interruption")
+        finally:
+            if proc.poll() is None:
+                proc.stdin.close()
+                proc.wait(timeout=15)
+
+
+def same(machine, snapshot):
+    check(machine.snapshot() == snapshot and machine.quiet(), "unrelated mutation")
+
+
+def removal(machine, initial):
+    check(machine.command("remove")["state"] == "empty", "incomplete removal")
+    same(machine, initial)
+
+
+def recovery(bundle):
+    with target.private(*bundle, drill.dependencies()) as machine:
+        machine.provision(binding())
+        initial = machine.view(SENTINEL)
+        for index, stage in enumerate(STAGES):
+            interrupt(machine, "walk", STAGES[:index+1])
+            check(machine.command("status")["state"] == stage, "unrecoverable state")
+            if stage != "installed":
+                machine.command("start", refuse=True)
+                check(machine.quiet(), "partial stack active")
+            check(machine.command("apply")["state"] == "installed", "resume")
+            check(machine.inventory(), "changed inventory")
+            after = machine.snapshot()
+            machine.command("apply")
+            same(machine, after)
+            interrupt(machine, "walk-remove", ["removing"])
+            machine.command("start", refuse=True)
+            removal(machine, initial)
+            print("Interrupted, resumed and removed", stage, flush=True)
+        for index in range(3):
+            interrupt(machine, "walk", STAGES[:index+1])
+            removal(machine, initial)
+        check(machine.view("out(snapshot())") == initial, "sentinel")
+        print("Reversed each incomplete milestone", flush=True)
+
+
+def conflicts(bundle):
+    with target.private(*bundle, drill.dependencies()) as machine:
+        machine.provision(binding())
+        initial = machine.view(SENTINEL)
+        machine.command("apply")
+        for mutation in ("root/'exchange/owner'", "root/'exchange/release/bin/recovery'",
+                         "root/'exchange/data/postgresql.conf'", "root/'exchange/journal/witness'"):
+            machine.view("p="+mutation+"\np.rename(root/'saved')\nout(True)")
+            before = machine.snapshot()
+            for action in ("start", "apply", "remove"):
+                machine.command(action, refuse=True)
+                same(machine, before)
+            machine.view("p="+mutation+"\n(root/'saved').rename(p)\nout(True)")
+        machine.view("p=root/'exchange/foreign'\np.write_bytes(os.urandom(8))\nout(True)")
+        before = machine.snapshot()
+        machine.command("remove", refuse=True)
+        same(machine, before)
+        machine.view("(root/'exchange/foreign').unlink()\nout(True)")
+        removal(machine, initial)
+
+
+def populated(machine, path):
+    initial = machine.view(SENTINEL)
+    machine.command("apply")
+    item = accept.transaction(machine, path)
+    prior = path.status()
+    observed = path.ledger()
+    machine.command("apply", refuse=True)
+    check(path.status()["revision"] == prior["revision"], "concurrent change")
+    path.stop()
+    before = machine.snapshot()
+    machine.command("apply")
+    same(machine, before)
+    plan, other = drill.target.provision(machine.target, machine.trust["digest"], binding())
+    for action in ("apply", "start", "remove"):
+        machine.command(action, plan=plan, keys=other, refuse=True)
+        same(machine, before)
+    path.open()
+    current = path.status()
+    for key in ("revision", "expires", "generation", "decisions", "receipts", "jobs", "path"):
+        check(prior[key] == current[key], "changed committed state " + key)
+    check(path.admit(item) == "known" and path.ledger() == observed, "duplicate")
+    path.stop()
+    identities = machine.identities()
+    removal(machine, initial)
+    return identities
+
+
+class Lifecycle(unittest.TestCase):
+    def test_interrupted(self):
+        recovery(self.bundle)
+
+    def test_conflicts(self):
+        conflicts(self.bundle)
+
+    def test_populated(self):
+        outcome = drill.acceptance(self.bundle, drill.sites.inputs(self.root), populated)
+        self.assertTrue(outcome["removed"])
+
+
+if __name__ == "__main__":
+    Lifecycle.root = Path(sys.argv.pop()).resolve(strict=True)
+    Lifecycle.bundle = drill.prepare()
+    unittest.main()
