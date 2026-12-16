@@ -1,0 +1,56 @@
+"""Assertions run beside the real Rust process and administration browser."""
+from test_administration import command
+from test_exchange import EVENT, READ, request, STATUS
+from scenarios import approval
+
+
+class Activation:
+    def test_activation(self):
+        self.assertEqual(self.observe()["state"], "disabled")
+        self.login(0)
+        self.assertEqual(self.screen("review", 0), self.observe())
+        draft = self.screen("draft", 0)
+        self.assertEqual(draft, self.observe())
+        self.assertEqual((draft["state"], draft["source"], draft["destination"]),
+                         ("draft", False, False))
+        self.login(1)
+        self.assertEqual(self.screen("review", 1), draft)
+        self.screen("disabled", 1, target="publish")
+        self.inactive()
+        first = self.decide("source", "grant")
+        self.assertTrue(first["source"])
+        self.assertFalse(first["destination"])
+        self.assertEqual(first["revision"], draft["revision"])
+        self.inactive()
+        both = self.decide("destination", "grant")
+        self.assertTrue(both["source"] and both["destination"])
+        self.assertEqual(both["state"], "draft")
+        self.denied(0, operation="publish", **approval(both))
+        self.assertEqual(self.observe(), both)
+        self.inactive()
+        self.assertEqual(self.screen("review", 1), both)
+        self.assertEqual(self.screen("publish", 1), self.observe())
+        self.assertEqual(self.observe()["state"], "active")
+        self.assertEqual(self.observe(self.q)["state"], "disabled")
+        self.assertEqual(self.journal(), (0, 0))
+
+    def inactive(self):
+        event = self.b.probe()
+        self.assertEqual(self.p.api("publisher", EVENT, event), (404, None))
+        self.assertEqual(self.p.api("recipient", READ, request(event)), (404, None))
+        self.assertEqual(self.journal(), (0, 0))
+
+    def test_foreign_relationship(self):
+        self.activate()
+        event = self.q.adapter.probe()
+        for field in ("tenant_id", "destination_id", "link_id", "route_id", "source_id", "purpose"):
+            with self.subTest(field=field):
+                wrong = self.b.probe()
+                wrong[field] = event[field] if field != "purpose" else "other"
+                result = self.p.api("publisher", EVENT, wrong)
+                self.assertIn(result[0], (404, 422))
+                self.assertIsNone(result[1])
+        self.assertEqual(self.p.api("recipient", READ, request(event)), (404, None))
+        self.assertEqual(self.p.api("publisher", STATUS+event["delivery_id"]), (404, None))
+        self.assertEqual(self.observe(self.q)["state"], "disabled")
+        self.assertEqual(self.journal(), (0, 0))

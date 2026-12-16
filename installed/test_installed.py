@@ -1,0 +1,33 @@
+"""Run on the isolated local builder with the pinned bare peer directory."""
+from pathlib import Path
+import re
+import subprocess
+import sys
+import unittest
+
+
+class Installed(unittest.TestCase):
+    def test_qualification(self):
+        runner = Path(__file__).with_name("run.py")
+        self.assertTrue(runner.is_file(), "missing installed peer qualification")
+        result = subprocess.run([sys.executable, "-IB", str(runner), str(self.peers)],
+                                capture_output=True, timeout=750)
+        if result.returncode:
+            # Permit only stage numbers. Never reflect arbitrary runtime output.
+            diagnostic = re.fullmatch(rb"Stopped at ([A-Za-z_]{1,32})(?: ([0-9]{1,4}))?\n",
+                                      result.stdout)
+            if diagnostic:
+                print(diagnostic.group(0).decode().rstrip())
+        self.assertEqual(result.returncode, 0)
+        self.assertTrue(result.stderr == b"", "unexpected diagnostics")
+        self.assertIsNotNone(re.fullmatch(
+            rb"Verified 6 migrated peers, 2 tenant bindings, 1 direct control, "
+            rb"1 administration site, ([2-9]|[1-9][0-9]+) installed cases and removal\.\n",
+            result.stdout), "incomplete installed evidence or unapproved output")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit("expected private bare peer directory")
+    Installed.peers = Path(sys.argv.pop()).resolve(strict=True)
+    unittest.main()
