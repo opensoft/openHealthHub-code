@@ -2,6 +2,10 @@
 from base64 import b64decode
 from contextlib import contextmanager
 import hmac
+from importlib.util import module_from_spec
+import os
+from zipfile import ZipFile
+from zipimport import zipimporter
 from pathlib import Path
 import sys
 from uuid import uuid4
@@ -11,7 +15,6 @@ sys.path[:0] = [str(HERE), str(HERE.parent/"recovery")]
 import build_release
 import seal
 import target
-from adapters import channel
 from rehearse import Runbook, receipt, sites
 from inputs import LOCK
 
@@ -19,9 +22,10 @@ check = target.check
 
 
 class Live(Runbook):
-    def __init__(self, peers, binding, operator):
+    def __init__(self, peers, binding, operator, frame=None):
         super().__init__(peers, binding, None)
         self.operator = operator
+        self.envelope = frame
         self.row = None
 
     def open(self):
@@ -61,7 +65,7 @@ class Live(Runbook):
                 return ""
             return hmac.digest(self.credential(role), value, "sha256").hex()
 
-        frame = channel.envelope(self.row, {"op": op, **fields}, actor, sign)
+        frame = self.envelope(self.row, {"op": op, **fields}, actor, sign)
         self.hub.stdin.write(seal.encode(frame)+b"\n")
         self.hub.stdin.flush()
         self.row = target.read(self.hub)
@@ -117,19 +121,31 @@ def peers_with_readers():
 
 
 def verify_adapters(files):
-    check(Path(channel.__file__).read_bytes() == files["adapters/channel.py"], "channel mismatch")
+    body = files["adapters/channel.py"]
+    check((HERE/"adapters/channel.py").read_bytes() == body, "channel mismatch")
     observer = sites.upload("observer.py")["observer.py"]
     check(b64decode(observer, validate=True) == files["adapters/observer.py"], "observer mismatch")
+    with os.fdopen(os.memfd_create("channel"), "w+b") as stream:
+        with ZipFile(stream, "w") as library:
+            library.writestr("channel.py", body)
+        stream.flush()
+        loader = zipimporter(f"/proc/self/fd/{stream.fileno()}")
+        spec = loader.find_spec("channel")
+        module = module_from_spec(spec)
+        loader.exec_module(module)
+        return module.envelope
 
 
 def acceptance(bundle, packages, exercise):
     data, trust, bootstrap = bundle
+    _, files = seal.verify(data, **trust)
+    frame = verify_adapters(files)
     with peers_with_readers() as active:
-        peers, bindings = sites.install(active, "ohh-012-"+uuid4().hex, packages, supervise=True)
+        peers, bindings = sites.install(active, "ohh-012-"+uuid4().hex, packages, supervise=True,
+                                        observer=files["adapters/observer.py"])
         with target.private(data, trust, bootstrap, dependencies()) as machine:
-            verify_adapters(machine.files)
             machine.provision(bindings[0])
-            path = Live(peers, bindings[0], machine)
+            path = Live(peers, bindings[0], machine, frame)
             try:
                 result = exercise(machine, path)
                 record = result if "manifest" in result else machine.identities()

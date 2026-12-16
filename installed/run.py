@@ -114,7 +114,7 @@ def send_all(sites, action, bodies):
         require(receive(site) is True)
 
 
-def install(active, label, packages, *, supervise=False):
+def install(active, label, packages, *, supervise=False, observer=None):
     pairs = agreements(active, label)
     files = upload(SITE, "inputs.py", "committed.py", "siteio.py", "observer.py", "fresh.py", "ended.py")
     if supervise:
@@ -127,8 +127,10 @@ def install(active, label, packages, *, supervise=False):
         pair["subscriber"] = f"BILLING-TEST-{n+1:06d}"
         for role, other in zip(ROLES, reversed(ROLES)):
             name = f"{label}-{n}-{role}"
-            proc = active[name] = launcher.launch(WEB, IMAGE, name, BENCH_PYTHON,
-                                                   files | packages[role], SITE)
+            payload = files | packages[role]
+            if observer is not None:
+                payload["observer.py"] = b64encode(observer).decode()
+            proc = active[name] = launcher.launch(WEB, IMAGE, name, BENCH_PYTHON, payload, SITE)
             sites.append(proc)
             launcher.send(proc, {"site": pair["names"][role], "peer": pair["names"][other],
                                       "role": role, "mapping_key": pair["mapping_key"], "cfg": pair["cfg"], "uid": pair["uid"], "patient": pair["patient"],

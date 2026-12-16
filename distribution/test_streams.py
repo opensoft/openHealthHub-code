@@ -18,7 +18,9 @@ class Streams(unittest.TestCase):
         def finish(_):
             client.stdin.close()
 
-        with patch.object(drill.sites.launcher, "cleanup", finish), \
+        with patch.object(drill.seal, "verify", return_value=({}, {"adapters/observer.py": b""})), \
+                patch.object(drill, "verify_adapters"), \
+                patch.object(drill.sites.launcher, "cleanup", finish), \
                 patch.object(drill.sites, "install", install), \
                 self.assertRaisesRegex(RuntimeError, "aborted before preparation"):
             drill.acceptance((b"", {}, b""), {}, None)
