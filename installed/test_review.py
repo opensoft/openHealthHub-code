@@ -29,6 +29,7 @@ class Review:
             results.append((first["diagnosis_count"], obsolete, current["diagnosis_count"],
                             self.versions(pair, 4)))
         self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0][3], {"retired": 2, "current": 2, "predecessors": 2})
         self.assertEqual(self.p.api("recipient", READ, request(event)), (404, None))
         self.assertEqual(self.p.api("recipient", READ, self.last_request), (404, None))
 

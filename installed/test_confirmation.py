@@ -36,6 +36,17 @@ class Confirmation(unittest.TestCase):
         for rows in ([], [self.record]*2):
             self.assertIs(self.valid(rows), False)
 
+    def test_versions_at_release(self):
+        self.assertTrue(hasattr(self.observer, "same_versions"), "release pointer comparison missing")
+        match = self.observer.same_versions
+        target = {"kind": "Encounter", "ref": "one", "version": 2}
+        other = {"kind": "Condition", "ref": "two", "version": 2}
+        self.assertTrue(match([target, other], [other, target]))
+        for actual in ([target], [target, target], [target, dict(other, version=1)],
+                       [target, dict(other, ref="other")], [target, other, other]):
+            self.assertFalse(match([target, other], actual))
+        self.assertFalse(match([], []))
+
     def test_scoped_projection(self):
         project = self.observer.opaque
         value = project("a"*64, "Condition", "SYN-reference")

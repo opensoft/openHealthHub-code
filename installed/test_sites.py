@@ -132,6 +132,17 @@ class Installation(unittest.TestCase):
         expected = {"test_atomic_final", "test_lost_reply", "test_y_unproven", "test_z_no_shortcut"}
         self.assertTrue(expected <= self.runner.CASES, "missing installed delivery cases")
 
+    def test_release_needs_fresh_proof(self):
+        with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
+                                        str(HERE.parent/"frappe_qualification"), *sys.path]):
+            control = importlib.import_module("control")
+        adapter = control.Adapter({"route_id": "bound"})
+        self.assertIs(adapter.call(op="release", id="unrelated"), False)
+        self.assertIsNone(adapter.call(op="read", id="unrelated", request_id="unknown"))
+        with patch.object(control, "rpc") as observer:
+            self.assertIs(adapter.call(op="release", id="bound"), False)
+            observer.assert_not_called()
+
     def test_review_operations(self):
         with patch.object(sys, "path", [str(HERE.parent/"tests"), str(HERE.parent/"participant"),
                                         str(HERE.parent/"frappe_qualification"), *sys.path]):
