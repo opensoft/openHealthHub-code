@@ -176,12 +176,35 @@ def overflow_map():
     return {fields[1].decode("ascii")+"_fsm": size} if size else {}
 
 
-def supervise(home, selection):
+def track_copies(expected, line, reply):
+    if reply["result"] != "ok":
+        return
+    operation = json.loads(json.loads(line)["payload"])["command"]["op"]
+    if operation == "backup":
+        expected["checkpoint"] = expected["witness"]
+    elif operation == "restore":
+        expected["restored"] = expected["checkpoint"]
+
+
+def witness():
+    query = "SELECT encode(sha256(body),'hex') FROM public.recovery WHERE singleton"
+    row = checked(PG/"psql", "-XAtq", "-h", SOCKET, "-d", "postgres", "-c", query)
+    require(re.fullmatch(rb"[a-f0-9]{64}\n", row), "storage")
+    return row.strip().decode("ascii")
+
+
+def supervise(home, selection, expected):
     with database(home, False), service(home, selection, False) as (proc, ready):
         seal.emit(ready)
         while line := sys.stdin.buffer.readline(MAX_FRAME):
             require(line.endswith(b"\n"), "protocol")
             proc.stdin.write(line)
             proc.stdin.flush()
-            seal.emit(read(proc))
+            reply = read(proc)
+            track_copies(expected, line, reply)
+            if reply["revision"] != ready["revision"]:
+                expected["witness"] = witness()
+            ready = reply
+            seal.emit(reply)
+        require(expected["witness"] == witness(), "storage")
         return overflow_map()

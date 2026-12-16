@@ -77,7 +77,7 @@ PROGRESS = (EMPTY, RESERVED, STAGED, INITIALIZED, INSTALLED)
 RESOURCE = ("journal", "data", "socket")
 RECORD = "owner"
 PENDING = "owner.next"
-JOURNAL = {"witness", "pending", "checkpoint", "checkpoint.staged", "restored"}
+JOURNAL = {"witness", "checkpoint", "restored"}
 PROTECTED = ("postgresql.conf", "postgresql.auto.conf", "pg_hba.conf", "pg_ident.conf",
              "PG_VERSION")
 
@@ -180,11 +180,14 @@ def owned(home, names):
 def private_store():
     state = HOME/"journal"
     names = {item.name for item in state.iterdir()}
-    allowed = JOURNAL | {name+".new" for name in JOURNAL}
-    require("witness" in names and names <= allowed, OCCUPIED)
-    for name in names:
-        require(size_of(state/name, 448 << 20), OCCUPIED)
+    require("witness" in names and names <= JOURNAL, OCCUPIED)
     owned(HOME/"socket", ())
+    evidence = {}
+    for name in names:
+        data = regular(state/name, service.MAX_FRAME)
+        require(data, OCCUPIED)
+        evidence[name] = seal.digest_of(data)
+    return evidence
 
 
 class Ownership:
@@ -360,12 +363,13 @@ def dispatch(action, owner, selection, files):
         require(phase == INSTALLED, OCCUPIED)
         marker = regular(HOME/RECORD)
         layout = database_layout()
-        observed = service.supervise(HOME, selection)
+        expected = private_store()
+        observed = service.supervise(HOME, selection, expected)
         confirm_layout(layout, observed)
         require(marker == regular(HOME/RECORD), OCCUPIED)
         intact(files)
         owned(HOME, {RECORD, RELEASE, *RESOURCE})
-        private_store()
+        require(private_store() == expected, OCCUPIED)
         owner.publish(INSTALLED)
     else:
         raise seal.Refusal("operation")
