@@ -137,8 +137,66 @@ def active_change(bundle, entry):
         same(machine, after)
 
 
+def interrupted_command(bundle):
+    with target.private(*bundle, drill.dependencies()) as machine:
+        scope = binding()
+        machine.provision(scope)
+        machine.command("apply")
+        marker = machine.snapshot()["exchange/owner"]
+        path = drill.Live([None]*6, scope, machine, drill.verify_adapters(machine.files))
+        path.open()
+        with path.hub as child:
+            machine.view("p=root/'exchange/journal/checkpoint.staged'\np.write_bytes(b'foreign')\nout(True)")
+            try:
+                path.status()
+            except AssertionError as exc:
+                check(str(exc) == "supervisor refusal ownership", "unexpected refusal")
+            else:
+                raise AssertionError("forwarded before journal validation")
+            check(target.stop_client(child, 35) == 1, "operator exit")
+        after = machine.snapshot()
+        check(after["exchange/owner"] == marker and
+              "exchange/journal/checkpoint.staged" in after, "modified foreign state")
+        machine.command("remove", refuse=True)
+        same(machine, after)
+
+
+def walk(machine, stages):
+    with subprocess.Popen(machine.argv(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as child:
+        try:
+            child.stdin.write(machine.packet("walk"))
+            child.stdin.flush()
+            for stage in stages:
+                frame = target.read(child)
+                check(frame["state"] == stage and frame.get("continue") is True, "missing prompt")
+                child.stdin.write(b"continue\n")
+                child.stdin.flush()
+            frame = target.read(child)
+            check(frame["state"] == "installed" and "continue" not in frame, "terminal reply")
+            check(target.stop_client(child, 15) == 0 and not child.stdout.read(), "walk exit")
+        finally:
+            if child.poll() is None:
+                target.stop_client(child, 15)
+
+
+def walk_completion(bundle):
+    with target.private(*bundle, drill.dependencies()) as machine:
+        initial = machine.view(SENTINEL)
+        used = set()
+        for resume in (False, True):
+            fresh_credentials(machine, used)
+            if resume:
+                interrupt(machine, "walk", STAGES[:2])
+            walk(machine, STAGES[2:] if resume else STAGES)
+            walk(machine, ())
+            removal(machine, initial)
+
+
 def conflicts(bundle):
     reject_mount(bundle)
+    interrupted_command(bundle)
+    walk_completion(bundle)
     for entry in ("data/base/other", "data/postgresql.conf", "journal/witness.new", "journal/checkpoint"):
         active_change(bundle, entry)
     with target.private(*bundle, drill.dependencies()) as machine:
