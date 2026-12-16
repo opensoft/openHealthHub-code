@@ -242,7 +242,9 @@ class Exchange:
                     self.assertIs(b.peer("disturb", fault="restore"), True)
             finally:
                 result = b.peer("end_review", packet=packet)
-        return None if fault == "offline" else result
+        if packet is None:
+            self.assertIsNone(result)
+        return result
 
     def read_packet(self, event, nonce, fault):
         if fault == "offline":

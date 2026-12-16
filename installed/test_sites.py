@@ -325,11 +325,16 @@ class Installation(unittest.TestCase):
         trial.p.api.side_effect = ConnectionRefusedError
         trial.b = Mock()
         trial.b.rpc.return_value = {"request_id": "once", "encounter_ref": "current"}
-        trial.b.peer.side_effect = [True, None]
+        trial.b.peer.return_value = None
         event = {"encounter_ref": "current", "delivery_id": "delivered", "route_id": "route",
                      "link_id": "current", "purpose": "billing"}
         self.assertIsNone(trial.review(0, 0, event, fault="offline"))
-        trial.b.peer.assert_called_with("end_review", packet=None)
+        trial.b.peer.assert_called_once_with("end_review", packet=None)
+        trial.b.peer.reset_mock()
+        trial.b.peer.return_value = {"diagnosis_count": 1}
+        with self.assertRaises(AssertionError):
+            trial.review(0, 0, event, fault="offline")
+        trial.b.peer.assert_called_once_with("end_review", packet=None)
 
     def test_callback_coverage(self):
         control = controller()
