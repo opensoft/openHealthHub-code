@@ -84,7 +84,7 @@ class Structure(unittest.TestCase):
                     if isinstance(n.value, (str, bytes)) and "[0-9]" in str(n.value)))
 
     def test_private_staging(self):
-        for source in ("approval.py", "site.py"):
+        for source in ("approval.py", "site.py", "fresh.py"):
             paths = [n.value for n in nodes(HERE/source, ast.Constant)
                      if isinstance(n.value, str) and n.value.startswith("/tmp/")]
             with self.subTest(source=source):

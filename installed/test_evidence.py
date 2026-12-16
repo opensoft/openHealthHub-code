@@ -28,6 +28,22 @@ class Evidence(unittest.TestCase):
         t.endpoint = Mock()
         self.sql = mocks["frappe"].db.sql
 
+    def test_missing_witness_is_site_local(self):
+        from tempfile import TemporaryDirectory
+        t = self.tx
+        with TemporaryDirectory() as site:
+            path = t.peer.path = Path(site) / "fixture.json"
+            t.peer.cfg = {"current_record": "initial"}
+            original = {"ehr_exchange": t.peer.cfg}
+            path.write_text(json.dumps(original))
+            t.disturb("verification")
+            target = Path(json.loads(path.read_text())["ehr_exchange"]["current_record"])
+            self.assertEqual(target.parent, path.parent)
+            self.assertFalse(target.exists() or target.is_symlink())
+            self.assertTrue(t.disturb("restore"))
+            self.assertEqual(json.loads(path.read_text()), original)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_persisted_edges(self):
         t = self.tx
         old, new = [(t.fingerprint(("Encounter", "visit", v)),
