@@ -244,6 +244,16 @@ def observation(tx, tasks, held):
         return rows
 
 
+def interrupt_change(tx, visit, kind):
+    if kind == "correction":
+        result = tx.sign(visit, correction=True)
+    else:
+        check(kind == "withdrawal")
+        result = tx.withdraw(visit, permitted=True)
+    check(result["change"]["type"] == kind)
+    return {"boundary": "after"}
+
+
 def handle(peer, data):
     action = data.pop("action")
     tx = peer.transactions
@@ -259,13 +269,7 @@ def handle(peer, data):
     if action == "confirm":
         return verify_receipt(tx, data["event"])
     if action == "crash_change":
-        if data["kind"] == "correction":
-            result = tx.sign(data["visit"], correction=True)
-        else:
-            check(data["kind"] == "withdrawal")
-            result = tx.withdraw(data["visit"], permitted=True)
-        check(result["change"]["type"] == data["kind"])
-        return {"boundary": "after"}
+        return interrupt_change(tx, data["visit"], data["kind"])
     if action == "absent":
         return absent(tx, **data)
     if action == "observe":
