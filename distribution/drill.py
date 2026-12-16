@@ -124,8 +124,8 @@ def acceptance(bundle, packages, exercise):
             machine.provision(bindings[0])
             path = Live(peers, bindings[0], machine)
             try:
-                exercise(machine, path)
-                record = machine.identities()
+                result = exercise(machine, path)
+                record = result if "manifest" in result else machine.identities()
             finally:
                 path.stop()
     check(all(proc.returncode == 0 for proc in active.values()), "peer cleanup")
