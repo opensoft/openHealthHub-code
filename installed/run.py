@@ -28,6 +28,16 @@ ASSIGNMENTS = dict.fromkeys(CASES, 0)
 ASSIGNMENTS.update(dict.fromkeys(("test_za_stop_destination", "test_zb_stop_source",
                                   "test_zc_after_observation", "test_zz_historical"), 1))
 CASES = set(ASSIGNMENTS)
+# Never schedule on a pair again after leaving work held or ending its
+# link. Each run starts with new sites, new keys and an empty outbox.
+RUNS = (
+    ("test_activation", "test_active_foreign", "test_after_response",
+     "test_x_missing_predecessor", "test_za_stop_destination"),
+    ("test_current_eligibility", "test_current_facts", "test_foreign_relationship",
+     "test_y_unproven", "test_zb_stop_source"),
+    ("test_grant_ends", "test_outage", "test_z_no_shortcut", "test_zc_after_observation"),
+    ("test_atomic_final", "test_lost_reply", "test_stopped_read", "test_zz_historical"),
+)
 ROLES = ("chart", "practice")
 WEB = [*launcher.WEB, "--network=none"]
 GATE = b64encode(launcher.gate().encode()).decode()
@@ -257,7 +267,7 @@ class Handoff:
         raise ValueError("unknown handoff")
 
 
-def relay(hub, admin, client, name, bindings, sites):
+def relay(hub, admin, client, name, bindings, sites, cases):
     require(receive(admin, 240) == "installed")
     launcher.send(hub, "installed")
     assignment = Assignments()
@@ -269,7 +279,7 @@ def relay(hub, admin, client, name, bindings, sites):
             break
         if "case" in request:
             case = request["case"]
-            require(case in CASES and case not in passed)
+            require(case in cases and case not in passed)
             if request["ok"] is not True:
                 raise Failure(*location(request["where"]))
             assignment.finish(case)
@@ -283,6 +293,7 @@ def relay(hub, admin, client, name, bindings, sites):
         elif set(request) == {"bindings"}:
             require(not handoff.frames and not handoff.reads)
             case = request["bindings"]
+            require(case in cases)
             if assignment.begin(case) == 1:
                 handoff = Handoff(sites[2:4]+sites[:2]+sites[4:])
                 launcher.send(hub, [bindings[1], bindings[0], bindings[2]])
@@ -295,7 +306,8 @@ def relay(hub, admin, client, name, bindings, sites):
     browser.observe(name)
     require(browser.browser_request(client, {"browser": "reset"}, name) == {})
     result = request["results"]
-    require(result == dict(count=count(passed), passed=passed, failed=[]))
+    require(passed == sorted(cases))
+    require(result == dict(count=len(cases), passed=passed, failed=[]))
     return passed
 
 
@@ -321,12 +333,13 @@ def prepare():
     return image
 
 
-def qualify(active, label, sites, bindings, image):
+def qualify(active, label, sites, bindings, image, cases):
     require(len(sites) == 6 and all(site.poll() is None for site in sites))
     tests = launcher.upload([launcher.HERE/name for name in
                              ("controller.py", "scenarios.py", "inspection.py")])
     tests.update(upload("test_activation.py", "test_delivery.py", "test_review.py", "control.py", "handoff.py",
                         "test_withdrawal.py", "observer.py"))
+    tests["cases.json"] = b64encode(json.dumps(cases).encode()).decode()
     tests["screen_cases.py"] = b64encode(browser.browser_files()[0]).decode()
     participant = upload("client.py", "session.py", "transport.py", folder=CODE/"participant")
     tests.update({"participant/"+key: val for key, val in participant.items()})
@@ -344,20 +357,23 @@ def qualify(active, label, sites, bindings, image):
                                                launcher.IMAGE, web, "env/bin/python", files, "site.py")
         name = label+"-browser"
         client = browser.browser(active, name, cid, driver, profile, browser.browser_files()[1])
-        return relay(hub, admin, client, name, bindings, sites)
+        return relay(hub, admin, client, name, bindings, sites, cases)
 
 
 def main(peers):
-    label = "ohh-010-"+uuid4().hex
+    count([name for cases in RUNS for name in cases])
     packages = inputs(peers)
     image = prepare()
     verify_abandonment(launcher, WEB, GATE)
-    with pool() as active:
-        sites, bindings = install(active, label, packages)
-        passed = qualify(active, label, sites, bindings, image)
-    require(all(p.returncode == 0 for p in active.values()))
-    print("Verified 6 migrated peers, 2 tenant bindings, 1 direct control, "
-          f"1 administration site, {count(passed)} installed cases and removal.")
+    passed = []
+    for cases in RUNS:
+        label = "ohh-010-"+uuid4().hex
+        with pool() as active:
+            sites, bindings = install(active, label, packages)
+            passed.extend(qualify(active, label, sites, bindings, image, cases))
+        require(all(p.returncode == 0 for p in active.values()))
+    print(f"Verified {len(RUNS)} independent runs, each with 6 migrated peers, 2 tenant bindings, "
+          f"1 direct control and 1 administration site. {count(passed)} installed cases and removal.")
 
 
 if __name__ == "__main__":

@@ -71,10 +71,10 @@ class Installation(unittest.TestCase):
         trial = module.Installed("test_qualification")
         trial.peers = HERE
         for status, line in ((1, "Stopped at syntheticprivate 157"),
-                             (0, "Verified 6 migrated peers, 2 tenant bindings, 1 direct control, "
-                                 "1 administration site, 2 installed cases and removal."),
-                             (0, "Verified 6 migrated peers, 2 tenant bindings, 1 direct control, "
-                                 "1 administration site, 99 installed cases and removal.")):
+                             (0, "Verified 4 independent runs, each with 6 migrated peers, 2 tenant bindings, "
+                                 "1 direct control and 1 administration site. 2 installed cases and removal."),
+                             (0, "Verified 4 independent runs, each with 6 migrated peers, 2 tenant bindings, "
+                                 "1 direct control and 1 administration site. 99 installed cases and removal.")):
             stub = SimpleNamespace(returncode=status, stdout=(line+"\n").encode(), stderr=b"")
             output = io.StringIO()
             with self.subTest(status=status, line=line), redirect_stdout(output):
@@ -348,6 +348,57 @@ class Installation(unittest.TestCase):
                 self.assertIsNone(adapter.call("dispatch", "one"))
                 self.assertEqual(decisions, [side])
                 send.assert_not_called()
+
+    def test_no_schedule_after_pending(self):
+        terminal = {"test_x_missing_predecessor", "test_y_unproven", "test_z_no_shortcut",
+                    "test_za_stop_destination", "test_zb_stop_source", "test_zc_after_observation",
+                    "test_zz_historical"}
+        runs = getattr(self.runner, "RUNS", [self.runner.CASES])
+        complete = []
+        for cases in runs:
+            sealed = set()
+            for case in sorted(cases):
+                tenant = self.runner.ASSIGNMENTS[case]
+                self.assertNotIn(tenant, sealed, "scheduler reuse after pending work")
+                if case in terminal:
+                    sealed.add(tenant)
+                complete.append(case)
+        self.assertCountEqual(complete, self.runner.CASES)
+
+    def test_one_approved_run_per_group(self):
+        from unittest.mock import Mock
+        r = self.runner
+        output = "Verified 4 independent runs, each with 6 migrated peers, 2 tenant bindings, " \
+                 "1 direct control and 1 administration site. 18 installed cases and removal."
+        prepared = Mock()
+        with patch.object(r, "prepare", return_value=prepared), patch.object(r, "inputs"), \
+             patch.object(r, "verify_abandonment"), patch.object(r, "install", return_value=([], [])), \
+             patch.object(r, "qualify", side_effect=lambda *args: sorted(args[-1]) if
+                          isinstance(args[-1], tuple) else sorted(r.CASES)) as qualify, \
+             patch("builtins.print") as emit:
+            r.main(HERE)
+        self.assertEqual(qualify.call_count, 4)
+        self.assertEqual([call.args[-1] for call in qualify.call_args_list], list(r.RUNS))
+        self.assertTrue(all(call.args[-2] is prepared for call in qualify.call_args_list))
+        emit.assert_called_once_with(output)
+
+    def test_stopped_worker_diagnostic(self):
+        from concurrent.futures import Future
+        from unittest.mock import Mock
+        import queue
+        modules = {key: Mock() for key in ("frappe", "frappe.app", "fixture", "requests",
+                                           "werkzeug", "werkzeug.serving")}
+        modules["werkzeug.serving"].WSGIRequestHandler = object
+        with patch.dict(sys.modules, modules):
+            endpoint = importlib.import_module("siteio").Endpoint
+            worker = Mock(future=None)
+            worker.route = Mock()
+            worker.route.get.side_effect = queue.Empty()
+            stopped = Future()
+            stopped.set_exception(InterruptedError())
+            worker.work.submit.return_value = stopped
+            with self.assertRaises(InterruptedError):
+                endpoint.start(worker, lambda: None)
 
     def test_interrupted_runtime(self):
         self.assertTrue(callable(getattr(self.runner, "interruption", None)),

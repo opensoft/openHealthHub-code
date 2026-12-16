@@ -109,7 +109,12 @@ class Endpoint:
     def start(self, worker):
         check(self.future is None and self.route.empty())
         self.future = self.work.submit(worker)
-        self.packet, self.reply = self.route.get(timeout=5)
+        try:
+            self.packet, self.reply = self.route.get(timeout=5)
+        except queue.Empty:
+            if self.future.done():
+                self.future.result()
+            raise
         return self.packet
 
     def finish(self, answer):

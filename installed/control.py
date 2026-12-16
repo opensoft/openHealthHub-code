@@ -151,4 +151,9 @@ class Installed(Activation, Delivery, Review, Withdrawal, Exchange, unittest.Tes
 
 
 if __name__ == "__main__":
+    selected = json.loads((HERE/"cases.json").read_text())
+    loader = unittest.defaultTestLoader
+    if not selected or not set(selected) <= set(loader.getTestCaseNames(Installed)):
+        raise ValueError("unrecognized case")
+    loader.testNamePatterns = ["*."+name for name in selected]
     controller.main(Installed)

@@ -11,7 +11,7 @@ class Installed(unittest.TestCase):
         runner = Path(__file__).with_name("run.py")
         self.assertTrue(runner.is_file(), "missing installed peer qualification")
         result = subprocess.run([sys.executable, "-IB", str(runner), str(self.peers)],
-                                capture_output=True, timeout=750)
+                                capture_output=True, timeout=4*750)
         if result.returncode:
             # Permit only stage numbers. Never reflect arbitrary runtime output.
             diagnostic = re.fullmatch(rb"Stopped at ([A-Za-z_]{1,32})(?: ([0-9]{1,4}))?\n",
@@ -24,8 +24,8 @@ class Installed(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertTrue(result.stderr == b"", "unexpected diagnostics")
         self.assertIsNotNone(re.fullmatch(
-            rb"Verified 6 migrated peers, 2 tenant bindings, 1 direct control, "
-            rb"1 administration site, 18 installed cases and removal\.\n",
+            rb"Verified 4 independent runs, each with 6 migrated peers, 2 tenant bindings, "
+            rb"1 direct control and 1 administration site\. 18 installed cases and removal\.\n",
             result.stdout), "incomplete installed evidence or unapproved output")
 
 
