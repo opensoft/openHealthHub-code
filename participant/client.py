@@ -58,9 +58,24 @@ def keyboard(end, limit=64):
             line.extend(part)
 
 
-def terminal(fd):
+def channels(count, end):
+    """Consume the launcher's fixed header before the tag or keyboard is available."""
+    if len(sys.argv) != 1:
+        raise EOFError
+    handles = []
+    for _ in range(count):
+        raw = b"".join(read(0, end, 1) for _ in range(4))
+        handle = int.from_bytes(raw, "big", signed=True)
+        if handle < 3 or handle in handles:
+            raise EOFError
+        handles.append(handle)
+    return handles
+
+
+def terminal():
     confine()
     end = time.monotonic() + LIMIT
+    fd, = channels(1, end)
     tag = keyboard(end)
     send(fd, tag)
     if read(fd, end) != b"bound":
@@ -77,6 +92,6 @@ def terminal(fd):
 
 if __name__ == "__main__":
     try:
-        terminal(int(sys.argv[1]))
+        terminal()
     except (EOFError, OSError):
         sys.exit(0)

@@ -82,6 +82,40 @@ class Participant(unittest.TestCase):
             self.assertIn("revision=1", view)
             self.assertIn("grant", view)
 
+    def test_private_channels_outside_command_line(self):
+        terminal = self.client()
+        for child, script in zip(terminal.processes, ("client.py", "session.py"), strict=True):
+            command = (Path("/proc") / str(child.pid) / "cmdline").read_bytes()
+            self.assertEqual(command.split(b"\0")[2:], [bytes(HERE / script), b""])
+        self.assertIn("disabled", terminal.ask("review"))
+
+    def test_refuse_command_line_channel(self):
+        import socket
+        import subprocess
+        child, observer = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        with observer:
+            observer.shutdown(socket.SHUT_WR)
+            with child:
+                handle = child.fileno()
+                result = subprocess.run(
+                    [sys.executable, "-IBu", str(HERE / "client.py"), str(handle)],
+                    input=b"invalid\n", capture_output=True, pass_fds=(handle,),
+                    timeout=3, env={})
+            observer.settimeout(1)
+            self.assertEqual(observer.recv(64), b"")
+            self.assertEqual(result.stdout + result.stderr, b"")
+
+    def test_reject_invalid_channel_header(self):
+        import subprocess
+        for script, handles in (("client.py", [1]), ("session.py", [3, 3]),
+                                ("client.py", [0xffffffff]), ("session.py", [])):
+            data = b"".join(n.to_bytes(4, "big") for n in handles)
+            result = subprocess.run([sys.executable, "-IBu", str(HERE / script)],
+                                    input=data + b"tag\n", capture_output=True,
+                                    timeout=3, env={})
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(result.stdout + result.stderr, b"")
+
     def test_process_boundaries(self):
         a, b = self.client(), self.client("destination")
         self.assertEqual(len({p.pid for p in [*a.processes, *b.processes]}), 4)
@@ -646,9 +680,10 @@ class Participant(unittest.TestCase):
                 return next(chunks)
 
         chunks = iter((b"{}", b""))
+        peer = Late()
         with patch.object(self.transport.time, "monotonic", side_effect=[1, 2, 6]):
             with self.assertRaises(TimeoutError):
-                self.transport.receive(Late(), 5)
+                self.transport.receive(peer, 5)
 
     def test_terminal_journal_refusal(self):
         self.ok("approver", "publish", self.grant_both())

@@ -67,6 +67,19 @@ class Launcher(unittest.TestCase):
         self.assertTrue(any(arg.startswith("label=ohh.009=") for arg in check))
         self.assertEqual(remove, ["docker", "rm", cid])
 
+    def test_timeout_assertions_isolate_one_call(self):
+        import ast
+        tree = ast.parse((HERE / "test_participant.py").read_text())
+        checks = []
+        for block in (node for node in ast.walk(tree) if isinstance(node, ast.With)):
+            context = block.items[0].context_expr
+            if ast.unparse(context) == "self.assertRaises(TimeoutError)":
+                calls = [node for node in ast.walk(block.body[0]) if isinstance(node, ast.Call)]
+                self.assertEqual(len(block.body), 1)
+                self.assertEqual(len(calls), 1, f"ambiguous timeout at line {block.lineno}")
+                checks.append(ast.unparse(calls[0].func))
+        self.assertIn("self.transport.receive", checks)
+
     def test_source_hygiene(self):
         import ast
         for filename in self.runner.SOURCES | {"run.py"}:

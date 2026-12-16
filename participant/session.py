@@ -6,7 +6,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from client import confine, read, send, keyboard, LIMIT
+from client import channels, confine, read, send, keyboard, LIMIT
 
 
 class Decision:
@@ -62,9 +62,10 @@ class Decision:
         return "No change. Type review."
 
 
-def serve(channel, transport):
+def serve():
     confine()
     end = time.monotonic()+LIMIT
+    channel, transport = channels(2, end)
     tag = keyboard(end)
     context = keyboard(end, 96).decode("ascii")
     if context.split()[-1] not in ("source", "destination"):
@@ -81,6 +82,6 @@ def serve(channel, transport):
 
 if __name__ == "__main__":
     try:
-        serve(*map(int, sys.argv[1:]))
+        serve()
     except (EOFError, OSError):
         sys.exit(0)

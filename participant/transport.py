@@ -245,12 +245,14 @@ class Control:
                 return
 
 
-def child(name, handles, initial, stack):
-    args = [sys.executable, "-IBu", str(HERE / name), *map(str, handles)]
+def child(name, sockets, initial, stack):
+    handles = tuple(sock.fileno() for sock in sockets)
+    header = b"".join(fd.to_bytes(4, "big", signed=True) for fd in handles)
+    args = [sys.executable, "-IBu", str(HERE / name)]
     proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, pass_fds=handles, env={}, bufsize=0)
     stack.callback(stop, proc)
-    send(proc.stdin.fileno(), initial)
+    send(proc.stdin.fileno(), header + initial)
     return proc
 
 
@@ -283,8 +285,8 @@ class Terminal:
             stack.callback(thread.join, 6)
             initial = tag + b"\n"
             details = initial + f"{provision.title} {side}\n".encode()
-            adapter = child("session.py", (back.fileno(), gateway.fileno()), details, stack)
-            self.process = child("client.py", (front.fileno(),), initial, stack)
+            adapter = child("session.py", (back, gateway), details, stack)
+            self.process = child("client.py", (front,), initial, stack)
             self.processes = (self.process, adapter)
             if not self.answer().startswith("Ready."):
                 raise ValueError("binding")

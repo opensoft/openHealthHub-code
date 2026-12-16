@@ -14,6 +14,9 @@ from frappe_qualification.run import HUB, removed
 
 SOURCES = {"client.py", "session.py", "transport.py", "test_participant.py"}
 CASES = {
+    "test_reject_invalid_channel_header",
+    "test_refuse_command_line_channel",
+    "test_private_channels_outside_command_line",
     "test_lost_reply_with_diagnostic",
     "test_diagnostic_output_is_rejected",
     "test_superseded_observations",
