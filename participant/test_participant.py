@@ -85,12 +85,22 @@ class Participant(unittest.TestCase):
     def test_process_boundaries(self):
         a, b = self.client(), self.client("destination")
         self.assertEqual(len({p.pid for p in [*a.processes, *b.processes]}), 4)
+        sockets = set()
         for proc in [*a.processes, *b.processes]:
             path = Path("/proc") / str(proc.pid)
             status = (path / "status").read_text()
             self.assertIn("NoNewPrivs:\t1", status)
             self.assertRegex(status, r"Seccomp_filters:\s+[2-9]")
-            self.assertLessEqual(len(list((path / "fd").iterdir())), 5)
+            descriptors = {int(p.name): str(p.readlink()) for p in (path / "fd").iterdir()}
+            for n in range(3):
+                self.assertTrue(descriptors.pop(n).startswith("pipe:["))
+            extra = set(descriptors.values())
+            self.assertEqual(len(extra), len(descriptors))
+            expected = 1 if proc in (a.process, b.process) else 2
+            self.assertEqual(len(extra), expected)
+            self.assertTrue(all(s.startswith("socket:[") for s in extra))
+            self.assertTrue(sockets.isdisjoint(extra))
+            sockets.update(extra)
             self.assertNotIn(b"key", (path / "cmdline").read_bytes())
             self.assertEqual((path / "environ").read_bytes(), b"")
         self.assertIn("disabled", b.ask("review"))
@@ -722,6 +732,41 @@ for probe in [lambda: open('/etc/hosts'), lambda: socket.socket(),
         del c
         gc.collect()
         self.assertIsNone(ref())
+
+
+    def test_lost_reply_with_diagnostic(self):
+        from contextlib import redirect_stderr
+        from io import BytesIO, StringIO
+        self.ok("approver", "publish", self.grant_both())
+        c = self.client()
+        token = self.prompt(c, "revoke")
+        original = self.transport.send
+        sink = StringIO()
+
+        def interrupt(fd, data):
+            if data == b"confirmed revoke":
+                raise BrokenPipeError
+            original(fd, data)
+
+        error_pipe = c.processes[1].stderr
+        with error_pipe, patch.object(c.processes[1], "stderr", BytesIO(b"PRIVATE_MARKER")), \
+                patch.object(self.transport, "send", side_effect=interrupt), redirect_stderr(sink):
+            answer = c.ask(token)
+        self.assertIn("unknown", answer)
+        self.assertIn("operator", answer)
+        self.assertTrue(sink.getvalue())
+        self.assertNotIn("PRIVATE_MARKER", sink.getvalue() + answer)
+        self.assertEqual(self.ok()["state"], "paused")
+
+    def test_diagnostic_output_is_rejected(self):
+        import subprocess
+        child = subprocess.Popen([sys.executable, "-IB", "-c",
+                                 "import sys;sys.stderr.write('PRIVATE_MARKER')"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, env={})
+        with self.assertRaisesRegex(RuntimeError, "^participant diagnostics$"):
+            self.transport.stop(child)
+        self.assertEqual(child.returncode, 0)
 
 class Results(unittest.TestResult):
     """Keep exception strings, secrets and response contents out of output."""
