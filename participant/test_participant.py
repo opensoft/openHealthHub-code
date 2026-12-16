@@ -12,7 +12,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), "/tests"]
 from test_administration import command, FIELDS, submit_as
-from test_exchange import Boundary, CAPS, EVENT, RECEIPT, READ, proof, request
+from test_exchange import Boundary, CAPS, EVENT, RECEIPT, READ, STATUS, proof, request
 from pilot import Pilot
 
 
@@ -44,10 +44,17 @@ class Participant(unittest.TestCase):
     def prompt(self, c, action):
         view = c.ask("review")
         self.assertIn("revision=", view)
-        return self.choose(c, action)
+        confirmation = self.choose(c, action)
+        msg = self.last_prompt
+        self.assertIn(view.split(" | ")[0], msg)
+        self.assertIn(re.search(r"revision=\d+", view).group(), msg)
+        impact = ("Independent approval" if action == "grant" else
+                  "Pauses" if " | active " in view else "Removes")
+        self.assertIn(impact, msg)
+        return confirmation
 
     def choose(self, c, action):
-        msg = c.ask(action)
+        self.last_prompt = msg = c.ask(action)
         self.assertIn(action, msg)
         challenge = re.search(r"confirm [a-f0-9]{12}\Z", msg)
         self.assertIsNotNone(challenge)
@@ -65,6 +72,7 @@ class Participant(unittest.TestCase):
             for field in (s, tenant, route, "disabled", "revision=0", "no draft",
                           "source=no", "destination=no"):
                 self.assertIn(field, view)
+            self.assertTrue(view.startswith(f"Tenant {tenant} Route {route} {s} | "))
             self.assertNotIn("grant", view)
             self.assertNotIn("confirm ", c.ask("grant"))
             self.assertNotIn(p.adapter.binding["tenant_id"], view)
@@ -195,11 +203,31 @@ class Participant(unittest.TestCase):
             self.assertEqual(command(p, "editor", "publish", both)[0], 404)
             self.assertEqual(self.ok("approver", "publish", both, p)["state"], "active")
 
+    def race(self, snapshot):
+        from threading import Barrier
+        gate = Barrier(2, timeout=4)
+        original = self.transport.exchange
+        observed = []
+
+        def aligned(context, port, body, deadline):
+            observed.append((body["revision"], body["digest"]))
+            gate.wait()
+            return original(context, port, body, deadline)
+
+        def approval(operation):
+            observed.append((snapshot["revision"], snapshot["digest"]))
+            gate.wait()
+            return command(self.p, "approver", operation, snapshot)
+
+        self.addCleanup(self.assertEqual, observed, [(snapshot["revision"], snapshot["digest"])]*2)
+        return patch.object(self.transport, "exchange", side_effect=aligned), approval
+
     def test_concurrent_grants(self):
         original = self.draft()
         clients = [self.client(), self.client("destination")]
         tokens = [self.prompt(c, "grant") for c in clients]
-        with ThreadPoolExecutor(2) as pool:
+        sync, _ = self.race(original)
+        with sync, ThreadPoolExecutor(2) as pool:
             answers = list(pool.map(lambda pair: pair[0].ask(pair[1]), zip(clients, tokens)))
         self.assertEqual(sum("confirmed grant" in a for a in answers), 1)
         self.assertEqual(sum("refused" in a for a in answers), 1)
@@ -252,9 +280,10 @@ class Participant(unittest.TestCase):
         self.assertIn("confirmed grant", c.ask(self.prompt(c, "grant")))
         snap = self.ok()
         token = self.prompt(c, "revoke")
-        with ThreadPoolExecutor(2) as pool:
+        sync, approval = self.race(snap)
+        with sync, ThreadPoolExecutor(2) as pool:
             send = pool.submit(c.ask, token)
-            status, _ = command(self.p, "approver", "publish", snap)
+            status, _ = approval("publish")
             answer = send.result()
         self.assertEqual(self.ok()["revision"], snap["revision"]+1)
         if status == 200:
@@ -308,12 +337,19 @@ class Participant(unittest.TestCase):
         with patch.object(b, "call", deny):
             self.assertEqual(self.p.api("publisher", EVENT, e)[0], 404)
         self.assertEqual(len(checks), 3)
+        key = e["delivery_id"]
+        self.assertEqual(self.p.api("publisher", STATUS+key)[1]["state"], "queued")
         c = self.client()
         self.assertIn("confirmed revoke", c.ask(self.prompt(c, "revoke")))
         for snap in (active, self.ok()):
             status, _ = command(self.p, "operator", "retry", snap, delivery_id=e["delivery_id"])
             self.assertEqual(status, 404)
         self.assertEqual(b.dispatches, 0)
+        self.assertIn("confirmed grant", c.ask(self.prompt(c, "grant")))
+        resumed = self.ok("approver", "resume", self.ok())
+        self.assertEqual(command(self.p, "operator", "retry", resumed, delivery_id=key)[0], 200)
+        self.assertEqual(set(b.acks), {key})
+        self.assertEqual(b.dispatches, 1)
 
     def test_unsafe_policy(self):
         base = dict(state="draft", revision=1, source=False, destination=False, digest="1"*64)
@@ -471,13 +507,224 @@ class Participant(unittest.TestCase):
         snap = self.ok("operator", "pause")
         c = self.client()
         token = self.prompt(c, "revoke")
-        with ThreadPoolExecutor(2) as pool:
+        sync, approval = self.race(snap)
+        with sync, ThreadPoolExecutor(2) as pool:
             choice = pool.submit(c.ask, token)
-            status, _ = command(self.p, "approver", "resume", snap)
+            status, _ = approval("resume")
             result = choice.result()
         self.assertEqual(self.ok()["revision"], snap["revision"] + 1)
         self.assertEqual(status == 200, "refused" in result)
         self.assertEqual(status == 404, "confirmed revoke" in result)
+
+    def test_bootstrap_assignment(self):
+        clients = self.p.clients
+        swapped = {"publisher": clients["recipient"], "recipient": clients["publisher"]}
+        before = self.ok()
+        for replacements in (swapped, {"publisher": clients["editor"]}):
+            with patch.dict(clients, replacements):
+                with self.assertRaises(ValueError):
+                    self.transport.Provision(self.p, "East", "Path")
+        with patch.object(self.p, "control_port", self.p.port):
+            with self.assertRaises(ValueError):
+                self.transport.Provision(self.p, "East", "Path")
+        self.assertEqual(self.ok(), before)
+        self.assertEqual(len(self.ok("auditor", "audit")), 2)
+
+    def test_both_long_aliases(self):
+        tenant, route = "T"*24, "R"*24
+        provision = self.transport.Provision(self.p, tenant, route)
+        clients = [self.client(side, provision) for side in ("source", "destination")]
+        for phase in ("disabled", "draft"):
+            if phase == "draft":
+                self.draft()
+            for client, side in zip(clients, ("source", "destination")):
+                self.assertIn(f"Tenant {tenant} Route {route} {side}", client.ask("review"))
+
+    def test_local_reply_loss(self):
+        self.ok("approver", "publish", self.grant_both())
+        c = self.client()
+        token = self.prompt(c, "revoke")
+        original = self.transport.send
+
+        def drop(fd, data):
+            if data == b"confirmed revoke":
+                raise BrokenPipeError
+            original(fd, data)
+
+        with patch.object(self.transport, "send", side_effect=drop):
+            outcome = c.ask(token)
+        self.assertIn("unknown", outcome)
+        self.assertIn("operator", outcome)
+        self.assertEqual(self.ok()["state"], "paused")
+        self.assertIn("paused", self.client().ask("review"))
+        self.assertEqual(sum(r["operation"] == "revoke" for r in self.ok("auditor", "audit")), 1)
+
+    def test_idle_expiry(self):
+        self.ok("approver", "publish", self.grant_both())
+        self.a.expires = time.monotonic()+2
+        c = self.client()
+        token = self.prompt(c, "revoke")
+        time.sleep(max(0, self.a.expires-time.monotonic())+.1)
+        result = c.ask(token)
+        self.assertIn("expired", result)
+        self.assertIn("operator", result)
+        self.assertEqual(self.ok()["state"], "active")
+
+    def test_bad_encoding_cancels(self):
+        before = self.draft()
+        c = self.client()
+        for invalid in ("\U0001f600"*300, "\ud800", None):
+            token = self.prompt(c, "grant")
+            self.assertNotIn("confirmed", c.ask(invalid))
+            self.assertNotIn("confirmed", c.ask(token))
+        self.assertEqual(self.ok(), before)
+
+    def test_close_during_launch(self):
+        from threading import Event
+        started, release = Event(), Event()
+        original = self.transport.Terminal
+        created = []
+
+        def start(*args):
+            obj = original(*args)
+            created.append(obj)
+            started.set()
+            release.wait(5)
+            return obj
+
+        with patch.object(self.transport, "Terminal", side_effect=start), ThreadPoolExecutor(2) as pool:
+            future = pool.submit(self.a.launch, "source")
+            self.assertTrue(started.wait(4))
+            self.a.close()
+            release.set()
+            try:
+                future.result(timeout=5)
+            except ValueError:
+                pass
+            self.addCleanup(created[0].close)
+            self.assertTrue(all(p.poll() is not None for p in created[0].processes))
+
+    def test_two_tenant_effects(self):
+        other = self.start()
+        south = self.transport.Provision(other, "South", "Inlet")
+        self.ok("approver", "publish", self.grant_both())
+        north = self.ok()
+        self.draft(other)
+        a, b = self.client("source", south), self.client("destination", south)
+        first, second = self.prompt(a, "grant"), self.prompt(b, "grant")
+        self.assertIn("confirmed", a.ask(first))
+        self.assertIn("refused", b.ask(second))
+        self.assertIn("confirmed", b.ask(self.prompt(b, "grant")))
+        self.ok("approver", "publish", self.ok(p=other), other)
+        self.assertIn("confirmed revoke", b.ask(self.prompt(b, "revoke")))
+        self.assertEqual(self.ok(p=other)["state"], "paused")
+        self.assertEqual(other.api("publisher", EVENT, other.adapter.event())[0], 404)
+        self.assertEqual(self.ok(), north)
+        self.assertEqual(self.p.api("publisher", EVENT, self.p.adapter.event())[0], 202)
+        self.assertEqual((self.p.adapter.dispatches, other.adapter.dispatches), (1, 0))
+        for p, count in ((self.p, 0), (other, 1)):
+            rows = self.ok("auditor", "audit", p=p)
+            self.assertEqual(sum(r["operation"] == "revoke" for r in rows), count)
+            self.assertEqual(sum(r["operation"] == "grant" and r["outcome"] == "denied"
+                                 for r in rows), count)
+
+
+    def test_late_complete_response(self):
+        class Late:
+            def settimeout(self, _):
+                pass
+
+            def recv(self, _):
+                return next(chunks)
+
+        chunks = iter((b"{}", b""))
+        with patch.object(self.transport.time, "monotonic", side_effect=[1, 2, 6]):
+            with self.assertRaises(TimeoutError):
+                self.transport.receive(Late(), 5)
+
+    def test_terminal_journal_refusal(self):
+        self.ok("approver", "publish", self.grant_both())
+        c = self.client()
+        token = self.prompt(c, "revoke")
+        count = len(self.ok("auditor", "audit")) + 1
+        for _ in range(63-count):
+            self.ok()
+        answer = c.ask(token)
+        self.assertIn("refused", answer)
+        self.assertIn("operator", answer)
+        last = self.ok("auditor", "audit")[-1]
+        self.assertEqual((last["operation"], last["outcome"]), ("revoke", "denied"))
+
+    def test_kernel_denies_side_channels(self):
+        import subprocess
+        probe = """
+import socket,os,sys
+sys.path.insert(0,"/tmp/subject")
+from client import confine
+confine()
+for probe in [lambda: open('/etc/hosts'), lambda: socket.socket(),
+              lambda: open('/proc/1/environ'), lambda: os.kill(os.getpid(),0)]:
+    try:
+        probe()
+    except PermissionError:
+        continue
+    sys.exit(1)
+"""
+        result = subprocess.run([sys.executable, "-IB", "-c", probe], capture_output=True,
+                                env={}, timeout=3)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout + result.stderr, b"")
+
+    def test_transport_diagnostic_is_fatal(self):
+        c = self.client()
+        initial = self.draft()
+        token = self.prompt(c, "grant")
+        c.processes[1].kill()
+        c.processes[1].wait(timeout=2)
+        self.assertIn("unknown", c.ask(token))
+        self.assertEqual(self.ok(), initial)
+        c.close()
+        self.assertTrue(all(p.poll() is not None for p in c.processes))
+
+
+    def test_superseded_observations(self):
+        draft = self.draft()
+        c = self.client()
+        self.assertIn(draft["digest"], c.ask("review"))
+        conflict = dict(draft, digest="c"*64)
+        for old in (conflict, draft):
+            with patch.object(self.transport, "exchange", return_value=(200, json.dumps(old).encode())):
+                self.assertNotIn("revision=", c.ask("review"))
+                self.assertNotIn("confirm ", c.ask("grant"))
+            if old is conflict:
+                self.assertIn("confirmed grant", c.ask(self.prompt(c, "grant")))
+        self.assertTrue(self.ok()["source"])
+
+    def test_quit_with_pending_selection(self):
+        snap = self.draft()
+        c = self.client()
+        self.prompt(c, "grant")
+        self.assertIn("closed", c.ask("quit"))
+        self.assertTrue(all(p.poll() is not None for p in c.processes))
+        self.assertEqual(self.ok(), snap)
+
+    def test_failed_start_closes_channels(self):
+        started = time.monotonic()
+        with patch.object(self.transport, "child", side_effect=OSError):
+            with self.assertRaises(OSError):
+                self.a.launch("source")
+        self.assertLess(time.monotonic()-started, 2)
+
+    def test_release_closed_handle(self):
+        import gc
+        import weakref
+        c = self.a.launch("source")
+        ref = weakref.ref(c)
+        c.close()
+        del c
+        gc.collect()
+        self.assertIsNone(ref())
+
 class Results(unittest.TestResult):
     """Keep exception strings, secrets and response contents out of output."""
     def __init__(self):

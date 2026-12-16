@@ -40,5 +40,43 @@ class Launcher(unittest.TestCase):
             cleanup.assert_called_once()
 
 
+    def test_forbid_unexpected_diagnostics(self):
+        from types import SimpleNamespace
+        names = " ".join(sorted(self.runner.CASES)) + "\n"
+        result = SimpleNamespace(returncode=0, stdout=names.encode(), stderr=b"PRIVATE_MARKER")
+        with patch.object(sys, "argv", ["run.py"]), patch.object(self.runner.delivery, "build"), \
+                patch.object(self.runner.delivery, "preflight"), patch.object(
+                    self.runner, "execute", return_value=result):
+            with self.assertRaises(RuntimeError):
+                self.runner.main()
+
+    def test_created_only_cleanup(self):
+        from subprocess import TimeoutExpired
+        cid = "c"*64
+        with patch.object(self.runner.sp, "run", side_effect=TimeoutExpired("child", 20)), \
+                patch.object(self.runner.sp, "check_output", side_effect=[cid.encode(), b""]) as command, \
+                patch.object(self.runner, "removed", side_effect=[RuntimeError(), None]):
+            with self.assertRaises(TimeoutExpired):
+                self.runner.execute("image", b"")
+        check, remove = (item.args[0] for item in command.call_args_list)
+        self.assertIn("status=created", check)
+        self.assertIn("ancestor=image", check)
+        self.assertTrue(any(arg.startswith("label=ohh.009=") for arg in check))
+        self.assertEqual(remove, ["docker", "rm", cid])
+
+    def test_source_hygiene(self):
+        import ast
+        for filename in self.runner.SOURCES | {"run.py"}:
+            tree = ast.parse((HERE / filename).read_text())
+            names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    for mod in node.names:
+                        self.assertIn(mod.asname or mod.name.split(".")[0], names, filename)
+            repeats = [n for n in ast.walk(tree) if isinstance(n, ast.Constant)
+                       and n.value == b"unknown. Review again."]
+            self.assertLessEqual(len(repeats), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

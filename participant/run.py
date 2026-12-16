@@ -13,6 +13,21 @@ from frappe_qualification.run import HUB, removed
 
 SOURCES = {"client.py", "session.py", "transport.py", "test_participant.py"}
 CASES = {
+    "test_superseded_observations",
+    "test_quit_with_pending_selection",
+    "test_failed_start_closes_channels",
+    "test_release_closed_handle",
+    "test_late_complete_response",
+    "test_terminal_journal_refusal",
+    "test_kernel_denies_side_channels",
+    "test_transport_diagnostic_is_fatal",
+    "test_bootstrap_assignment",
+    "test_both_long_aliases",
+    "test_local_reply_loss",
+    "test_idle_expiry",
+    "test_bad_encoding_cancels",
+    "test_close_during_launch",
+    "test_two_tenant_effects",
     "test_assignment_cannot_be_replaced",
     "test_bad_or_swapped_binding",
     "test_cancel_and_replacement",
