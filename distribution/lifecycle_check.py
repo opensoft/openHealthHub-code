@@ -95,6 +95,7 @@ def conflicts(bundle):
         machine.provision(binding())
         initial = machine.view(SENTINEL)
         machine.command("apply")
+        check("exchange/owner" in machine.snapshot(), "missing owner record")
         for mutation in ("root/'exchange/owner'", "root/'exchange/release/bin/recovery'",
                          "root/'exchange/data/postgresql.conf'", "root/'exchange/journal/witness'"):
             machine.view("p="+mutation+"\np.rename(root/'saved')\nout(True)")
