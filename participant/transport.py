@@ -141,10 +141,26 @@ class Control:
         command = dict(p.scope, operation=action, **fields)
         return exchange(p.contexts[self.side], p.port, command, end)
 
+    def commit(self, action, previous):
+        if not previous or previous["state"] == "disabled":
+            return b"refused"
+        if previous[self.side] == (action == "grant"):
+            return b"refused"
+        status, body = self.request(action, revision=previous["revision"], digest=previous["digest"])
+        if status != 200:
+            return b"refused"
+        expected = dict(previous, revision=previous["revision"]+1)
+        expected[self.side] = True
+        if policy(body) != expected:
+            return b"refused"
+        return b"confirmed grant"
+
     def handle(self, packet):
-        self.snapshot = None
+        previous, self.snapshot = self.snapshot, None
         if not self.owner.live(self.side):
             return b"expired"
+        if packet == b"grant":
+            return self.commit("grant", previous)
         if packet != b"review":
             return b"refused"
         try:

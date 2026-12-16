@@ -52,6 +52,9 @@ class Decision:
             return self.review()
         if action and action == line:
             return self.choose(action, previous)
+        if pending and pending[0] == line and pending[1] == "grant":
+            send(self.transport, b"grant")
+            return read(self.transport, time.monotonic()+6).decode("ascii")
         return "No change. Type review."
 
 
