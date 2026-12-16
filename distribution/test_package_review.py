@@ -46,6 +46,13 @@ class Review(unittest.TestCase):
                 with self.subTest(pattern=line.strip()):
                     self.assertNotIn("[0-9]", line)
 
+    def test_rust_and_supervisor_socket_match(self):
+        command = sandbox.profile("target")
+        work = Path(next(arg[10:] for arg in command if arg.startswith("--workdir=")))
+        rust = HERE.parent/"durable-delivery/src/bin/recovery/journal.rs"
+        address = rust.read_text().split('"host=', 1)[1].split(" ", 1)[0]
+        self.assertEqual(service.socket_endpoint(work), Path(address))
+
     def test_unambiguous_target_identity(self):
         assignments = nodes(module("target.py"), ast.Attribute)
         self.assertFalse(any(isinstance(a.ctx, ast.Store) and a.attr == "target" for a in assignments))
