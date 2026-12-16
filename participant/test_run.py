@@ -71,6 +71,10 @@ class Launcher(unittest.TestCase):
         import ast
         for filename in self.runner.SOURCES | {"run.py"}:
             tree = ast.parse((HERE / filename).read_text())
+            for previous, current in zip(tree.body, tree.body[1:]):
+                if isinstance(current, (ast.ClassDef, ast.FunctionDef)):
+                    first = min([current.lineno, *(d.lineno for d in current.decorator_list)])
+                    self.assertGreaterEqual(first - previous.end_lineno, 3, current.name)
             names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
             for node in ast.walk(tree):
                 if isinstance(node, (ast.Import, ast.ImportFrom)):

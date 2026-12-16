@@ -768,6 +768,7 @@ for probe in [lambda: open('/etc/hosts'), lambda: socket.socket(),
             self.transport.stop(child)
         self.assertEqual(child.returncode, 0)
 
+
 class Results(unittest.TestResult):
     """Keep exception strings, secrets and response contents out of output."""
     def __init__(self):
