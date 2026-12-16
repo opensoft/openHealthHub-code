@@ -20,6 +20,18 @@ class Confirmation(unittest.TestCase):
         fields = dict(pending=False, expired=False, staged=False, exact=True)
         return self.observer.confirmed(self.bound, self.action, rows, **(fields | changes))
 
+    def test_durable_counts(self):
+        same = self.observer.effects
+        observed = dict(accepted=1, receipts=1, outbound=0, billing=0, batches=0,
+                        events=1, deliveries=1, encounters=1, evidence=0)
+        before = dict(observed, accepted=0, receipts=0, outbound=1)
+        self.assertTrue(same(before, observed))
+        for field in observed:
+            for diff in (-1, 1):
+                self.assertFalse(same(before, dict(observed, **{field: observed[field]+diff})))
+        self.assertFalse(same(before, dict(observed, accepted=True)))
+        self.assertFalse(same(before, dict(observed, unexpected=0)))
+
     def test_exact(self):
         self.assertIs(self.valid([self.record]), True)
 

@@ -189,6 +189,18 @@ class Installation(unittest.TestCase):
             with self.subTest(fn=fn):
                 self.assertTrue(callable(getattr(control.Installed, fn, None)), "missing installed action")
 
+    def test_stop_and_history_coverage(self):
+        expected = {"test_za_stop_destination", "test_zb_stop_source",
+                    "test_outage", "test_zz_historical"}
+        self.assertTrue(expected <= self.runner.CASES, "missing installed stop cases")
+
+    def test_interrupted_runtime(self):
+        self.assertTrue(callable(getattr(self.runner, "interruption", None)),
+                        "missing independent abandonment exercise")
+        for stage in ("setup", "runtime", "teardown"):
+            with self.subTest(stage=stage), self.assertRaises(ValueError):
+                self.runner.interruption(stage, status=0, observed=b"unapproved", elapsed=1)
+
     def test_interrupted_installation(self):
         stopped = []
         with patch.object(self.runner.launcher, "cleanup", side_effect=stopped.extend):
