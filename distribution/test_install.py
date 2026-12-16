@@ -1,5 +1,6 @@
 """The pinned substrate and private process channel are the only supported profile."""
 from copy import deepcopy
+import inspect
 import json
 import unittest
 
@@ -41,6 +42,12 @@ class Prerequisites(unittest.TestCase):
                     "watchdog": 600, "database": "private-postgres-15"}
         self.assertEqual(json.loads((HERE/"supervision.json").read_bytes()), expected)
         self.assertEqual(self.service.POLICY, expected)
+
+    def test_postmaster_is_a_waited_child(self):
+        routine = inspect.getsource(self.service.database)
+        self.assertIn("subprocess.Popen(", routine)
+        self.assertIn(".wait(", routine)
+        self.assertNotIn('"pg_ctl"', routine)
 
     def test_disabled_initialization(self):
         init = {"result": "ready", "revision": 0, "path": "paused", "generation": 1,
