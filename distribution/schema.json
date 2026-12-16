@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Require ASCII JSON under 16385 bytes, unique keys, integer tokens, distinct IDs and an independent authenticated reference store.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "target",
+    "database",
+    "listener",
+    "limits",
+    "binding",
+    "roles"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "target": {
+      "type": "string",
+      "pattern": "^(?!0{64}$)[a-f0-9]{64}$"
+    },
+    "database": {
+      "const": "private-postgres-15"
+    },
+    "listener": {
+      "const": "private-pipe"
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seconds",
+        "decisions",
+        "destroy_hours",
+        "export_days",
+        "memory_mib",
+        "processes"
+      ],
+      "properties": {
+        "seconds": {
+          "const": 240
+        },
+        "decisions": {
+          "const": 64
+        },
+        "destroy_hours": {
+          "const": 24
+        },
+        "export_days": {
+          "const": 30
+        },
+        "memory_mib": {
+          "const": 768
+        },
+        "processes": {
+          "const": 256
+        }
+      }
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "facts_pin",
+        "link_pin",
+        "mapping_pin",
+        "purpose",
+        "profile",
+        "tenant_id",
+        "source_id",
+        "destination_id",
+        "route_id",
+        "link_id"
+      ],
+      "properties": {
+        "facts_pin": {
+          "const": "716d24015cb1a25455241f54681435ee1b79bad0bc028c3438e1710b4317da73"
+        },
+        "link_pin": {
+          "const": "82d87592de7101a5aa0ac4a4c926a4c5ebced906f48508ca4961685905f600a3"
+        },
+        "mapping_pin": {
+          "const": "b29b3169874e0e5a372c8af6e90874ef360c635d81a443667d8891a5ee01168b"
+        },
+        "purpose": {
+          "const": "billing"
+        },
+        "profile": {
+          "const": "openchart-billing-v1"
+        },
+        "tenant_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "source_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "destination_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "route_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "link_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        }
+      }
+    },
+    "roles": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "editor",
+        "source",
+        "destination",
+        "approver",
+        "operator",
+        "worker",
+        "auditor",
+        "direct",
+        "pause",
+        "master"
+      ],
+      "properties": {
+        "editor": {
+          "type": "string",
+          "pattern": "^editor/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "source": {
+          "type": "string",
+          "pattern": "^source/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "destination": {
+          "type": "string",
+          "pattern": "^destination/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "approver": {
+          "type": "string",
+          "pattern": "^approver/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "operator": {
+          "type": "string",
+          "pattern": "^operator/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "worker": {
+          "type": "string",
+          "pattern": "^worker/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "auditor": {
+          "type": "string",
+          "pattern": "^auditor/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "direct": {
+          "type": "string",
+          "pattern": "^direct/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "pause": {
+          "type": "string",
+          "pattern": "^pause/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "master": {
+          "type": "string",
+          "pattern": "^master/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        }
+      }
+    }
+  }
+}

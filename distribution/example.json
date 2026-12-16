@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "target": "<independent-target-digest>",
+  "database": "private-postgres-15",
+  "listener": "private-pipe",
+  "limits": {
+    "seconds": 240,
+    "decisions": 64,
+    "destroy_hours": 24,
+    "export_days": 30,
+    "memory_mib": 768,
+    "processes": 256
+  },
+  "binding": {
+    "facts_pin": "716d24015cb1a25455241f54681435ee1b79bad0bc028c3438e1710b4317da73",
+    "link_pin": "82d87592de7101a5aa0ac4a4c926a4c5ebced906f48508ca4961685905f600a3",
+    "mapping_pin": "b29b3169874e0e5a372c8af6e90874ef360c635d81a443667d8891a5ee01168b",
+    "purpose": "billing",
+    "profile": "openchart-billing-v1",
+    "tenant_id": "<tenant_id>",
+    "source_id": "<source_id>",
+    "destination_id": "<destination_id>",
+    "route_id": "<route_id>",
+    "link_id": "<link_id>"
+  },
+  "roles": {
+    "editor": "editor/<reference>",
+    "source": "source/<reference>",
+    "destination": "destination/<reference>",
+    "approver": "approver/<reference>",
+    "operator": "operator/<reference>",
+    "worker": "worker/<reference>",
+    "auditor": "auditor/<reference>",
+    "direct": "direct/<reference>",
+    "pause": "pause/<reference>",
+    "master": "master/<reference>"
+  }
+}

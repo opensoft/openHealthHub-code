@@ -1,0 +1,1 @@
+{"database":"private-postgres-15","initialize":["bin/recovery","init"],"mode":"private-pipe","restart":"explicit","start":["bin/recovery","open"],"watchdog":600}

@@ -14,6 +14,15 @@ class Restart(unittest.TestCase):
         self.service.activate()
         self.first = item(self.service.binding)
 
+    def test_orderly_stop(self):
+        peer = self.service
+        peer.proc.stdin.close()
+        self.assertEqual(peer.proc.wait(timeout=4), 0)
+        peer.restart()
+        peer.proc.stdin.write(b"{")
+        peer.proc.stdin.close()
+        self.assertNotEqual(peer.proc.wait(timeout=4), 0)
+
     def test_before_commit(self):
         peer = self.service
         revision = peer.revision

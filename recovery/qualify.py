@@ -56,7 +56,7 @@ if __name__ == "__main__":
         if re.fullmatch("test_[a-z_]{1,68}", case) and reason in (
                 "missing", "assertion", "exception") and type(line) is int:
             print(case, reason, line)
-    if report["failed"] or report["count"] != 54:
+    if report["failed"] or report["count"] != 55:
         raise SystemExit("incomplete recovery acceptance")
     if tests(image, lifetime=True) != {"count": 1, "failed": []}:
         raise SystemExit("incomplete duration acceptance")

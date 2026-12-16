@@ -10,4 +10,4 @@ requires-python = ">=3.11"
 dependencies = []
 
 [tool.setuptools.package-data]
-exchange_admin = ["modules.txt"]
+exchange_admin = ["modules.txt", "screen.html", "screen.css", "screen.js"]

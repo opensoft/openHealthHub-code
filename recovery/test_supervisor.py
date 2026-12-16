@@ -168,6 +168,47 @@ class Supervisor(unittest.TestCase):
             schedule.await_ready(observe, sleep=costs.append, clock=lambda: sum(costs))
         self.assertLessEqual(sum(costs), 60)
 
+    def guarded(self):
+        stubs = {name: Mock() for name in ("frappe", "committed", "fixture", "siteio")}
+        stubs["fixture"].check = self.assertTrue
+        with patch.dict(sys.modules, stubs):
+            import guarded
+        return guarded
+
+    def after_holds(self, observations):
+        gate = self.guarded()
+        transaction = Mock()
+        transaction.peer.role = "chart"
+        self.elapsed = []
+        self.rejections = []
+        clock = Mock(monotonic=lambda: sum(self.elapsed), sleep=self.elapsed.append)
+
+        def reject(*_):
+            self.rejections.append(sum(self.elapsed))
+
+        with patch.object(gate, "time", clock), patch.object(gate, "next_due",
+                side_effect=observations), patch.object(gate, "reject_local", side_effect=reject):
+            return gate.ready_after_holds(transaction, [{"event": {"message_id": "hold"}}], "later")
+
+    def test_held_head_still_early(self):
+        self.assertTrue(self.after_holds([("hold", 1, 6), ("hold", 1, 1), ("hold", 1, 0),
+                                         ("later", 0, 0)]))
+        self.assertEqual(len(self.rejections), 1)
+        self.assertGreaterEqual(self.rejections[0], 7)
+        self.assertLess(sum(self.elapsed), 15)
+
+    def test_changed_held_head(self):
+        for fresh in (("other", 1, 0), ("hold", 2, 0), ("later", 0, 0)):
+            with self.subTest(sample=fresh), self.assertRaises(AssertionError):
+                self.after_holds([("hold", 1, 6), fresh])
+            self.assertEqual(self.rejections, [])
+
+    def test_stuck_held_head(self):
+        with self.assertRaises(AssertionError):
+            self.after_holds([("hold", 2, 6)] * 5)
+        self.assertLess(sum(self.elapsed), 15)
+        self.assertEqual(self.rejections, [])
+
     def test_second_native_retry(self):
         row = ("pending", 2, "ready", "retry", 220)
         self.assertEqual(schedule.remaining("pending", [row], 100, attempt=2), 120)

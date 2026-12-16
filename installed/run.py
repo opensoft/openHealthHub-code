@@ -20,6 +20,7 @@ from inputs import (FACTS, LINK, MAPPING, PACKAGES, IMAGE, LAYERS,
 
 from abandon import interruption, verify as verify_abandonment
 
+OBSERVER = "observer.py"
 CASES = {"test_activation", "test_foreign_relationship", "test_current_eligibility",
          "test_atomic_final", "test_lost_reply", "test_y_unproven", "test_z_no_shortcut",
          "test_current_facts", "test_stopped_read", "test_grant_ends", "test_x_missing_predecessor",
@@ -114,9 +115,9 @@ def send_all(sites, action, bodies):
         require(receive(site) is True)
 
 
-def install(active, label, packages, *, supervise=False):
+def install(active, label, packages, *, supervise=False, observer=None):
     pairs = agreements(active, label)
-    files = upload(SITE, "inputs.py", "committed.py", "siteio.py", "observer.py", "fresh.py", "ended.py")
+    files = upload(SITE, "inputs.py", "committed.py", "siteio.py", OBSERVER, "fresh.py", "ended.py")
     if supervise:
         files.update(upload("guarded.py", "schedule.py", folder=CODE/"recovery"))
     files["fixture.py"] = launcher.upload([launcher.HERE/SITE])[SITE]
@@ -127,8 +128,10 @@ def install(active, label, packages, *, supervise=False):
         pair["subscriber"] = f"BILLING-TEST-{n+1:06d}"
         for role, other in zip(ROLES, reversed(ROLES)):
             name = f"{label}-{n}-{role}"
-            proc = active[name] = launcher.launch(WEB, IMAGE, name, BENCH_PYTHON,
-                                                   files | packages[role], SITE)
+            payload = files | packages[role]
+            if observer is not None:
+                payload[OBSERVER] = b64encode(observer).decode()
+            proc = active[name] = launcher.launch(WEB, IMAGE, name, BENCH_PYTHON, payload, SITE)
             sites.append(proc)
             launcher.send(proc, {"site": pair["names"][role], "peer": pair["names"][other],
                                       "role": role, "mapping_key": pair["mapping_key"], "cfg": pair["cfg"], "uid": pair["uid"], "patient": pair["patient"],
@@ -348,7 +351,7 @@ def qualify(active, label, sites, bindings, image, cases):
     tests = launcher.upload([launcher.HERE/name for name in
                              ("controller.py", "scenarios.py", "inspection.py")])
     tests.update(upload("test_activation.py", "test_delivery.py", "test_review.py", "control.py", "handoff.py",
-                        "test_withdrawal.py", "observer.py"))
+                        "test_withdrawal.py", OBSERVER))
     tests["cases.json"] = b64encode(json.dumps([sorted(CASES), cases]).encode()).decode()
     tests["screen_cases.py"] = b64encode(browser.browser_files()[0]).decode()
     participant = upload("client.py", "session.py", "transport.py", folder=CODE/"participant")
