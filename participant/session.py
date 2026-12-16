@@ -66,7 +66,9 @@ def serve(channel, transport):
     confine()
     end = time.monotonic()+LIMIT
     tag = keyboard(end)
-    context = keyboard(end).decode("ascii")
+    context = keyboard(end, 96).decode("ascii")
+    if context.split()[-1] not in ("source", "destination"):
+        return
     if read(channel, end) != tag or read(transport, end) != tag:
         return
     send(channel, b"bound")

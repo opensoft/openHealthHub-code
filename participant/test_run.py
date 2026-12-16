@@ -39,16 +39,19 @@ class Launcher(unittest.TestCase):
                 self.runner.execute("image", b"")
             cleanup.assert_called_once()
 
-
     def test_forbid_unexpected_diagnostics(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
         from types import SimpleNamespace
+        captured = StringIO()
         names = " ".join(sorted(self.runner.CASES)) + "\n"
         result = SimpleNamespace(returncode=0, stdout=names.encode(), stderr=b"PRIVATE_MARKER")
         with patch.object(sys, "argv", ["run.py"]), patch.object(self.runner.delivery, "build"), \
                 patch.object(self.runner.delivery, "preflight"), patch.object(
                     self.runner, "execute", return_value=result):
-            with self.assertRaises(RuntimeError):
+            with redirect_stdout(captured), self.assertRaises(RuntimeError):
                 self.runner.main()
+        self.assertNotIn("PRIVATE_MARKER", captured.getvalue())
 
     def test_created_only_cleanup(self):
         from subprocess import TimeoutExpired

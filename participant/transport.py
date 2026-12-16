@@ -5,18 +5,21 @@ import os
 from pathlib import Path
 import re
 import socket
-import ssl
 import subprocess
 import sys
 import threading
+from types import MappingProxyType
 import time
 
 from client import LIMIT, read, send
+from pilot import Pilot
 
 HERE = Path(__file__).resolve().parent
 HOST = "127.0.0.1"
 ROLES = {"source": "publisher", "destination": "recipient"}
 MAX = 4096
+UNKNOWN = b"unknown. Review again."
+URGENT = " For an urgent pause contact the independent operator."
 
 
 def remaining(end):
@@ -32,6 +35,7 @@ def receive(peer, end):
         peer.settimeout(remaining(end))
         chunk = peer.recv(MAX + 1 - len(raw))
         if not chunk:
+            remaining(end)
             return bytes(raw)
         raw.extend(chunk)
     raise ValueError("oversized reply")
@@ -93,6 +97,32 @@ def policy(body):
     return value
 
 
+class Bootstrap:
+    """Seal the authenticated pilot before its mutable test controls become available."""
+    def __init__(self, pilot):
+        self.peers = MappingProxyType(dict(pilot.clients))
+        self.binding = MappingProxyType(dict(pilot.adapter.binding))
+        self.port, self.service = pilot.control_port, pilot.proc
+        self.expires = time.monotonic() + LIMIT
+
+    def matches(self, pilot):
+        return (pilot.proc is self.service and pilot.control_port == self.port
+                and pilot.adapter.binding == self.binding and pilot.clients == self.peers
+                and self.service.poll() is None)
+
+
+class AssignedPilot(Pilot):
+    """Trusted synthetic bootstrap. No externally supplied service addresses."""
+    def __enter__(self):
+        super().__enter__()
+        try:
+            self.participant_origin = Bootstrap(self)
+            return self
+        except BaseException:
+            self.stop()
+            raise
+
+
 class Provision:
     """Construct once in the trusted fixture before handing out terminal streams."""
     def __init__(self, pilot, tenant, route):
@@ -100,46 +130,62 @@ class Provision:
             if not re.fullmatch("[A-Za-z][A-Za-z0-9-]{0,23}", alias):
                 raise ValueError("alias")
         self.pilot = pilot
-        self.scope = {k: pilot.adapter.binding[k] for k in ("tenant_id", "route_id")}
-        self.contexts = {side: pilot.clients[role] for side, role in ROLES.items()}
-        if len(set(self.contexts.values())) != 2:
-            raise ValueError("shared peer")
-        self.port = pilot.control_port
+        origin = getattr(pilot, "participant_origin", None)
+        if not isinstance(origin, Bootstrap) or not origin.matches(pilot):
+            raise ValueError("unverified assignment")
+        self.origin = origin
+        self.scope = MappingProxyType({k: origin.binding[k] for k in ("tenant_id", "route_id")})
+        self.contexts = MappingProxyType({side: origin.peers[role] for side, role in ROLES.items()})
+        self.port = origin.port
         self.title = f"Tenant {tenant} Route {route}"
-        self.expires = time.monotonic() + LIMIT
-        self.active = ExitStack()
+        self.expires = origin.expires
+        self.lock = threading.Lock()
+        self.active = set()
         self.closed = False
 
     def live(self, side):
-        p = self.pilot
-        return (not self.closed and time.monotonic() < self.expires and side in ROLES
-                and p.control_port == self.port and p.proc.poll() is None
-                and p.clients.get(ROLES[side]) is self.contexts[side]
-                and all(p.adapter.binding.get(k) == v for k, v in self.scope.items()))
+        return (not self.closed and time.monotonic() < min(self.expires, self.origin.expires)
+                and side in ROLES and self.pilot.participant_origin is self.origin
+                and self.port == self.origin.port and self.origin.matches(self.pilot)
+                and self.origin.peers[ROLES[side]] is self.contexts[side])
 
     def launch(self, side):
         if not self.live(side):
             raise ValueError("unavailable")
         terminal = Terminal(self, side)
-        self.active.callback(terminal.close)
-        return terminal
+        with self.lock:
+            if self.live(side):
+                self.active.add(terminal)
+                return terminal
+        terminal.close()
+        raise ValueError("retired during launch")
+
+    def release(self, terminal):
+        with self.lock:
+            self.active.discard(terminal)
 
     def close(self):
-        self.closed = True
-        self.active.close()
+        with self.lock:
+            self.closed = True
+            live = tuple(self.active)
+        with ExitStack() as closing:
+            for terminal in live:
+                closing.callback(terminal.close)
 
 
 class Control:
     def __init__(self, provision, side):
         self.owner = provision
         self.side = side
-        self.snapshot = None
+        self.snapshot = self.observed = None
 
     def request(self, action, **fields):
         p = self.owner
         end = min(p.expires, time.monotonic()+5)
         command = dict(p.scope, operation=action, **fields)
-        return exchange(p.contexts[self.side], p.port, command, end)
+        result = exchange(p.contexts[self.side], p.port, command, end)
+        remaining(end)
+        return result
 
     def commit(self, action, previous):
         if not previous or previous["state"] == "disabled":
@@ -149,20 +195,21 @@ class Control:
         try:
             return self.result(action, previous)
         except (ValueError, OSError, RecursionError):
-            return b"unknown. Review again."
+            return UNKNOWN
 
     def result(self, action, previous):
         status, body = self.request(action, revision=previous["revision"], digest=previous["digest"])
-        if status in (401, 404, 409, 422) and body == b"":
+        if status in (401, 404, 409, 422, 503) and body == b"":
             return b"refused. Review again."
         if status != 200 or not self.owner.live(self.side):
-            return b"unknown. Review again."
+            return UNKNOWN
         expected = dict(previous, revision=previous["revision"]+1)
         expected[self.side] = action == "grant"
         if action == "revoke" and previous["state"] == "active":
             expected["state"] = "paused"
         if policy(body) != expected:
-            return b"unknown. Review again."
+            return UNKNOWN
+        self.observed = expected
         return b"confirmed " + action.encode("ascii")
 
     def handle(self, packet):
@@ -176,8 +223,12 @@ class Control:
         try:
             status, body = self.request("review")
             if status == 200 and self.owner.live(self.side):
-                self.snapshot = policy(body)
-                return json.dumps(self.snapshot).encode()
+                current = policy(body)
+                if self.observed and current != self.observed:
+                    if current["revision"] <= self.observed["revision"]:
+                        return b"unavailable"
+                self.snapshot = self.observed = current
+                return json.dumps(current).encode()
         except (ValueError, OSError, RecursionError):
             pass
         return b"unavailable"
@@ -197,7 +248,7 @@ class Control:
 def child(name, handles, initial, stack):
     args = [sys.executable, "-IBu", str(HERE / name), *map(str, handles)]
     proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, pass_fds=handles, env={}, bufsize=0)
+                            stderr=subprocess.PIPE, pass_fds=handles, env={}, bufsize=0)
     stack.callback(stop, proc)
     send(proc.stdin.fileno(), initial)
     return proc
@@ -212,19 +263,23 @@ def stop(proc):
         proc.wait(timeout=2)
     finally:
         proc.stdout.close()
+        with proc.stderr:
+            if proc.stderr.read(1):
+                raise RuntimeError("participant diagnostics")
 
 
 class Terminal:
     """The trusted launcher retains process handles. The keyboard process receives one channel."""
     def __init__(self, provision, side):
-        self.lock = threading.Lock()
+        self.owner = provision
+        self.lock = threading.RLock()
         tag = os.urandom(24).hex().encode()
         server, gateway = socket.socketpair(type=socket.SOCK_SEQPACKET)
         front, back = socket.socketpair(type=socket.SOCK_SEQPACKET)
         ctrl = Control(provision, side)
         thread = threading.Thread(target=ctrl.serve, args=(server, tag), daemon=True)
         thread.start()
-        with front, back, gateway, ExitStack() as stack:
+        with ExitStack() as stack, front, back, gateway:
             stack.callback(thread.join, 6)
             initial = tag + b"\n"
             details = initial + f"{provision.title} {side}\n".encode()
@@ -243,13 +298,25 @@ class Terminal:
 
     def ask(self, command):
         with self.lock:
-            if "\n" in command or len(command) > 512:
+            if time.monotonic() >= min(self.owner.expires, self.owner.origin.expires):
+                self.close()
+                return "expired." + URGENT
+            if not isinstance(command, str) or not command.isascii() or "\n" in command or len(command) > 64:
                 command = "invalid"
-            send(self.process.stdin.fileno(), command.encode()+b"\n")
-            return self.answer()
+            if command == "quit":
+                self.close()
+                return "Session closed."
+            try:
+                send(self.process.stdin.fileno(), command.encode()+b"\n")
+                return self.answer()
+            except (EOFError, OSError, ValueError):
+                self.close()
+                return "Outcome unknown. Start a fresh review." + URGENT
 
     def close(self):
-        self.stack.close()
+        with self.lock:
+            self.owner.release(self)
+            self.stack.close()
 
     def __enter__(self):
         return self

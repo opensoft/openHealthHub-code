@@ -1,5 +1,6 @@
 """Qualify the local participant clients on synthetic isolated loopback only."""
 import io
+import re
 from pathlib import Path
 import subprocess as sp
 import sys
@@ -90,13 +91,33 @@ def complete(output):
     return output == (" ".join(sorted(CASES)) + "\n").encode()
 
 
+PROBES = (b"Loopback verified, no external routes, independent watchdog active.\n"
+          b"Fresh trust rejects prior signature. Teardown, 24h and day-30 boundaries verified.\n")
+
+
+def verify_removal(name, image):
+    try:
+        removed(name)
+    except RuntimeError:
+        # A disconnected Docker client can leave a Created container with no watchdog.
+        listing = ["docker", "ps", "-aq", "--no-trunc", "--filter", "status=created",
+                   "--filter", "name=^/"+name+"$", "--filter", "ancestor="+image,
+                   "--filter", "label=ohh.009="+name]
+        cid = sp.check_output(listing, timeout=20).decode().strip()
+        if not re.fullmatch("[a-f0-9]{64}", cid):
+            raise
+        sp.check_output(["docker", "rm", cid], timeout=20)
+        removed(name)
+
+
 def execute(image, archive):
     name = "ohh-participant-" + uuid.uuid4().hex
     try:
-        return sp.run([*HUB, "--name", name, "-i", image, "timeout", "-s", "KILL",
+        return sp.run([*HUB, "--name", name, "--label", "ohh.009="+name,
+                       "-i", image, "timeout", "-s", "KILL",
                        "240", "sh", "-ec", SCRIPT], input=archive, capture_output=True, timeout=275)
     finally:
-        removed(name)
+        verify_removal(name, image)
 
 
 def main():
@@ -106,7 +127,7 @@ def main():
     image = delivery.build("exchange")
     delivery.preflight(image)
     result = execute(image, archive)
-    if result.returncode or not complete(result.stdout):
+    if result.returncode or result.stderr != PROBES or not complete(result.stdout):
         for line in result.stdout.splitlines():
             if line.split() and line.split()[0] in {n.encode() for n in CASES}:
                 print(line.split()[0].decode(), "unverified")

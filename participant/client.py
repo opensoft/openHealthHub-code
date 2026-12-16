@@ -48,13 +48,13 @@ def send(fd, data):
         raise EOFError
 
 
-def keyboard(end):
+def keyboard(end, limit=64):
     line = bytearray()
     while True:
         part = read(0, end, 1)
         if part == b"\n":
-            return bytes(line) if 0 < len(line) <= 64 else b"invalid"
-        if len(line) <= 64:
+            return bytes(line) if 0 < len(line) <= limit else b"invalid"
+        if len(line) <= limit:
             line.extend(part)
 
 

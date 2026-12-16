@@ -1,7 +1,6 @@
 """Real terminal, independent Rust control and receiver observations."""
 from concurrent.futures import ThreadPoolExecutor
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -13,12 +12,11 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), "/tests"]
 from test_administration import command, FIELDS, submit_as
 from test_exchange import Boundary, CAPS, EVENT, RECEIPT, READ, STATUS, proof, request
-from pilot import Pilot
 
 
 class Participant(unittest.TestCase):
     def start(self):
-        p = Pilot(Boundary())
+        p = self.transport.AssignedPilot(Boundary())
         p.autopublish = False
         return self.enterContext(p)
 
