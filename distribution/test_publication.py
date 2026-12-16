@@ -100,6 +100,29 @@ class Publication(unittest.TestCase):
             self.advance("remove")
         self.assertEqual(path.read_bytes(), b"foreign")
 
+    def test_restore_needs_same_server_relations(self):
+        self.assertTrue(hasattr(service, "changed_relations"))
+        before = {oid: {f"base/5/{oid}": 8192} for oid in range(20, 24)}
+        after = {oid: {f"base/5/{oid+10}": 8192} for oid in range(20, 24)}
+        with self.assertRaises(seal.Refusal):
+            service.changed_relations(before, after, False)
+        forged = dict(after)
+        forged[30] = forged.pop(20)
+        with self.assertRaises(seal.Refusal):
+            service.changed_relations(before, forged, True)
+        replaced = service.changed_relations(before, after, True)
+        self.assertEqual(len(replaced.removed), 4)
+        self.assertEqual(len(replaced.created), 4)
+
+    def test_server_inventory_shape(self):
+        self.assertTrue(hasattr(service, "relations"))
+        rows = [f"{key}|base/5/{key}|8192|0|0" for key in range(20, 24)]
+        for data in (rows[:3], rows[:-1]+rows[:1], rows[:-1]+["23|../other|8192|0|0"],
+                     rows[:-1]+["23|base/5/20|8192|0|0"], rows[:-1]+["23|base/5/23|77|0|0"]):
+            value = "\n".join(data).encode()
+            with patch.object(service, "checked", return_value=value), self.assertRaises(seal.Refusal):
+                service.relations()
+
     def test_running_database_can_add_confirmed_map(self):
         self.stage()
         self.populate()
