@@ -1,6 +1,9 @@
 """Independent operator evidence and strict frame boundaries."""
 from pathlib import Path
 import secrets
+import subprocess
+import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -51,12 +54,28 @@ class Evidence(unittest.TestCase):
             accept.Fresh().verify_records(records)
 
     def test_stable_ledger_evidence(self):
-        self.assertTrue(hasattr(target, "cluster_identity"))
-        head = secrets.token_bytes(8)
-        one = target.cluster_identity(head + secrets.token_bytes(8184))
-        two = target.cluster_identity(head + secrets.token_bytes(8184))
-        self.assertEqual(one, two)
-        self.assertNotEqual(one, target.cluster_identity(secrets.token_bytes(8192)))
+        obj = synthetic()
+        obj.id = "synthetic"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)/"exchange"
+            control = root/"data/global/pg_control"
+            control.parent.mkdir(parents=True)
+            (root/"journal").mkdir()
+            (root/"journal/witness").write_bytes(secrets.token_bytes(32))
+
+            def capture(*args):
+                script = args[-1].replace("Path('/tmp/source')", "Path.cwd()")
+                return subprocess.check_output([sys.executable, "-IB", "-c", script], cwd=folder)
+
+            def observe(head):
+                control.write_bytes(head + secrets.token_bytes(8184))
+                with patch.object(target, "output", capture):
+                    return obj.identities()["ledger"]
+
+            head = secrets.token_bytes(8)
+            one = observe(head)
+            self.assertTrue(one == observe(head))
+            self.assertTrue(one != observe(secrets.token_bytes(8)))
 
     def run_command(self, data, *, refuse=True):
         obj = synthetic()
