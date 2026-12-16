@@ -146,8 +146,21 @@ def database_layout():
     return {str(item.relative_to(root)): item.lstat().st_mode for item in entries(root)}
 
 
+def confirm_restore(before, after, observed):
+    root = HOME/"data"
+    mode = stat.S_IFREG | 0o600
+    require(before.keys() - after.keys() == observed.removed.keys() and
+            after.keys() - before.keys() == observed.created.keys(), OCCUPIED)
+    require(all(after[name] == before[name] for name in before.keys() & after.keys()), OCCUPIED)
+    require(all(before[name] == mode for name in observed.removed), OCCUPIED)
+    for name, size in observed.created.items():
+        require(after[name] == mode and size_of(root/name, size) == size, OCCUPIED)
+
+
 def confirm_layout(before, observed):
     after = database_layout()
+    if isinstance(observed, service.Replaced):
+        return confirm_restore(before, after, observed)
     if before == after:
         return
     require(isinstance(observed, dict) and len(observed) == 1, OCCUPIED)
@@ -178,14 +191,18 @@ def owned(home, names):
 
 
 def private_store():
+    owned(HOME/"socket", ())
+    return journal_inventory()
+
+
+def journal_inventory():
     state = HOME/"journal"
     names = {item.name for item in state.iterdir()}
     require("witness" in names and names <= JOURNAL, OCCUPIED)
-    owned(HOME/"socket", ())
     evidence = {}
     for name in names:
         data = regular(state/name, service.MAX_FRAME)
-        require(data, OCCUPIED)
+        require(data and stat.S_IMODE((state/name).lstat().st_mode) == 0o600, OCCUPIED)
         evidence[name] = seal.digest_of(data)
     return evidence
 
@@ -223,6 +240,8 @@ class Ownership:
 
     @staticmethod
     def check_resources(prior, current):
+        if "prior" in current:
+            require(current.get("inventory") == prior.get("inventory"), OCCUPIED)
         for key, value in prior.items():
             if key not in ("inventory", "previous"):
                 require(current.get(key) == value, OCCUPIED)
@@ -314,14 +333,18 @@ def next_phase(owner, phase, selection, files):
         initialize(selection)
     else:
         require(phase == INITIALIZED, OCCUPIED)
+        layout = database_layout()
+        expected = private_store()
         with service.database(HOME, False), service.service(HOME, selection, False) as (_, row):
             service.disabled(row)
+        require(layout == database_layout() and expected == private_store(), OCCUPIED)
+        intact(files)
     owner.publish(PROGRESS[PROGRESS.index(phase)+1])
     return owner.inspect(files)
 
 
 def acknowledge(phase):
-    report(phase)
+    seal.emit({"version": seal.VERSION, "schema": 1, "state": phase, "continue": True})
     require(sys.stdin.buffer.readline(10) == b"continue\n", "stopped")
 
 
@@ -364,7 +387,7 @@ def dispatch(action, owner, selection, files):
         marker = regular(HOME/RECORD)
         layout = database_layout()
         expected = private_store()
-        observed = service.supervise(HOME, selection, expected)
+        observed = service.supervise(HOME, selection, expected, journal_inventory)
         confirm_layout(layout, observed)
         require(marker == regular(HOME/RECORD), OCCUPIED)
         intact(files)

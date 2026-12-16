@@ -1,5 +1,6 @@
 """One isolated cluster, one authenticated service and a private duplex pipe."""
 from contextlib import contextmanager
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -166,12 +167,52 @@ def service(home, selection, fresh):
                 raise seal.Refusal("shutdown") from None
 
 
+CATALOG = """WITH heap AS (SELECT oid, reltoastrelid FROM pg_class WHERE oid='public.recovery'::regclass),
+storage AS (SELECT oid FROM heap UNION SELECT reltoastrelid FROM heap),
+owned AS (SELECT oid FROM storage UNION SELECT indexrelid FROM pg_index JOIN storage ON indrelid = storage.oid)
+SELECT oid, pg_relation_filepath(oid), pg_relation_size(oid), pg_relation_size(oid,'fsm'), pg_relation_size(oid,'vm') FROM owned ORDER BY oid"""
+
+
+@dataclass(frozen=True)
+class Replaced:
+    removed: dict
+    created: dict
+
+
+def relations():
+    rows = checked(PG/"psql", "-XAtq", "-h", SOCKET, "-d", "postgres", "-c", CATALOG)
+    result = {}
+    paths = set()
+    require(len(rows) < 1024 and len(rows.splitlines()) == 4, "storage")
+    for row in rows.splitlines():
+        fields = re.fullmatch(rb"(\d{1,10})\|(base/\d{1,10}/\d{1,10})\|(\d{1,9})\|(\d{1,9})\|(\d{1,9})", row)
+        require(fields, "storage")
+        oid = int(fields[1])
+        path = fields[2].decode("ascii")
+        require(oid > 0 and oid not in result and path not in paths, "storage")
+        paths.add(path)
+        result[oid] = {path: int(fields[3])}
+        for index, suffix in ((4, "_fsm"), (5, "_vm")):
+            if int(fields[index]):
+                result[oid][path+suffix] = int(fields[index])
+        require(all(size <= 448 << 20 and size % 8192 == 0 for size in result[oid].values()), "storage")
+    return result
+
+
+def changed_relations(before, after, restored):
+    require(restored and before.keys() == after.keys() and len(before) == 4, "storage")
+    removed = {name: size for files in before.values() for name, size in files.items()}
+    created = {name: size for files in after.values() for name, size in files.items()}
+    require(removed.keys().isdisjoint(created), "storage")
+    return Replaced(removed, created)
+
+
 def overflow_map():
     # The first large committed state can allocate a PostgreSQL TOAST free-space map.
     query = ("SELECT pg_relation_filepath(reltoastrelid), pg_relation_size(reltoastrelid, 'fsm') "
              "FROM pg_class WHERE oid = 'public.recovery'::regclass")
     row = checked(PG/"psql", "-XAtq", "-h", SOCKET, "-d", "postgres", "-c", query)
-    fields = re.fullmatch(rb"(base/[0-9]{1,10}/[0-9]{1,10})\|([0-9]{1,9})\n?", row)
+    fields = re.fullmatch(rb"(base/\d{1,10}/\d{1,10})\|(\d{1,9})\n?", row)
     require(fields, "storage")
     size = int(fields[2])
     require(size <= 448 << 20 and size % 8192 == 0, "storage")
@@ -180,12 +221,14 @@ def overflow_map():
 
 def track_copies(expected, line, reply):
     if reply["result"] != "ok":
-        return
+        return False
     operation = json.loads(json.loads(line)["payload"])["command"]["op"]
     if operation == "backup":
         expected["checkpoint"] = expected["witness"]
     elif operation == "restore":
         expected["restored"] = expected["checkpoint"]
+        return True
+    return False
 
 
 def witness():
@@ -195,18 +238,21 @@ def witness():
     return row.strip().decode("ascii")
 
 
-def supervise(home, selection, expected):
+def supervise(home, selection, expected, inventory):
     with database(home, False), service(home, selection, False) as (proc, ready):
+        initial = relations()
+        restored = False
         seal.emit(ready)
         while line := sys.stdin.buffer.readline(MAX_FRAME):
             require(line.endswith(b"\n"), "protocol")
+            require(inventory() == expected, "ownership")
             proc.stdin.write(line)
             proc.stdin.flush()
             reply = read(proc)
-            track_copies(expected, line, reply)
+            restored = track_copies(expected, line, reply) or restored
             if reply["revision"] != ready["revision"]:
                 expected["witness"] = witness()
             ready = reply
             seal.emit(reply)
         require(expected["witness"] == witness(), "storage")
-        return overflow_map()
+        return changed_relations(initial, relations(), restored) if restored else overflow_map()
