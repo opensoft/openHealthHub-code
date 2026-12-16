@@ -1,6 +1,7 @@
 """Trusted single-target setup. No implicit route activation."""
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import os
 import sys
 import shutil
@@ -46,13 +47,20 @@ def store_members(files):
 
 def intact(files):
     directory = HOME/RELEASE
-    paths = [p for p in directory.rglob("*") if not p.is_dir()]
-    require(len(paths) == len(files), RELEASE)
-    for name, content in files.items():
-        path = directory/name
-        mode = 0o500 if name == seal.BINARY else 0o400
-        require(path.resolve() == path and path.is_file() and path.stat().st_nlink == 1 and
-                path.stat().st_mode & 0o7777 == mode and path.read_bytes() == content, RELEASE)
+    members = {directory/name: content for name, content in files.items()}
+    directories = {parent for path in members for parent in path.parents
+                   if parent.is_relative_to(directory)}
+    for path in directories:
+        node(path)
+    expected = (directories | members.keys()) - {directory}
+    for entry in directory.rglob("*"):
+        require(entry in expected, RELEASE)
+        expected.remove(entry)
+    require(not expected, RELEASE)
+    for path, content in members.items():
+        mode = 0o500 if path == directory/seal.BINARY else 0o400
+        require(path.lstat().st_mode & 0o7777 == mode and
+                regular(path, len(content)) == content, RELEASE)
 
 
 EMPTY = "empty"
@@ -64,6 +72,7 @@ REMOVING = "removing"
 PROGRESS = (EMPTY, RESERVED, STAGED, INITIALIZED, INSTALLED)
 RESOURCE = ("journal", "data", "socket")
 RECORD = "owner"
+PENDING = "owner.next"
 JOURNAL = {"witness", "pending", "checkpoint", "checkpoint.staged", "restored"}
 PROTECTED = ("postgresql.conf", "postgresql.auto.conf", "pg_hba.conf", "pg_ident.conf",
              "PG_VERSION")
@@ -76,11 +85,50 @@ def node(path):
     return info.st_ino
 
 
-def regular(path):
+def size_of(path, maximum):
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
-            info.st_uid == os.getuid(), OCCUPIED)
-    return path.read_bytes()
+            info.st_uid == os.getuid() and info.st_size <= maximum, OCCUPIED)
+    return info.st_size
+
+
+def regular(path, maximum=configuration.INPUT_MAX):
+    size = size_of(path, maximum)
+    with path.open("rb") as source:
+        content = source.read(size+1)
+    require(len(content) == size, OCCUPIED)
+    return content
+
+
+def unreadable(_):
+    raise seal.Refusal(OCCUPIED)
+
+
+def entries(root):
+    for directory, folders, files in os.walk(root, onerror=unreadable):
+        folders.sort()
+        for name in (*folders, *sorted(files)):
+            yield Path(directory)/name
+
+
+def stopped_inventory():
+    # Authenticate every stopped resource, including empty directories and modes.
+    # Bound logical sizes separately from allocated tmpfs blocks.
+    digest = hashlib.sha256()
+    remaining = 448 << 20
+    for root in ("data", "journal", "socket"):
+        for item in entries(HOME/root):
+            info = item.lstat()
+            record = [str(item.relative_to(HOME)), info.st_mode, info.st_ino]
+            if stat.S_ISDIR(info.st_mode):
+                node(item)
+            else:
+                size = size_of(item, remaining)
+                remaining -= size
+                with item.open("rb") as source:
+                    record.append(hashlib.file_digest(source, "sha256").hexdigest())
+            digest.update(seal.encode(record))
+    return digest.hexdigest()
 
 
 def sync(folder):
@@ -93,9 +141,9 @@ def sync(folder):
 
 def database_identity():
     data = HOME/"data"
-    control = regular(data/"global/pg_control")
+    control = regular(data/"global/pg_control", 8192)
     require(len(control) == 8192, OCCUPIED)
-    values = {name: seal.digest_of(regular(data/name)) for name in PROTECTED}
+    values = {name: seal.digest_of(regular(data/name, 1 << 20)) for name in PROTECTED}
     values["cluster"] = control[:8].hex()
     return values
 
@@ -110,10 +158,8 @@ def private_store():
     allowed = JOURNAL | {name+".new" for name in JOURNAL}
     require("witness" in names and names <= allowed, OCCUPIED)
     for name in names:
-        require(regular(state/name), OCCUPIED)
+        require(size_of(state/name, 448 << 20), OCCUPIED)
     owned(HOME/"socket", ())
-    for path in (HOME/"data").rglob("*"):
-        require(not path.is_symlink(), OCCUPIED)
 
 
 class Ownership:
@@ -143,35 +189,73 @@ class Ownership:
             values[RELEASE] = node(HOME/RELEASE)
         if phase in (INITIALIZED, INSTALLED):
             values.update({name: node(HOME/name) for name in RESOURCE})
+            values["inventory"] = stopped_inventory()
             values["database"] = database_identity()
         return values
 
     def publish(self, phase, resources=None):
-        record = self.encode(phase, resources or self.resources(phase))
-        pending = HOME/"owner.next"
-        with pending.open("xb") as output:
-            output.write(record)
+        record = HOME/RECORD
+        marker = self.resources(phase) if resources is None else resources
+        previous = seal.digest_of(regular(record)) if os.path.lexists(record) else None
+        data = self.encode(phase, marker | {"previous": previous})
+        with (HOME/PENDING).open("xb") as output:
+            output.write(data)
             output.flush()
             os.fsync(output)
-        pending.replace(HOME/RECORD)
+        self.commit()
+
+    @staticmethod
+    def commit():
+        (HOME/PENDING).replace(HOME/RECORD)
         sync(HOME)
 
-    def inspect(self, files):
+    def pending(self, previous, action):
+        require(action in ("apply", "walk", "remove", "walk-remove"), OCCUPIED)
+        phase, resources = self.decode(regular(HOME/PENDING))
+        before, prior = self.decode(previous) if previous else (EMPTY, {})
+        predecessor = seal.digest_of(previous) if previous else None
+        require("previous" in resources and resources["previous"] == predecessor, OCCUPIED)
+        require(before in PROGRESS, OCCUPIED)
+        if phase == REMOVING:
+            require(action in ("remove", "walk-remove") and before != EMPTY
+                    and resources.get("prior") == before, OCCUPIED)
+        elif phase == before == INSTALLED:
+            # A clean foreground session republishes its stopped inventory.
+            require(prior.get("inventory") != resources.get("inventory"), OCCUPIED)
+        else:
+            require(PROGRESS.index(phase) == PROGRESS.index(before)+1, OCCUPIED)
+        for key, value in prior.items():
+            if key not in ("inventory", "previous"):
+                require(resources.get(key) == value, OCCUPIED)
+        return phase, resources
+
+    def inspect(self, files, action=None):
         if not os.path.lexists(HOME):
             return EMPTY
         require(HOME.resolve() == HOME and node(HOME) and HOME.stat().st_mode & 0o777 == 0o700,
                 OCCUPIED)
-        phase, resources = self.decode(regular(HOME/RECORD))
+        names = {item.name for item in HOME.iterdir()}
+        previous = regular(HOME/RECORD) if RECORD in names else None
+        pending = PENDING in names
+        if pending:
+            require(previous is None or previous, OCCUPIED)
+            phase, resources = self.pending(previous, action)
+        else:
+            require(previous, OCCUPIED)
+            phase, resources = self.decode(previous)
+        resources.pop("previous")
         origin = resources.pop("prior") if phase == REMOVING else phase
-        require(resources == self.resources(origin), OCCUPIED)
-        names = {RECORD}
+        require(origin in PROGRESS[1:] and resources == self.resources(origin), OCCUPIED)
+        expected = names & {RECORD, PENDING}
         if origin != RESERVED:
             intact(files)
-            names.add(RELEASE)
+            expected.add(RELEASE)
         if origin in (INITIALIZED, INSTALLED):
             private_store()
-            names.update(RESOURCE)
-        owned(HOME, names)
+            expected.update(RESOURCE)
+        owned(HOME, expected)
+        if pending:
+            self.commit()
         return phase
 
 
@@ -227,7 +311,7 @@ def remove(owner, phase, files, interactive):
 
 
 def dispatch(action, owner, selection, files):
-    phase = owner.inspect(files)
+    phase = owner.inspect(files, action)
     if action == "preflight":
         require(phase == EMPTY, OCCUPIED)
         seal.emit(selection.report())
@@ -240,6 +324,8 @@ def dispatch(action, owner, selection, files):
     elif action == "start":
         require(phase == INSTALLED, OCCUPIED)
         service.supervise(HOME, selection)
+        private_store()
+        owner.publish(INSTALLED)
     else:
         raise seal.Refusal("operation")
 
