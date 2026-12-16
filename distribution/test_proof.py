@@ -1,4 +1,5 @@
 """Independent operator evidence and strict frame boundaries."""
+from base64 import b64decode
 from pathlib import Path
 import secrets
 import subprocess
@@ -117,11 +118,42 @@ class Evidence(unittest.TestCase):
         obj.provision(binding())
         self.assertTrue(previous.isdisjoint(obj.fingerprints()))
 
+    def test_channel_uses_authenticated_module(self):
+        files = self.adapters()
+        with patch("adapters.channel.envelope", side_effect=AssertionError("stale module")):
+            frame = drill.verify_adapters(files)
+            self.assertTrue(callable(frame))
+            row = {"generation": 1, "revision": 0, "challenge": "value"}
+            reply = frame(row, {"op": "status"}, "auditor", lambda *_: "")
+            self.assertEqual(reply["signature"], "")
+
+    def test_peer_gets_authenticated_bytes(self):
+        files = self.adapters()
+        observer = files["adapters/observer.py"]
+        original = drill.sites.upload
+
+        def changed(*names, **kwargs):
+            rows = original(*names, **kwargs)
+            rows["observer.py"] = "Y2hhbmdlZA=="
+            return rows
+
+        with patch.object(drill.sites, "upload", changed), \
+                patch.object(drill.sites, "agreements", return_value=[{}]), \
+                patch.object(drill.sites.launcher, "launch", side_effect=InterruptedError) as launch, \
+                self.assertRaises(InterruptedError):
+            drill.sites.install({}, "private", {role: {} for role in drill.sites.ROLES},
+                                supervise=True, observer=observer)
+        self.assertTrue(b64decode(launch.call_args.args[4]["observer.py"]) == observer)
+
+    @staticmethod
+    def adapters():
+        directory = Path(__file__).parent
+        return {"adapters/channel.py": (directory/"adapters/channel.py").read_bytes(),
+                "adapters/observer.py": (directory.parent/"installed/observer.py").read_bytes()}
+
     def test_archive_adapters_checked(self):
         self.assertTrue(hasattr(drill, "verify_adapters"))
-        directory = Path(__file__).parent
-        files = {"adapters/channel.py": (directory/"adapters/channel.py").read_bytes(),
-                 "adapters/observer.py": (directory.parent/"installed/observer.py").read_bytes()}
+        files = self.adapters()
         drill.verify_adapters(files)
         for name in files:
             with self.subTest(adapter=name), self.assertRaises(AssertionError):

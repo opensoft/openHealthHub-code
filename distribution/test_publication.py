@@ -189,7 +189,7 @@ class Publication(unittest.TestCase):
         self.stage()
         with (self.home/"owner").open("wb") as out:
             out.truncate(16385)
-        with patch.object(Path, "read_bytes", side_effect=AssertionError("unbounded read")), \
+        with patch.object(Path, "open", side_effect=AssertionError("unbounded read")), \
                 self.assertRaises(seal.Refusal):
             self.owner.inspect(RELEASE_FILES)
 
@@ -199,6 +199,6 @@ class Publication(unittest.TestCase):
         file.chmod(0o600)
         file.write_bytes(b"damaged, too large")
         file.chmod(0o500)
-        with patch.object(Path, "read_bytes", side_effect=AssertionError("unbounded read")), \
+        with patch.object(Path, "open", side_effect=AssertionError("unbounded read")), \
                 self.assertRaises(seal.Refusal):
             install.intact(RELEASE_FILES)
