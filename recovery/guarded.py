@@ -153,13 +153,16 @@ def retry_dispatch(tx, mid, attempt):
 
 
 def next_due(tx):
+    # Include the chart adapter's ten-second lookahead plus a bounded
+    # scheduling margin. Nothing is released before the actual due time.
+    now = int(time.time())
     with reading() as sql:
-        head = sql("SELECT message_id,attempts,status FROM ehr_outbox "
+        head = sql("SELECT message_id,attempts,status,next_due FROM ehr_outbox "
                    "WHERE pair=%s AND status IN ('ready','sending') AND next_due<=%s "
-                   "ORDER BY seq LIMIT 1", (tx.peer.gate.pair_id(tx.peer.cfg), int(time.time())))
+                   "ORDER BY seq LIMIT 1", (tx.peer.gate.pair_id(tx.peer.cfg), now+12))
     row, = head
-    check(row[2] == "ready")
-    return row[:2]
+    check(row[2] == "ready" and type(row[3]) is int)
+    return row[0], row[1], max(0, row[3]-now)
 
 
 def reject_local(tx, job, mid, attempt):
@@ -179,11 +182,15 @@ def ready_after_holds(tx, held, target):
     check(tx.peer.role == "chart")
     pending = {job["event"]["message_id"]: job for job in held}
     check(target not in pending and len(pending) == len(held))
+    deadline = time.monotonic()+15
     for _ in range(len(pending)+1):
-        mid, attempt = next_due(tx)
+        mid, attempt, wait = next_due(tx)
         if mid == target:
-            return True
-        check(mid in pending)
+            return wait == 0
+        check(mid in pending and time.monotonic()+wait < deadline)
+        if wait:
+            time.sleep(wait)
+        # Native dispatch independently checks eligibility again.
         reject_local(tx, pending.pop(mid), mid, attempt)
     return False
 
