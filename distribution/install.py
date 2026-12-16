@@ -405,7 +405,7 @@ def operate(header, files, plan, store):
     require(files["supervision.json"] == seal.encode(service.POLICY)+b"\n", RELEASE)
     key = hmac.digest(selection.owner, bytes.fromhex(header["signer"]), "sha256")
     with exclusive():
-        require(not os.path.lexists(service.SOCKET), OCCUPIED)
+        require(not os.path.lexists(service.SOCKET.parent), OCCUPIED)
         try:
             dispatch(header["action"], Ownership(key), selection, files)
         except FileNotFoundError:

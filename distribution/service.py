@@ -16,8 +16,13 @@ import sys
 import seal
 from seal import require
 
+
+def socket_endpoint(work):
+    return work/"source"/"socket"
+
+
 ROOT = Path("/run/openhealthhub")
-SOCKET = ROOT/"socket"
+SOCKET = socket_endpoint(Path.cwd())
 PG = Path("/usr/lib/postgresql/15/bin")
 PG_TOOLS = ("postgres", "psql", "pg_ctl", "initdb")
 TOOLS = {name: PG/name for name in PG_TOOLS} | {
@@ -110,6 +115,20 @@ def wait_ready(process):
 
 
 @contextmanager
+def socket_alias(home):
+    # The 011 binary has one compiled socket address in the private work mount.
+    SOCKET.parent.mkdir(mode=0o700)
+    try:
+        SOCKET.symlink_to(home/"socket", target_is_directory=True)
+        try:
+            yield
+        finally:
+            SOCKET.unlink()
+    finally:
+        SOCKET.parent.rmdir()
+
+
+@contextmanager
 def database(home, fresh):
     data = home/"data"
     if fresh:
@@ -119,23 +138,19 @@ def database(home, fresh):
     command = [PG/"postgres", "-D", data, "-k", home/"socket", "-h", "",
                "-c", "unix_socket_permissions=0700", "-c", "shared_buffers=16MB",
                "-c", "log_min_messages=fatal", "-c", "log_min_error_statement=panic"]
-    SOCKET.symlink_to(home/"socket", target_is_directory=True)
-    try:
-        with subprocess.Popen(command, env=CHILD_ENV, stdin=subprocess.DEVNULL,
+    with socket_alias(home), subprocess.Popen(command, env=CHILD_ENV, stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as server:
+        try:
+            wait_ready(server)
+            yield
+        finally:
+            server.send_signal(signal.SIGINT)
             try:
-                wait_ready(server)
-                yield
-            finally:
-                server.send_signal(signal.SIGINT)
-                try:
-                    require(server.wait(timeout=12) == 0, "storage")
-                except subprocess.TimeoutExpired:
-                    server.kill()
-                    server.wait()
-                    raise
-    finally:
-        SOCKET.unlink()
+                require(server.wait(timeout=12) == 0, "storage")
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
+                raise
 
 
 def read(process):

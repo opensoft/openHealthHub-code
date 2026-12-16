@@ -162,7 +162,7 @@ out(not list(root.iterdir()) and all(not Path(name).exists()
 
     def quiet(self):
         return self.view("""
-out(not (root/'socket').is_symlink() and not any(
+out(not os.path.lexists(Path.cwd()/'source') and not any(
     p.read_text().strip() in {'postgres', 'recovery'} for p in Path('/proc').glob('[0-9]*/comm')))
 """)
 
