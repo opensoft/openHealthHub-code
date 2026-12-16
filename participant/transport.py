@@ -146,15 +146,23 @@ class Control:
             return b"refused"
         if previous[self.side] == (action == "grant"):
             return b"refused"
+        try:
+            return self.result(action, previous)
+        except (ValueError, OSError, RecursionError):
+            return b"unknown. Review again."
+
+    def result(self, action, previous):
         status, body = self.request(action, revision=previous["revision"], digest=previous["digest"])
-        if status != 200:
-            return b"refused"
+        if status in (401, 404, 409, 422) and body == b"":
+            return b"refused. Review again."
+        if status != 200 or not self.owner.live(self.side):
+            return b"unknown. Review again."
         expected = dict(previous, revision=previous["revision"]+1)
         expected[self.side] = action == "grant"
         if action == "revoke" and previous["state"] == "active":
             expected["state"] = "paused"
         if policy(body) != expected:
-            return b"refused"
+            return b"unknown. Review again."
         return b"confirmed " + action.encode("ascii")
 
     def handle(self, packet):
