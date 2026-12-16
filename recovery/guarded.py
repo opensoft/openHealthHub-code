@@ -178,6 +178,15 @@ def reject_local(tx, job, mid, attempt):
     check(tx.finish(None) == 0)
 
 
+def wait_for_held(tx, mid, attempt, wait, deadline):
+    while wait:
+        check(time.monotonic()+wait < deadline)
+        time.sleep(wait)
+        observed, count, wait = next_due(tx)
+        check((observed, count) == (mid, attempt))
+    check(time.monotonic() < deadline)
+
+
 def ready_after_holds(tx, held, target):
     check(tx.peer.role == "chart")
     pending = {job["event"]["message_id"]: job for job in held}
@@ -187,9 +196,8 @@ def ready_after_holds(tx, held, target):
         mid, attempt, wait = next_due(tx)
         if mid == target:
             return wait == 0
-        check(mid in pending and time.monotonic()+wait < deadline)
-        if wait:
-            time.sleep(wait)
+        check(mid in pending)
+        wait_for_held(tx, mid, attempt, wait, deadline)
         # Native dispatch independently checks eligibility again.
         reject_local(tx, pending.pop(mid), mid, attempt)
     return False
