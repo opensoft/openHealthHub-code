@@ -1,6 +1,8 @@
 """Out-of-process interruption and scoped removal of the actual packaged service."""
 from pathlib import Path
+import json
 import subprocess
+from unittest.mock import patch
 import sys
 import unittest
 
@@ -21,7 +23,12 @@ out(snapshot())
 """
 
 
+def scratch(machine):
+    return machine.view("out(sorted(p.name for p in root.parent.iterdir() if p != root))")
+
+
 def interrupt(machine, action, stages):
+    before = scratch(machine)
     with subprocess.Popen(machine.argv(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as proc:
         try:
@@ -49,6 +56,7 @@ os.kill(pid, signal.SIGKILL)
 out('stopped')
 """)
             check(outcome == "stopped" and proc.wait(timeout=15) == 137, "interruption")
+            check(scratch(machine) == before, "unowned bootstrap data")
         finally:
             if proc.poll() is None:
                 target.stop_client(proc, 15)
@@ -58,9 +66,24 @@ def same(machine, snapshot):
     check(machine.snapshot() == snapshot and machine.quiet(), "unrelated mutation")
 
 
+def reject_mount(bundle):
+    profile = target.sandbox.profile("target")
+    adjusted = [arg.replace(":rw,exec,", ":rw,noexec,") for arg in profile]
+    check(adjusted != profile, "no negative profile")
+    with patch.object(target.sandbox, "profile", return_value=adjusted), \
+            target.private(*bundle, drill.dependencies()) as machine:
+        machine.provision(binding())
+        initial = machine.view(SENTINEL)
+        for action in ("preflight", "apply"):
+            result = machine.command(action, refuse=True)
+            check(result == {"error": "isolation"}, "non-executable target")
+            same(machine, initial)
+
+
 def removal(machine, initial):
     check(machine.command("remove")["state"] == "empty", "incomplete removal")
     same(machine, initial)
+    check(machine.plan is None and machine.keys is None, "retained credentials")
 
 
 def recovery(bundle):
@@ -90,25 +113,49 @@ def recovery(bundle):
 
 
 def conflicts(bundle):
+    reject_mount(bundle)
     with target.private(*bundle, drill.dependencies()) as machine:
         machine.provision(binding())
         initial = machine.view(SENTINEL)
         machine.command("apply")
         check("exchange/owner" in machine.snapshot(), "missing owner record")
         for mutation in ("root/'exchange/owner'", "root/'exchange/release/bin/recovery'",
-                         "root/'exchange/data/postgresql.conf'", "root/'exchange/journal/witness'"):
+                         "root/'exchange/data/postgresql.conf'", "root/'exchange/data/base'",
+                         "root/'exchange/journal/witness'"):
             machine.view("p="+mutation+"\np.rename(root/'saved')\nout(True)")
             before = machine.snapshot()
             for action in ("start", "apply", "remove"):
                 machine.command(action, refuse=True)
                 same(machine, before)
             machine.view("p="+mutation+"\n(root/'saved').rename(p)\nout(True)")
+        for directory in ("data/base", "release"):
+            path = "root/'exchange/"+directory+"/unexpected'"
+            machine.view("("+path+").mkdir()\nout(True)")
+            before = machine.snapshot()
+            for action in ("start", "apply", "remove"):
+                machine.command(action, refuse=True)
+                same(machine, before)
+            machine.view("("+path+").rmdir()\nout(True)")
         machine.view("p=root/'exchange/foreign'\np.write_bytes(os.urandom(8))\nout(True)")
         before = machine.snapshot()
         machine.command("remove", refuse=True)
         same(machine, before)
         machine.view("(root/'exchange/foreign').unlink()\nout(True)")
         removal(machine, initial)
+
+
+def reject_signer(machine, before):
+    builder = drill.build_release
+    signer = builder.read(machine.metadata["code"], "distribution/signing.py")
+    digest = machine.trust["digest"]
+    different = json.loads(target.sandbox.private_job("sign", signer, digest.encode()))
+    check(different["signer"] != machine.trust["signer"], "reused signer")
+    metadata, _ = drill.seal.verify(machine.data, **different)
+    check(metadata == machine.metadata, "re-endorsement mismatch")
+    for action in ("apply", "start", "remove"):
+        result = machine.command(action, auth=different, refuse=True)
+        check(result == {"error": "ownership"}, "unverified signer change")
+        same(machine, before)
 
 
 def populated(machine, path):
@@ -123,6 +170,7 @@ def populated(machine, path):
     before = machine.snapshot()
     machine.command("apply")
     same(machine, before)
+    reject_signer(machine, before)
     plan, other = drill.target.provision(machine.target, machine.trust["digest"], binding())
     for action in ("apply", "start", "remove"):
         machine.command(action, plan=plan, keys=other, refuse=True)
