@@ -57,6 +57,63 @@ class Supervisor(unittest.TestCase):
             rehearse.run_cases(Broken, ("test_a", "test_b"))
         self.assertEqual(calls, ["unsafe"])
 
+    def test_current_peers_required_at_approval(self):
+        run = self.runbook
+        run.settled.append(self.task)
+        before = {"id": "original"}
+        after = {"id": "changed"}
+        run.relay.call = Mock(side_effect=[{"receipts": before, "reads": []}, before,
+                                          {"receipts": after, "reads": []}, after])
+        run.request = Mock(side_effect=lambda action, **data: "denied" if action == "invalidate" else "ok")
+        self.assertEqual(run.compare(), "ok")
+        self.assertEqual(run.resume("approver"), "denied")
+        self.assertEqual(run.request.call_args.args[0], "invalidate")
+
+    def test_receipt_after_restore(self):
+        run = self.runbook
+        run.request = Mock(return_value={"delivery": self.task["event"]["delivery_id"]})
+        run.status = Mock(return_value={"path": "hub"})
+        run.forward = Mock(return_value=True)
+        run.relay.call = Mock(return_value={})
+        run.pause_restore = Mock()
+
+        def handle(index, operation, **data):
+            if operation == "confirm":
+                return None if run.pause_restore.called else "read_final_facts"
+            return 1
+
+        run.relay.handle = Mock(side_effect=handle)
+        with patch.object(rehearse.sites, "authority", return_value=True):
+            with self.assertRaises(ValueError):
+                run.deliver(self.task, "restore")
+        self.assertTrue(run.pause_restore.called)
+        self.assertEqual([c.args[0] for c in run.request.call_args_list], ["assign"])
+        self.assertEqual([c.args[1] for c in run.relay.handle.call_args_list], ["confirm"])
+
+    def test_full_comparison_reaches_installed_peer(self):
+        import importlib
+        import io
+        from probe import encoded, ident
+        tasks = []
+        for _ in range(8):
+            task = item(self.binding)
+            task["event"]["change"]["targets"].extend(
+                dict(kind="Condition", ref=ident(), version=1) for _ in range(127))
+            tasks.append(task)
+        frame = {"action": "observe", "tasks": tasks}
+        wire = encoded(frame) + b"\n"
+        self.assertGreater(len(wire), 65536)
+        with patch.dict(sys.modules, {"fixture": Mock(), "frappe": Mock(), "committed": Mock(),
+                                      "siteio": Mock()}):
+            site = importlib.import_module("guarded")
+            stream = io.BytesIO()
+            site.response(stream, frame)
+            stream.seek(0)
+            observed = site.receive(stream)
+            self.assertEqual(observed, frame)
+            observed["tasks"][-1]["event"]["change"]["targets"][-1]["version"] += 1
+            self.assertNotEqual(encoded(observed), encoded(frame))
+
     def test_observation_counts_toward_wait(self):
         costs = []
 
