@@ -23,6 +23,13 @@ class Confirmation(unittest.TestCase):
     def test_exact(self):
         self.assertIs(self.valid([self.record]), True)
 
+    def test_unexpected_or_unbound_outcome(self):
+        for outcome in (dict(self.action, retry=True), dict(self.action, reconcile=True),
+                        dict(self.action, extra=0), {}, None, {"action": "unknown"}):
+            row = (*self.bound, outcome, self.record[-1])
+            self.assertIs(self.observer.confirmed(self.bound, outcome, [row],
+                          pending=False, expired=False, staged=False, exact=True), False)
+
     def test_pending_or_conflicting(self):
         for changes in (dict(pending=True), dict(expired=True), dict(staged=True), dict(exact=False)):
             self.assertIs(self.valid([self.record], **changes), False)

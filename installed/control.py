@@ -8,7 +8,8 @@ import time
 import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).parent/"participant"))
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE/"participant"), str(HERE)]
 import controller
 from screen_cases import InstalledScreen
 from test_activation import Activation
