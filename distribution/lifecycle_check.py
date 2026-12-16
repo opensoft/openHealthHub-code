@@ -185,6 +185,19 @@ def reject_signer(machine, before):
         same(machine, before)
 
 
+def verify_restore(path, observed):
+    generation = path.status()["generation"]
+    path.ok("operator", "backup")
+    restored = path.ok("operator", "restore")
+    check(restored["generation"] > generation and restored["path"] == "paused", "restore authority")
+    path.stop()
+    path.open()
+    status = path.status()
+    for name in ("revision", "generation", "receipts", "consumed", "expires", "path"):
+        check(status[name] == restored[name], "restore restart")
+    check(status["receipts"] == 1 and path.ledger() == observed, "restore outcome")
+
+
 def populated(machine, path):
     initial = machine.view(SENTINEL)
     machine.command("apply")
@@ -207,6 +220,7 @@ def populated(machine, path):
     for key in ("revision", "expires", "generation", "decisions", "receipts", "jobs", "path"):
         check(prior[key] == current[key], "changed committed state " + key)
     check(path.admit(item) == "known" and path.ledger() == observed, "duplicate")
+    verify_restore(path, observed)
     path.stop()
     identities = machine.identities()
     removal(machine, initial)
