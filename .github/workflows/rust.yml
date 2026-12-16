@@ -68,6 +68,17 @@ jobs:
       - name: Verify independent removal after supervisor loss
         run: python3 -IB recovery/test_orphan.py
 
+  distribution:
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify public package, identity and lifecycle contracts
+        run: python3 -IB -m unittest discover -s distribution
+
   rust:
     needs: preflight
     runs-on: ubuntu-24.04

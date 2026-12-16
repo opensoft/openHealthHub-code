@@ -21,6 +21,7 @@ CONTRACTS = {
 }
 INPUTS = {
     "frappe": "15.128.0", "image": PEERS, "setuptools": "84.2.1",
+    "pip": "26.3", "wheel": "0.48.0",
     "frappe_license": "bc6001a54ffcc4ab520424d7dbb85b293578efcdcb7d8f8055e00dddf942e5d7",
     "peer_license": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
     "upstreams": "e53c186cb1f8990e02f30f73f8c9572ef849363ab08d3cf1ddfc8d9712d2a78d",

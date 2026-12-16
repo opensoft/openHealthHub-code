@@ -29,6 +29,9 @@ class Compilation(unittest.TestCase):
         build = require_module(self, "build_release")
         head = subprocess.check_output(["git", "-C", HERE, "rev-parse", "HEAD"]).decode().strip()
         first = build.twice(head)
+        self.verify_files(first)
+
+    def verify_files(self, first):
         self.assertEqual(set(first), {"notices.json", "bin/recovery"})
         binary = first["bin/recovery"]
         self.assertEqual(binary[:6], b"\x7fELF\x02\x01")

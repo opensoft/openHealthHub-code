@@ -73,6 +73,9 @@ class Fresh(unittest.TestCase):
     def test_two_fresh_targets(self):
         drill = require_module(self, "drill")
         records = drill.run(PEERS, installed)
+        self.verify_records(records)
+
+    def verify_records(self, records):
         self.assertEqual(len(records), 2)
         for key in ("target", "keys", "ledger", "witness", "peer", "scope"):
             self.assertEqual(len({record[key] for record in records}), 2, "shared resource")
