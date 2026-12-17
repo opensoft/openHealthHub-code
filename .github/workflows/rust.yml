@@ -94,6 +94,19 @@ jobs:
       - name: Exercise the journal on isolated PostgreSQL
         run: python3 -IB upgrades/check_database.py
 
+  operations:
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify the mandatory operations job
+        run: python3 -IB ci/test_operations.py
+      - name: Check observation, procedures, packages and evidence integrity
+        run: python3 -IB -m unittest discover -s operations
+
   rust:
     needs: preflight
     runs-on: ubuntu-24.04
