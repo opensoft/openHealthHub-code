@@ -10,6 +10,7 @@ import subprocess
 import time
 from uuid import uuid4
 
+from intake import CleanupHeld
 from telemetry import PUBLIC, encode, require, sign
 
 HERE = Path(__file__).resolve().parent
@@ -30,10 +31,22 @@ class Wire:
         self.child = child
         self.buffer = bytearray()
 
-    def send(self, line):
-        require(b"\n" not in line)
-        self.child.stdin.write(line+b"\n")
-        self.child.stdin.flush()
+    def send(self, line, seconds=10):
+        require(b"\n" not in line and len(line) < 131072)
+        end = time.monotonic()+seconds
+        fd = self.child.stdin.fileno()
+        os.set_blocking(fd, False)
+        packet = memoryview(line+b"\n")
+        while packet:
+            left = end-time.monotonic()
+            if left <= 0 or not select.select([], [fd], [], left)[1]:
+                raise TimeoutError("station")
+            try:
+                count = os.write(fd, packet)
+            except BlockingIOError:
+                continue
+            require(count > 0)
+            packet = packet[count:]
 
     def read(self, seconds=20):
         end = time.monotonic()+seconds
@@ -49,6 +62,13 @@ class Wire:
         return line.decode("ascii")
 
 
+def profile(args):
+    target = ["--tmpfs", "/run/openhealthhub:rw,exec,nosuid,nodev,"
+              "uid=65534,gid=65534,mode=0700,size=448m"]
+    require(args[-2:] == target)
+    return args[:-2]
+
+
 @contextmanager
 def station(role):
     import sandbox
@@ -56,7 +76,8 @@ def station(role):
     members = (*MODULES[role], role+".py", "telemetry.py", "incidents.py")
     source = sites.launcher.gate()+BOOT+"import "+role+"\n"+role+".main()\n"
     name = "ohh-014-"+uuid4().hex
-    command = [*sandbox.profile("target")[:-2], "--name", name, "-i", sandbox.image("target"),
+    command = [*profile(sandbox.profile("target")), "--name", name,
+               "--label", "ohh.007="+name, "-i", sandbox.image("target"),
                "timeout", "-s", "KILL", "400", "python3", "-IBu", "-c", source]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as child:
@@ -69,35 +90,39 @@ def station(role):
             child.stdin.close()
             require(child.wait(10) == 0 and not wire.buffer and not child.stdout.read(1))
         finally:
-            if child.poll() is None:
-                child.stdin.close()
-                try:
-                    child.wait(12)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait()
-            sites.launcher.removed(name)
+            try:
+                sites.launcher.cleanup([(name, child)])
+            except (RuntimeError, OSError, subprocess.SubprocessError):
+                raise CleanupHeld() from None
+
+
+def receive_current(channel, key, slot, observe, fault):
+    fresh = observe()
+    channel.send(sign(key, slot, fresh).hex().encode())
+    row = json.loads(channel.read())
+    require(row["stale"] is False and row["age"] == 0)
+    require(all(row[k] == fresh[k] for k in PUBLIC))
+    require(row["ready"] is (fault == ["receipt"]))
+    return row, fresh
 
 
 def watch(observe, cause):
     key = secrets.token_bytes(32)
-    fault = sorted(["service", "storage"] if cause == "service" else [cause])
+    fault = ["service", "storage"] if cause == "service" else [cause]
     with station("receiver") as channel:
         channel.send(key.hex().encode())
         require(channel.read() == "listening")
-        for slot in range(2):
-            fresh = observe()
-            channel.send(sign(key, slot, fresh).hex().encode())
-            row = json.loads(channel.read())
-            if slot == 0:
-                opened = row["opened"]
-            require(row["opened"] == ([] if slot else fault) and row["incidents"] == fault)
-            require(row["stale"] is False and row["age"] == 0 and not row["cleared"])
-            require(all(row[k] == fresh[k] for k in PUBLIC))
-            require(row["ready"] is (cause == "receipt"))
+        start, _ = receive_current(channel, key, 0, observe, fault)
+        require(start["opened"] == start["incidents"] == fault and not start["cleared"])
         first, stale = (json.loads(channel.read()) for _ in range(2))
         require(first["age"] == 5 and first["stale"] is False and not first["opened"])
         require(stale["age"] == 10 and stale["opened"] == ["observation"] and
                 stale["stale"] is True and all(stale[k] is None for k in (*PUBLIC, "ready")))
+        # Only a new observation after two verified samples may drive diagnosis.
+        pending, _ = receive_current(channel, key, 3, observe, fault)
+        require(not pending["opened"] and not pending["cleared"])
+        require(pending["incidents"] == sorted([*fault, "observation"]))
+        row, fresh = receive_current(channel, key, 4, observe, fault)
+        require(row["incidents"] == fault and row["cleared"] == ["observation"] and not row["opened"])
     view = {k: row[k] for k in (*PUBLIC, "age", "stale")} | {"progress": fresh["progress"]}
-    return view, {"opened": opened, "age": stale["age"], "missing": stale["stale"]}
+    return view, {"opened": start["opened"], "age": stale["age"], "missing": stale["stale"]}

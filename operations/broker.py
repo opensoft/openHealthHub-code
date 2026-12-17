@@ -79,20 +79,18 @@ class Broker:
         self.published = False
         self.rejected = 0
         self.count = 0
-        self.signals = None
+        self.pending = 0
         self.routes = []
 
     def measure(self):
         import rehearsal
-        if self.cause in (STORAGE, "service") and self.signals is not None:
-            state = self.signals
-        else:
-            state = self.path.status()
         actual = self.path.ledger()
-        native(actual, self.count, pending=state["jobs"]-self.count)
+        native(actual, self.count, pending=self.pending)
         lease = self.path.lease if self.count > 1 else {"expires": 0}
-        return monitor.observe(self.machine, self.binary, self.path.current(), state, self.published,
-                               self.rejected, actual["receipts"], lease["expires"], rehearsal.clock())
+        return monitor.observe(self.machine, self.binary, self.path.current(), self.path.status,
+                               published=self.published, rejected=self.rejected,
+                               commitments=actual["receipts"], expiry=lease["expires"],
+                               now=rehearsal.clock())
 
     def route(self, expected):
         row = self.measure()
@@ -137,10 +135,12 @@ class Broker:
         self.path.kill_chart(self.count, "after")
         task, = self.path.sweep()
         require(self.path.admit(task) == "ok")
+        self.pending = 1
         require(self.route("active")["authorized"] == 1)
         self.path.defer = late
         require(self.path.deliver(task, "after" if late else "ordinary") == "accepted")
         self.count += 1
+        self.pending = 0
         native(self.path.ledger(), self.count)
         require(self.path.other_ledgers() == self.others)
         require(not self.path.sweep() and self.path.status()["receipts"] == 1)
@@ -160,7 +160,6 @@ class Broker:
         require(self.machine.view("out((root/'exchange/journal/checkpoint').is_file())"))
 
     def disturb(self):
-        self.signals = self.path.status()
         if self.cause == RECEIPT:
             self.send_once(True)
         elif self.cause == "authority":
@@ -176,20 +175,31 @@ class Broker:
 
     def watch(self):
         import stations
+        prior = self.path.preserved()
         self.disturb()
         self.before = self.path.preserved()
-        view, self.alert = stations.watch(self.measure, self.cause)
-        return view
+        require(self.before[1] == prior[1])
+        require(self.cause == RECEIPT or self.before[0] == prior[0])
+        try:
+            view, self.alert = stations.watch(self.measure, self.cause)
+            return view
+        except Exception:
+            if self.path.hub is not None:
+                self.emergency()
+            raise
 
     def restart(self):
         require(self.machine.inventory() and self.machine.quiet())
         ready = self.path.open()
         require(ready["receipts"] == 1 and ready["consumed"] == 1)
-        self.signals = None
         require(self.machine.executable() == self.binary)
 
-    def pause(self):
+    def emergency(self):
         pause(self.path)
+        require(self.path.status()["path"] == PAUSED)
+
+    def pause(self):
+        self.emergency()
         self.route(PAUSED)
 
     def hold(self):

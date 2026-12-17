@@ -28,10 +28,10 @@ class Bundle(unittest.TestCase):
         self.assertEqual(header["source"], self.source)
         self.assertEqual(header["digests"], {k: seal.digest_of(v) for k, v in files.items()})
         self.assertEqual(self.data, self.pack.encode(self.source, dict(reversed(list(files.items())))))
-        self.assertTrue({"code/operations/operator.md", "code/operations/procedures.py",
+        self.assertLessEqual({"code/operations/operator.md", "code/operations/procedures.py",
                          "code/upgrades/console13.py", "base.tar", "delta.tar",
                          "code/distribution/seal.py", "code/operations/broker.py",
-                         "code/operations/receiver.py", "spec/contracts/upstreams.lock.json"} <= files.keys())
+                         "code/operations/receiver.py", "spec/contracts/upstreams.lock.json"}, files.keys())
 
     def test_substituted_or_unapproved_signer(self):
         second = signing.sign(self.proof["digest"])

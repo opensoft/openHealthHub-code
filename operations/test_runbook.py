@@ -18,6 +18,9 @@ PATHS = {"receipt": ("pause", "inspect", "upgrade", "restore", "rollback", "comp
 def symptoms(cause):
     changes = {"authority": {"authority": False}, "storage": {"storage": False},
                "service": {"alive": False, "storage": False}, "receipt": {"uncertain": 1}}
+    if cause in ("service", "storage"):
+        fields = ("authorized", "queued", "held", "uncertain", "expired", "progress")
+        changes[cause].update(dict.fromkeys(fields), route="unknown")
     return reading(**changes[cause]) | {"age": 0, "stale": False}
 
 
@@ -76,8 +79,25 @@ class Manual(unittest.TestCase):
     def test_uncertain_data_cannot_release(self):
         for value in ({"stale": True}, {"age": 5}, {"storage": None}, {"alive": 1},
                       {"authority": False}, {"uncertain": 0}, {"foreign": "sensitive"}):
+            candidate = symptoms("receipt") | value
             with self.subTest(field=next(iter(value))), self.assertRaises(ValueError):
-                self.api.diagnose(symptoms("receipt") | value)
+                self.api.diagnose(candidate)
 
     def test_guide_has_independent_pin(self):
         self.assertEqual(sha256(self.data).hexdigest(), self.api.GUIDE)
+
+
+    def test_contradictory_fresh_results_stop_before_action(self):
+        for cause, changes in (("service", {"authorized": 1}),
+                               ("receipt", {"authorized": 1}),
+                               ("receipt", {"route": "disabled"}),
+                               ("storage", {"route": "active", "queued": 0}),
+                               ("authority", {"route": "idle", "queued": 1}),
+                               ("service", {"disposal": "verified"})):
+            actions = []
+            def issue(step):
+                actions.append(step)
+                return symptoms(cause) | changes if step == "watch" else "verified"
+            with self.subTest(cause=cause, changes=changes), self.assertRaises(ValueError):
+                self.api.follow(self.data, issue)
+            self.assertEqual(actions[-1], "watch")

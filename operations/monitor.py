@@ -1,5 +1,5 @@
 """Read-only collector for a single synthetic installation."""
-from telemetry import FLAGS, number, require, validate
+from telemetry import COUNTERS, FLAGS, number, require, validate
 
 PROBE = """
 import subprocess
@@ -39,10 +39,15 @@ def dependencies(machine, expected, authority):
     return {"alive": active == expected, "storage": storage, "authority": authority}
 
 
-def observe(machine, expected, authority, row, published, rejected, commitments, expiry, now):
+def observe(machine, expected, authority, status, *, published, rejected, commitments, expiry, now):
     # This fixture has a single sender and no parallel dispatch. A native
     # effect without a service receipt must never count as queued work.
     signals = dependencies(machine, expected, authority)
+    if not signals["alive"] or not signals["storage"]:
+        unknown = dict.fromkeys((*COUNTERS, "progress"))
+        return validate(unknown | signals | {"route": "unknown", "rejected": rejected,
+                                             "disposal": "pending"})
+    row = status()
     progress = number(row["receipts"])
     uncertain = number(commitments-progress)
     held = number(row["held"])

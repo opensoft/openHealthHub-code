@@ -1,9 +1,11 @@
 """Build the approved controller and both signed releases twice without private keys."""
+import fcntl
 import json
 import os
 import re
 from pathlib import Path
 import sys
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 ASSEMBLY = HERE.parents[1]
@@ -15,6 +17,9 @@ import sandbox
 import seal
 from intake import canonical, digest, require
 
+LAUNCHER = "intake.py"
+ARCHIVE = "operations.tar"
+APPROVAL = "approval.json"
 STORAGE = ASSEMBLY/".git/offline/openhealthhub"
 PREVIOUS = {
     "base": ("0.12.0", "e484df1a202ad7ab2b8f1acee78af8686518f116",
@@ -33,10 +38,7 @@ def encode(source, files):
 
 
 def private(path, maximum):
-    info = path.lstat()
-    require(path.resolve() == path and path.is_file() and info.st_nlink == 1)
-    require(info.st_uid == os.getuid() and not info.st_mode & 0o077 and 0 < info.st_size <= maximum)
-    return path.read_bytes()
+    return intake.private_bytes(path, maximum)
 
 
 def predecessor(name):
@@ -81,25 +83,37 @@ def release(code):
     require(meta["source"] == code and meta["digests"][intake.GUIDE] == procedures.GUIDE)
     record = {"launcher": digest(launcher), "guide": procedures.GUIDE,
               "proof": proof, "approval": approval}
-    return {"intake.py": launcher, "operations.tar": raw, "approval.json": canonical(record)}
+    return {LAUNCHER: launcher, ARCHIVE: raw, APPROVAL: canonical(record)}
 
 
 def save(root, source, contents):
     require(re.fullmatch("[0-9a-f]{40}", source) and source != "0"*40)
-    require(contents.keys() == {"approval.json", "operations.tar", "intake.py"})
+    require(contents.keys() == {APPROVAL, ARCHIVE, LAUNCHER})
     require(root.resolve() == root and root.is_dir())
     version = root/"0.14.0"
     version.mkdir(mode=0o700, exist_ok=True)
     require(version.resolve() == version and version.stat().st_uid == os.getuid()
             and not version.stat().st_mode & 0o077)
     output = version/source
-    output.mkdir(mode=0o700)
+    with tempfile.TemporaryDirectory(dir=version) as stage:
+        prepare(Path(stage), contents)
+        directory = os.open(version, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX)
+            if os.path.lexists(output):
+                raise FileExistsError("candidate exists")
+            os.rename(stage, output)
+        finally:
+            os.close(directory)
+    return output
+
+
+def prepare(output, contents):
     for filename, data in contents.items():
         with os.fdopen(os.open(output/filename, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600),
                        "wb") as artifact:
             artifact.write(data)
         require(private(output/filename, intake.LIMIT) == data)
-    return output
 
 
 if __name__ == "__main__":
@@ -107,5 +121,5 @@ if __name__ == "__main__":
     source = build_release.revision()
     contents = release(source)
     save(STORAGE, source, contents)
-    print(source, digest(contents["operations.tar"]), digest(contents["intake.py"]),
-          digest(contents["approval.json"]))
+    print(source, digest(contents[ARCHIVE]), digest(contents[LAUNCHER]),
+          digest(contents[APPROVAL]))

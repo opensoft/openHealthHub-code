@@ -13,8 +13,8 @@ def checksum(data):
 
 
 RUN = "45"*32
-RELEASE = dict(source="ab"*20, guide="89"*32, launcher="23"*32,
-               manifest="34"*32, digest="ef"*32, signer="01"*32)
+RELEASE = {"source": "ab"*20, "guide": "89"*32, "launcher": "23"*32,
+           "manifest": "34"*32, "digest": "ef"*32, "signer": "01"*32}
 
 
 def observed(cause):
@@ -26,7 +26,7 @@ def observed(cause):
         routes.append("paused")
     return {"run": RUN, "cause": cause, "diagnosis": cause,
             "steps": [*SETUP, *PATHS[cause], "dispose"], "routes": routes,
-            "native": dict(accepted=count, receipts=count, billing=0, batches=0, outbound=0),
+            "native": {"accepted": count, "receipts": count, "billing": 0, "batches": 0, "outbound": 0},
             "reviewed": 1, "disposal": "verified",
             "opened": ["service", "storage"] if cause == "service" else [cause],
             "age": 10, "missing": True, "generation": count}
@@ -45,8 +45,9 @@ class Detached(unittest.TestCase):
         self.ref = checksum(self.value)
 
     def reject(self):
+        witness = checksum(self.value)
         with self.assertRaises(ValueError):
-            self.api.verify(self.value, RELEASE, checksum(self.value))
+            self.api.verify(self.value, RELEASE, witness)
 
     def test_independently_recorded_inventory(self):
         self.api.verify(self.value, RELEASE, self.ref)

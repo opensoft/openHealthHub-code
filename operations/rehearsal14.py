@@ -1,5 +1,5 @@
 """Clean synthetic controller. Never transmit a cause or a service identity to the operator."""
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 import io
 import json
 import os
@@ -13,6 +13,7 @@ HERE = Path(__file__).resolve().parent
 CODE = HERE.parent
 sys.path[:0] = [str(HERE), str(CODE/"distribution"), str(CODE/"upgrades")]
 import broker
+from intake import CleanupHeld
 import procedures
 import stations
 from telemetry import encode, require
@@ -20,6 +21,18 @@ from telemetry import encode, require
 CAUSES = ("receipt", "authority", "service", "storage")
 APPROVAL = {"digest": "438314fe1a577f0cac69aeb6477fa6221936284a029f9b22e95f12b3d609bda5",
             "signer": "f55b6db3c90cf2cd4ef0ab1796f93e5a06663718226d2efe9a5ce948a3e9de15"}
+
+
+@contextmanager
+def checked_resource(manager):
+    resource = manager.__enter__()
+    try:
+        yield resource
+    finally:
+        try:
+            manager.__exit__(*sys.exc_info())
+        except Exception:
+            raise CleanupHeld() from None
 
 
 def releases():
@@ -58,7 +71,7 @@ def scenario(peers, binding, releases_in_use, cause, run):
     prior, delta, frame = releases_in_use
     order = broker.Order(cause)
     with stations.station("operator_process") as operator:
-        with target.private(*prior, drill.dependencies()) as machine:
+        with checked_resource(target.private(*prior, drill.dependencies())) as machine:
             path = rehearsal.Work(peers, binding, machine, frame)
             host = broker.Broker(path, cause, delta, APPROVAL)
             try:
@@ -77,7 +90,7 @@ def group(packages, verified, causes, run):
     import seal
     records, identities = [], []
     _, files = seal.verify(verified[0][0], **verified[0][1])
-    with drill.peers_with_readers() as active:
+    with checked_resource(drill.peers_with_readers()) as active:
         sites, bindings = drill.sites.install(active, "ohh-014-"+uuid4().hex, packages,
                                              supervise=True, observer=files["adapters/observer.py"])
         for index, cause in enumerate(causes):
@@ -113,6 +126,10 @@ def rehearse(identity, peers):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    with redirect_stdout(io.StringIO()):
-        result = rehearse(json.load(sys.stdin), sys.argv[1])
+    try:
+        with redirect_stdout(io.StringIO()):
+            result = rehearse(json.load(sys.stdin), sys.argv[1])
+    except CleanupHeld:
+        print("cleanup")
+        raise SystemExit(2) from None
     print(encode(result).decode())

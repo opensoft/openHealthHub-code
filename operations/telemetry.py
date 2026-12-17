@@ -27,6 +27,12 @@ def validate(sample):
     require(type(sample) is dict and sample.keys() == {*PUBLIC, "progress"})
     for name in FLAGS:
         require(type(sample[name]) is bool)
+    if sample["route"] == "unknown":
+        require(not sample["alive"] or not sample["storage"])
+        require(all(sample[k] is None for k in (*COUNTERS, "progress") if k != "rejected"))
+        number(sample["rejected"], 64)
+        require(sample["disposal"] in OUTCOMES)
+        return sample.copy()
     for name in (*COUNTERS, "progress"):
         number(sample[name], 64)
     require(sample["route"] in ROUTES and sample["disposal"] in OUTCOMES)

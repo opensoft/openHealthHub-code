@@ -25,13 +25,18 @@ SOURCES = {
     "upgrades": "compatibility console13 coordinator installed_check migration progress "
                 "rehearsal release_pair rollback session trusted",
     "operations": "procedures operator_process incidents telemetry receiver monitor broker "
-                  "stations rehearsal14"
+                  "stations rehearsal14 intake"
 }
 MODULES = frozenset("code/"+area+"/"+name+".py"
                     for area, names in SOURCES.items() for name in names.split())
 MEMBERS = MODULES | {GUIDE, *BUNDLES, *CONTRACTS}
 LIMIT = 16*1024*1024
 RAM = "/dev/shm"
+
+
+class CleanupHeld(RuntimeError):
+    def __init__(self):
+        super().__init__("cleanup")
 
 
 def require(condition):
@@ -109,13 +114,19 @@ def opened(data, proof, approval):
     return meta, files
 
 
-def archive():
-    path = Path(__file__).resolve().with_name("operations.tar")
+def private_bytes(path, limit):
+    require(path.resolve() == path)
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         info = os.fstat(stream.fileno())
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid())
-        require(0 < info.st_size <= LIMIT and not info.st_mode & 0o077)
-        return stream.read(LIMIT+1)
+        require(0 < info.st_size <= limit and not info.st_mode & 0o077)
+        data = stream.read(limit+1)
+        require(len(data) == info.st_size)
+        return data
+
+
+def archive():
+    return private_bytes(Path(__file__).resolve().with_name("operations.tar"), LIMIT)
 
 
 def launch(peers, record):
@@ -123,6 +134,7 @@ def launch(peers, record):
     require(record["launcher"] == digest(Path(__file__).read_bytes()))
     meta, files = opened(archive(), record["proof"], record["approval"])
     require(record["guide"] == meta["digests"][GUIDE])
+    require(record["launcher"] == meta["digests"][OPS+"intake.py"])
     require(Path(peers).is_absolute() and Path(peers).resolve() == Path(peers))
     with tempfile.TemporaryDirectory(dir=RAM) as home:
         for name in MEMBERS:
@@ -138,6 +150,8 @@ def launch(peers, record):
                                 input=canonical(identity), env={"HOME": home, "PATH": "/usr/bin:/bin",
                                 "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"},
                                 timeout=2400, check=False, capture_output=True)
+        if result.returncode == 2 and result.stdout == b"cleanup\n" and not result.stderr:
+            raise CleanupHeld()
         require(result.returncode == 0 and not result.stderr and len(result.stdout) <= 32768)
         report = json.loads(result.stdout)
         require(report["identity"] == identity)
@@ -148,9 +162,14 @@ def main():
     os.umask(0o077)
     try:
         require(len(sys.argv) == 2)
-        record = json.loads(sys.stdin.buffer.read(2049))
+        raw = sys.stdin.buffer.read(2049)
+        require(0 < len(raw) <= 2048)
+        record = json.loads(raw)
+        require(raw == canonical(record))
         result = launch(sys.argv[1], record)
         print(canonical(result).decode())
+    except CleanupHeld:
+        raise SystemExit("cleanup") from None
     except (ValueError, LookupError, OSError, TypeError, RuntimeError, subprocess.SubprocessError):
         raise SystemExit("operations qualification held") from None
 

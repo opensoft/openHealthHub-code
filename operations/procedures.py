@@ -27,9 +27,11 @@ def diagnose(view):
     require(type(view) is dict and view.get("stale") is False and number(view.get("age")) == 0)
     sample = validate({k: v for k, v in view.items() if k not in ("stale", "age")})
     require(sample["disposal"] == "pending" and not sample["expired"])
-    if not sample["alive"]:
-        require(not sample["storage"] and sample["authority"] and not sample["uncertain"])
-        return "service"
+    if not sample["alive"] or not sample["storage"]:
+        require(sample["route"] == "unknown" and sample["authority"] and not sample["storage"])
+        return "storage" if sample["alive"] else "service"
+    require(sample["route"] in ("idle", "paused") and not sample["authorized"])
+    require(not sample["queued"] and not sample["held"] and sample["uncertain"] <= 1)
     causes = [k for k in FLAGS[1:] if not sample[k]]
     if sample["uncertain"]:
         causes.append("receipt")

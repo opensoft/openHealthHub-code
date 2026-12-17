@@ -97,8 +97,9 @@ class Alerts(unittest.TestCase):
     def test_malformed_private_values_never_echo(self):
         private = "foreign-token-sensitive-clinical-marker"
         for i, field in enumerate(("user", "route", "disposal", "alive", "progress", "rejected"), 1):
+            candidate = reading(**{field: private})
             with self.assertRaises(ValueError) as caught:
-                self.api.validate(reading(**{field: private}))
+                self.api.validate(candidate)
             self.assertNotIn(private, str(caught.exception))
             view = self.host.poll(5000*i, b"?"*32+private.encode())
             self.assertNotIn(private, json.dumps(view))

@@ -74,13 +74,14 @@ def verify(report, identity, witness):
 
 
 def candidate(home, receipt):
-    record = confirm((home/"approval.json").read_bytes(), receipt)
+    record = confirm(intake.private_bytes(home/"approval.json", 2048), receipt)
     exact_fields(record, ("proof", "approval", "guide", "launcher"))
-    require(record["launcher"] == digest((home/"intake.py").read_bytes()) ==
+    require(record["launcher"] == digest(intake.private_bytes(home/"intake.py", 65536)) ==
             digest(Path(intake.__file__).read_bytes()))
-    meta, files = intake.opened((home/"operations.tar").read_bytes(),
+    meta, files = intake.opened(intake.private_bytes(home/"operations.tar", intake.LIMIT),
                                 record["proof"], record["approval"])
     require(record["guide"] == procedures.GUIDE == meta["digests"][intake.GUIDE])
+    require(record["launcher"] == meta["digests"][intake.OPS+"intake.py"])
     procedures.parse(files[intake.GUIDE])
     return dict(record["approval"], source=meta["source"], guide=record["guide"],
                 launcher=record["launcher"], manifest=digest(canonical(meta)))

@@ -18,7 +18,9 @@ class LocalClock:
             if not select.select([0], [], [], left/1000)[0]:
                 break
             part = os.read(0, 2049-len(data))
-            require(part)
+            if not part:
+                data.clear()
+                break
             data.extend(part)
             if data.endswith(b"\n") or len(data) >= 2049:
                 break
@@ -52,4 +54,4 @@ def sample(key, clock, emit, count):
 def main():
     key = bytes.fromhex(sys.stdin.buffer.readline(66).decode("ascii").strip())
     print("listening", flush=True)
-    sample(key, LocalClock(), lambda item: print(encode(item).decode(), flush=True), 4)
+    sample(key, LocalClock(), lambda item: print(encode(item).decode(), flush=True), 5)
