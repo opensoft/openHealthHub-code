@@ -76,3 +76,13 @@ class Operations(unittest.TestCase):
         with self.assertRaises(ValueError):
             host.rehearse({}, None)
         self.assertEqual(set(host.CAUSES), {"receipt", "storage", "authority", "service"})
+
+
+    def test_native_accepted_queue_has_exact_pending_count(self):
+        host = module(self, "broker")
+        pending = {"accepted": 0, "receipts": 0, "billing": 0, "batches": 0, "outbound": 1}
+        host.native(pending, 0, pending=1)
+        with self.assertRaises(ValueError):
+            host.native(pending, 0)
+        with self.assertRaises(ValueError):
+            host.native(pending | {"outbound": 2}, 0, pending=1)

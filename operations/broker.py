@@ -29,8 +29,9 @@ class Order:
         require(self.cause == diagnosis and tuple(self.completed) == self.chosen)
 
 
-def native(observed, expected):
-    for key in ("accepted", "receipts", "billing", "batches", "outbound"):
+def native(observed, expected, *, pending=0):
+    require(number(observed["outbound"]) == number(pending, 1))
+    for key in ("accepted", "receipts", "billing", "batches"):
         count = expected if key in ("accepted", "receipts") else 0
         require(number(observed[key]) == count)
 
@@ -88,7 +89,7 @@ class Broker:
         else:
             state = self.path.status()
         actual = self.path.ledger()
-        native(actual, self.count)
+        native(actual, self.count, pending=state["jobs"]-self.count)
         lease = self.path.lease if self.count > 1 else {"expires": 0}
         return monitor.observe(self.machine, self.binary, self.path.current(), state, self.published,
                                self.rejected, actual["receipts"], lease["expires"], rehearsal.clock())
