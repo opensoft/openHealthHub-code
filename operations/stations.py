@@ -122,7 +122,11 @@ def watch(observe, cause):
         pending, _ = receive_current(channel, key, 3, observe, fault)
         require(not pending["opened"] and not pending["cleared"])
         require(pending["incidents"] == sorted([*fault, "observation"]))
+        collected = time.monotonic()
         row, fresh = receive_current(channel, key, 4, observe, fault)
+        received = time.monotonic()
         require(row["incidents"] == fault and row["cleared"] == ["observation"] and not row["opened"])
+    handoff = time.monotonic()
+    require(handoff-collected < 10 and handoff-received < 1)
     view = {k: row[k] for k in (*PUBLIC, "age", "stale")} | {"progress": fresh["progress"]}
     return view, {"opened": start["opened"], "age": stale["age"], "missing": stale["stale"]}

@@ -33,6 +33,21 @@ SHA-256 values in order. A new signer requires fresh authorization and
 qualification. Never overwrite the previous approval. Use the already
 qualified archive and receipt when reproducing a verified release.
 
+Before handing over the three files, confirm the launcher host provides
+a private tmpfs owned by the current user with mode 0700. Check this in
+a separate POSIX shell. If any check fails, stop and report the missing
+prerequisite to the release custodian. Do not change mounts or permissions.
+
+```sh
+# The user-owned runtime directory must be its own private tmpfs.
+uid=$(id -u)
+runtime="/run/user/$uid"
+test "$(realpath -e "$runtime")" = "$runtime" &&
+test "$(stat -c '%u %a' "$runtime")" = "$uid 700" &&
+test "$(findmnt --noheadings --mountpoint "$runtime" --output FSTYPE)" = tmpfs ||
+exit 1
+```
+
 ### Operator
 
 Use a new private directory containing only operations.tar, intake.py

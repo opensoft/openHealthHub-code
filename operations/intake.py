@@ -162,6 +162,20 @@ def archive():
     return private_bytes(Path(__file__).resolve().with_name("operations.tar"), LIMIT)
 
 
+def controller(home, peers, identity):
+    command = [sys.executable, "-IBu", OPS+"rehearsal14.py", peers]
+    settings = {"HOME": home, "PATH": "/usr/bin:/bin",
+                "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        result = subprocess.run(command, cwd=home, input=canonical(identity), env=settings,
+                                timeout=2400, check=False, capture_output=True)
+    except subprocess.TimeoutExpired:
+        raise CleanupHeld() from None
+    if result.returncode < 0 or result.returncode == 2:
+        raise CleanupHeld()
+    return result
+
+
 def launch(peers, record):
     require(type(record) is dict and record.keys() == {"approval", "proof", "launcher", "guide"})
     require(record["launcher"] == digest(Path(__file__).read_bytes()))
@@ -179,12 +193,7 @@ def launch(peers, record):
             require(digest(dest.read_bytes()) == meta["digests"][name])
         identity = dict(record["approval"], source=meta["source"], guide=record["guide"],
                         launcher=record["launcher"], manifest=digest(canonical(meta)))
-        result = subprocess.run([sys.executable, "-IBu", OPS+"rehearsal14.py", peers], cwd=home,
-                                input=canonical(identity), env={"HOME": home, "PATH": "/usr/bin:/bin",
-                                "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"},
-                                timeout=2400, check=False, capture_output=True)
-        if result.returncode == 2 and result.stdout == b"cleanup\n" and not result.stderr:
-            raise CleanupHeld()
+        result = controller(home, peers, identity)
         require(result.returncode == 0 and not result.stderr and len(result.stdout) <= 32768)
         report = json.loads(result.stdout)
         require(report["identity"] == identity)

@@ -42,3 +42,11 @@ class ReviewCorrections(unittest.TestCase):
         self.assertIn("/run/user", guide)
         self.assertIn("tmpfs", guide)
         self.assertIn("0700", guide)
+
+
+    def test_prerequisite_available_before_the_signed_archive_is_open(self):
+        guide = Path(__file__).resolve().parents[1]/"README.md"
+        text = guide.read_text().split('python3 -IB intake.py')[0]
+        for term in ("0700", "tmpfs", "/run/user", "findmnt", "stat -c"):
+            with self.subTest(precondition=term):
+                self.assertIn(term, text)

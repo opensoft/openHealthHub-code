@@ -28,6 +28,14 @@ class Observer(unittest.TestCase):
         self.assertEqual(rows[2]["opened"], ["observation"])
 
     def test_operator_does_not_receive_pre_gap_data(self):
+        self.rehearsal(0)
+
+    def test_teardown_cannot_make_the_final_observation_stale(self):
+        with self.assertRaises(ValueError):
+            self.rehearsal(11)
+
+    def rehearsal(self, delay):
+        elapsed = [0]
         reports = []
         desk = Receiver(KEY, 0)
         for i, value in enumerate((1, None, None, 2, 3), start=1):
@@ -42,8 +50,12 @@ class Observer(unittest.TestCase):
         def channel(_role):
             reports.insert(0, "listening")
             yield Fake()
+            elapsed[0] += delay
+        def mock_time():
+            return elapsed[0]
         fresh = iter(reading(authority=False, rejected=i) for i in (1, 2, 3))
-        with patch.object(stations, "station", channel):
+        with patch.object(stations, "station", channel), \
+             patch("stations.time.monotonic", side_effect=mock_time):
             view, proof = stations.watch(fresh.__next__, "authority")
         self.assertEqual(view["rejected"], 3)
         self.assertEqual(view["age"], 0)
