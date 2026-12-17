@@ -16,6 +16,9 @@ from seal import require
 import service
 import session
 
+RETURN_INTENT = "return-intent"
+
+
 HOLD = "reconcile"
 COORDINATED = "coordinated"
 DIRECT = "compatible"
@@ -136,12 +139,12 @@ def reverse(control, reports, packet, votes, action):
     progress_record = control.log.complete(control.measure)
     before = progress_record["after"]
     choose(control.plan, before, packet, votes, control.selection.boot, coordinator.now(), action)
-    require(not os.path.lexists(service.ROOT/"return-intent"), HOLD)
+    require(not os.path.lexists(service.ROOT/RETURN_INTENT), HOLD)
     gate = SimpleNamespace(plan=control.plan, packet=packet, votes=votes, boot=control.selection.boot)
     fresh(gate, coordinator.now())
     intent = seal.encode({"plan": control.log.anchor, "return": action,
                           "evidence": seal.digest_of(seal.encode(packet))})
-    progress.persist(service.ROOT/"return-intent", hmac.digest(control.owner.key, intent, "sha256")+intent)
+    progress.persist(service.ROOT/RETURN_INTENT, hmac.digest(control.owner.key, intent, "sha256")+intent)
     result = recover(control, before, gate) if action == COORDINATED else before
     fresh(gate, coordinator.now())
     migration.switch(install.HOME/install.RELEASE/seal.BINARY, control.files[seal.BINARY],
@@ -162,7 +165,7 @@ def return_key(control):
 
 
 def endorsement(control, body):
-    intent = install.regular(service.ROOT/"return-intent")
+    intent = install.regular(service.ROOT/RETURN_INTENT)
     stamp = control.confirmed().encode()
     return hmac.digest(control.owner.key, b"returned/v1\0"+stamp+intent+b"\0"+body, "sha256")
 
@@ -174,7 +177,7 @@ def end(control, status):
 
 def completed(control):
     require(os.path.lexists(service.ROOT/"returned") and
-            os.path.lexists(service.ROOT/"return-intent"), HOLD)
+            os.path.lexists(service.ROOT/RETURN_INTENT), HOLD)
     raw = install.regular(service.ROOT/"returned")
     require(hmac.compare_digest(endorsement(control, raw[32:]), raw[:32]), HOLD)
     return json.loads(raw[32:])

@@ -6,6 +6,9 @@ from types import SimpleNamespace
 from cases import Plans, seal, module, patch
 
 
+RETURN_INTENT = "return-intent"
+
+
 class Handback(Plans):
     def setUp(self):
         super().setUp()
@@ -22,7 +25,7 @@ class Handback(Plans):
                                          {seal.BINARY: b"prior"}, SimpleNamespace(), b"t"*32)
 
     def test_interrupted_return_blocks_forward(self):
-        (self.root/"return-intent").write_bytes(b"interrupted")
+        (self.root/RETURN_INTENT).write_bytes(b"interrupted")
         self.control.directory.mkdir()
         with patch.object(self.c, "now", return_value=600), \
                 patch.object(self.control.log, "complete", return_value={"verified": True}), \
@@ -36,7 +39,7 @@ class Handback(Plans):
             self.undo.start(self.control, self.bound["from"])
 
     def test_return_outcome_bound_to_intent(self):
-        intent = self.root/"return-intent"
+        intent = self.root/RETURN_INTENT
         intent.write_bytes(b"current")
         status = {"generation": 2, "paused": True, "action": "coordinated"}
         proof = patch.object(self.control, "confirmed", return_value="ab"*32)
@@ -49,7 +52,7 @@ class Handback(Plans):
             self.undo.completed(self.control)
 
     def test_clients_must_observe_the_return_generation(self):
-        (self.root/"return-intent").write_bytes(b"current")
+        (self.root/RETURN_INTENT).write_bytes(b"current")
         status = {"generation": 2, "paused": True, "action": "coordinated"}
         proof = patch.object(self.control, "confirmed", return_value="ab"*32)
         proof.start()
@@ -70,7 +73,7 @@ class Handback(Plans):
         self.assertNotEqual(self.undo.return_key(self.control), self.control.old.key)
 
     def test_missing_or_changed_forward_evidence_stops_earlier_start(self):
-        (self.root/"return-intent").write_bytes(b"current")
+        (self.root/RETURN_INTENT).write_bytes(b"current")
         status = {"generation": 2, "paused": True, "action": "coordinated"}
         good = (21, {"data": {"verified": True, "ready": True}}, "ab"*32)
         with patch.object(self.control.log, "current", return_value=good) as current, \
@@ -85,7 +88,7 @@ class Handback(Plans):
             launch.assert_not_called()
 
     def test_return_must_retain_the_migration_journal(self):
-        (self.root/"return-intent").write_bytes(b"current")
+        (self.root/RETURN_INTENT).write_bytes(b"current")
         status = {"generation": 2, "paused": True, "action": "coordinated"}
         complete = (21, {"data": {"verified": True, "ready": True}}, "ab"*32)
         with patch.object(self.control.log, "current", return_value=complete), \

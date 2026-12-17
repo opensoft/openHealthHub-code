@@ -35,23 +35,24 @@ def clock():
 
 
 def population(row):
-    expected = dict(jobs=4, receipts=1, consumed=1, queued=1, uncertain=1, held=1, revoked=True,
-                    attempts=[1, 1, 0, 0], migrated=True)
+    expected = {"jobs": 4, "receipts": 1, "consumed": 1, "queued": 1, "uncertain": 1, "held": 1,
+                "revoked": True, "attempts": [1, 1, 0, 0], "migrated": True}
     check(all(seal.encode(row[name]) == seal.encode(value)
               for name, value in expected.items()), "different work inventory")
 
 
 def ledger(report, receipts, pending):
-    expected = dict(receipts=receipts, accepted=receipts, outbound=pending, billing=0, batches=0)
+    expected = {"receipts": receipts, "accepted": receipts, "outbound": pending, "billing": 0,
+                "batches": 0}
     check(all(report[k] == value for k, value in expected.items()), "independent counts")
 
 
 def reconcile(source, practice, requests):
     check(source["receipts"] and source["receipts"] == practice, "native disagreement")
     check(sorted(source["reads"]) == sorted(requests), "consumed reads")
-    return dict(source=seal.digest_of(seal.encode(source["receipts"])),
-                practice=seal.digest_of(seal.encode(practice)),
-                requests=len(requests), receipts=len(practice))
+    return {"source": seal.digest_of(seal.encode(source["receipts"])),
+            "practice": seal.digest_of(seal.encode(practice)), "requests": len(requests),
+            "receipts": len(practice)}
 
 
 def compare_reports(actual, expected):
@@ -145,10 +146,10 @@ class Work(drill.Live):
         check(self.current(), "independent current votes")
         evidence = self.evidence()
         change = console.plan
-        observations = evidence | dict(transition=change["identity"], target=self.operator.identity,
-                                       issued=clock(), recovery=1, configuration=1,
-                                       generation=change["to"]["generation"], health=health,
-                                       plan=seal.digest_of(seal.encode(change)), action=action)
+        observations = evidence | {"transition": change["identity"], "target": self.operator.identity,
+                                   "issued": clock(), "recovery": 1, "configuration": 1,
+                                   "generation": change["to"]["generation"], "health": health,
+                                   "plan": seal.digest_of(seal.encode(change)), "action": action}
         boot = {"principals": {name: self.key(name) for name in rollback.ROLES}}
         return {"observations": observations, "votes": rollback.attest(observations, boot)}
 

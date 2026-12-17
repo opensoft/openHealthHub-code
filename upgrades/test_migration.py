@@ -32,8 +32,8 @@ class Stage(Plans):
     def test_private_ledger_probe(self):
         boot = SimpleNamespace(boot={"secret": [13]*32})
         output = SimpleNamespace(stdout=b'{"migrated":true}\n', returncode=0)
-        expected = dict(plan=seal.digest_of(seal.encode(self.plan_data)), revision=23,
-                        generation=2, apply=True)
+        expected = {"plan": seal.digest_of(seal.encode(self.plan_data)), "revision": 23, "generation": 2,
+                    "apply": True}
         with patch.object(self.m, "invoke", return_value=output) as call:
             result = self.m.inspect(boot, self.files[seal.BINARY], self.plan_data, True)
             args = call.call_args.args
@@ -69,8 +69,9 @@ class Stage(Plans):
             old.decode(changed)
         self.assertEqual(install.Ownership(new).decode(changed),
                          ("installed", old_resources | {"previous": seal.digest_of(old_marker)}))
+        record = old.encode("reserved", old_resources)
         with self.assertRaises(seal.Refusal):
-            self.c.rebind(old, new, old.encode("reserved", old_resources))
+            self.c.rebind(old, new, record)
 
     def test_transaction_rechecks_deadline_before_commit(self):
         from pathlib import Path

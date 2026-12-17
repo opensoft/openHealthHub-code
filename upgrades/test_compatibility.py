@@ -123,8 +123,9 @@ class Planning(Plans):
         artifact = self.archive()
         alternate["digest"] = seal.digest_of(artifact)
         verifier = module(self, "trusted")
+        plan = self.plan()
         with patch.object(seal, "authentic", return_value=True), self.assertRaises(seal.Refusal):
-            verifier.authorized(artifact, alternate, self.plan(), self.plan()["approval"])
+            verifier.authorized(artifact, alternate, plan, plan["approval"])
 
     def test_recovery_generation_cannot_use_earlier_keys(self):
         self.evidence["generation"] = 2

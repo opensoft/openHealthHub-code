@@ -74,9 +74,9 @@ class Switch(Plans):
             self.assertNotEqual(owner, self.control.transfer_key(key, self.bound | {field: None}))
 
     def test_preserve_both_populations(self):
-        required = dict(jobs=4, held=1, consumed=1, receipts=1, revoked=True, queued=1,
-                        uncertain=1, attempts=[1, 1, 0, 0], generation=1, decisions=23, revision=23,
-                        expires=239000, migrated=False, checkpoint="55"*32)
+        required = {"jobs": 4, "held": 1, "consumed": 1, "receipts": 1, "revoked": True, "queued": 1,
+                    "uncertain": 1, "attempts": [1, 1, 0, 0], "generation": 1, "decisions": 23,
+                    "revision": 23, "expires": 239000, "migrated": False, "checkpoint": "55"*32}
         after = required | {"migrated": True}
         self.control.continuity(self.bound, required, after)
         for field in after:

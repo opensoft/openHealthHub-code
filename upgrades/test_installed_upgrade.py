@@ -12,8 +12,8 @@ class Acceptance(Plans):
         self.check = module(self, "rehearsal")
 
     def test_independent_work_inventory(self):
-        row = dict(jobs=4, receipts=1, consumed=1, queued=1, uncertain=1, held=1, revoked=True,
-                   attempts=[1, 1, 0, 0], migrated=True)
+        row = {"jobs": 4, "receipts": 1, "consumed": 1, "queued": 1, "uncertain": 1, "held": 1,
+               "revoked": True, "attempts": [1, 1, 0, 0], "migrated": True}
         self.check.population(row)
         for name in row:
             with self.subTest(field=name), self.assertRaises(AssertionError):

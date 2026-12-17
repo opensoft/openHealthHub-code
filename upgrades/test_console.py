@@ -24,15 +24,16 @@ class Console(Pair):
     def test_input_refusals(self):
         for data in (b"", self.stream[:-1], self.stream.replace(b"advance", b"exec"),
                      b" "+self.stream, b"{"+b"x"*16500+b"}\n", self.stream.replace(b"{", b'{"x":1,', 1)):
+            stream = BytesIO(data)
             with self.assertRaises(seal.Refusal):
-                self.console.receive(BytesIO(data))
+                self.console.receive(stream)
 
     def test_signed_code_only(self):
-        self.assertTrue({"coordinator.py", "compatibility.py", "migration.py", "rollback.py",
-                         "progress.py"} <= self.console.UPGRADE)
+        self.assertLessEqual({"coordinator.py", "compatibility.py", "migration.py", "rollback.py",
+                         "progress.py"}, self.console.UPGRADE)
         self.assertFalse(any("test" in name for name in self.console.UPGRADE))
         self.assertLessEqual(self.console.UPGRADE, self.release.MEMBERS)
-        self.assertTrue({"install.py", "configuration.py", "service.py"} <= self.console.ORIGINAL)
+        self.assertLessEqual({"install.py", "configuration.py", "service.py"}, self.console.ORIGINAL)
         self.assertLessEqual(self.console.ORIGINAL, seal.FILES)
 
     def test_prerequisites_and_no_credential_output(self):
@@ -42,8 +43,9 @@ class Console(Pair):
             self.assertIn(word, guide)
 
     def test_plan_before_exec(self):
+        stream = BytesIO(self.stream)
         with self.assertRaises(seal.Refusal):
-            self.console.operate(BytesIO(self.stream))
+            self.console.operate(stream)
 
     def test_two_real_builds_required(self):
         with self.assertRaises(seal.Refusal):
@@ -90,8 +92,9 @@ class Console(Pair):
         self.assertTrue(hasattr(self.control, "send"))
         read, write = os.pipe()
         with os.fdopen(read, "rb"), os.fdopen(write, "wb") as stream:
+            message = bytes(1 << 22)
             with self.assertRaises(TimeoutError):
-                self.control.send(stream, bytes(1 << 22), 0.03)
+                self.control.send(stream, message, 0.03)
 
     def test_legacy_frame_cannot_reach_the_operator(self):
         self.assertIn("session.py", self.console.UPGRADE)

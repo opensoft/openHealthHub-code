@@ -22,9 +22,10 @@ class Controller(Plans):
                                           {seal.BINARY: b"prior"}, SimpleNamespace(), b"z"*32)
 
     def test_refuse_rebinding_before_storage(self):
+        selection = SimpleNamespace()
         with self.assertRaises(seal.Refusal):
             self.mod.Transition(self.move | {"identity": self.target}, self.identity,
-                                self.files, {}, SimpleNamespace(), b"a"*32)
+                                self.files, {}, selection, b"a"*32)
         self.assertFalse(list(self.root.iterdir()))
 
     def test_premature_traffic_before_files(self):
@@ -58,8 +59,8 @@ class Controller(Plans):
             switch.assert_not_called()
 
     def test_checkpoint_rechecks_the_ledger(self):
-        data = {"before": dict(generation=1, revision=23, expires=239000, jobs=4, decisions=23,
-                               checkpoint=self.evidence["checkpoint"], migrated=False)}
+        data = {"before": {"generation": 1, "revision": 23, "expires": 239000, "jobs": 4, "decisions": 23,
+                           "checkpoint": self.evidence["checkpoint"], "migrated": False}}
         with patch.object(self.control, "check"), \
                 patch.object(self.control, "inspect", return_value=data["before"] | {"jobs": 5}):
             with self.assertRaises(seal.Refusal):

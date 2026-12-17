@@ -23,8 +23,8 @@ class Upstream(Pair):
         self.assertEqual(meta["builder"], seal.BUILDER)
         self.assertEqual(meta["platform"], seal.RUNTIME)
         self.assertEqual(meta["lock"], seal.LOCK)
-        self.assertTrue({"migration.py", "coordinator.py", "compatibility.py",
-                         "progress.py", "rollback.py", "operator.md"} <= self.files.keys())
+        self.assertLessEqual({"migration.py", "coordinator.py", "compatibility.py",
+                         "progress.py", "rollback.py", "operator.md"}, self.files.keys())
         self.assertFalse(any("test" in name or "drill" in name for name in self.files))
 
     def test_pinned_source_and_binary(self):

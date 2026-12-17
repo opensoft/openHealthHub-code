@@ -13,13 +13,13 @@ class Return(Plans):
         self.bound = self.plan()
         self.boot = {"principals": {name: list(os.urandom(32)) for name in
                                     ("operator", "source", "destination", "pause")}}
-        self.row = dict(receipts=1, jobs=1, consumed=1, uncertain=0, held=0, queued=0,
-                        attempts=[1], generation=1, revision=23, decisions=23, revoked=False,
-                        migrated=True, expires=239000, checkpoint="55"*32)
-        self.proof = dict(source="ab"*32, practice="ab"*32, requests=1, receipts=1, issued=101,
-                          recovery=1, configuration=1, generation=2, health="failed",
-                          target=self.target, transition=self.bound["identity"],
-                          plan=seal.digest_of(seal.encode(self.bound)), action="compatible")
+        self.row = {"receipts": 1, "jobs": 1, "consumed": 1, "uncertain": 0, "held": 0, "queued": 0,
+                    "attempts": [1], "generation": 1, "revision": 23, "decisions": 23, "revoked": False,
+                    "migrated": True, "expires": 239000, "checkpoint": "55"*32}
+        self.proof = {"source": "ab"*32, "practice": "ab"*32, "requests": 1, "receipts": 1, "issued": 101,
+                      "recovery": 1, "configuration": 1, "generation": 2, "health": "failed",
+                      "target": self.target, "transition": self.bound["identity"],
+                      "plan": seal.digest_of(seal.encode(self.bound)), "action": "compatible"}
 
     def decide(self, action, **change):
         packet = self.proof | change

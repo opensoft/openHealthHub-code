@@ -52,8 +52,9 @@ class Store(Plans):
         self.advance()
         snapshot = self.snapshot()
         for key, plan in ((os.urandom(32), self.change), (self.key, self.change | {"to": {}})):
+            record = self.p.Progress(self.folder, key, plan)
             with self.assertRaises(seal.Refusal):
-                self.p.Progress(self.folder, key, plan).advance(self.observe, self.effect)
+                record.advance(self.observe, self.effect)
             self.assertEqual(snapshot, self.snapshot())
             self.assertFalse(self.effects)
 
@@ -97,14 +98,16 @@ class Store(Plans):
         self.assertEqual(self.effects.count("migrate"), 1)
 
     def test_owner_before_handback(self):
+        store = self.reopen()
         with self.assertRaises(seal.Refusal):
-            self.reopen().complete(self.observe)
+            store.complete(self.observe)
         for _ in range(21):
             self.advance()
         self.assertEqual(self.reopen().complete(self.observe)["jobs"], 4)
         self.effects.append("other")
+        store = self.reopen()
         with self.assertRaises(seal.Refusal):
-            self.reopen().complete(self.observe)
+            store.complete(self.observe)
 
     def test_packet_replay_does_not_continue_after_a_lost_reply(self):
         p = self.reopen()
@@ -113,8 +116,9 @@ class Store(Plans):
         self.assertEqual(self.reopen().repeat(p.anchor), first)
         self.assertEqual(self.effects, [])
         self.advance()
+        store = self.reopen()
         with self.assertRaises(seal.Refusal):
-            self.reopen().repeat(p.anchor)
+            store.repeat(p.anchor)
         self.assertEqual(self.effects, ["prepare"])
 
     def test_reopen_completed_effect_without_repeating_it(self):

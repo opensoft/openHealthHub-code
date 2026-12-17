@@ -70,7 +70,7 @@ def decode(result, apply):
 
 
 def relation(raw):
-    require(re.fullmatch(rb"base/[1-9][0-9]*/[1-9][0-9]*\|8192\n", raw), LEDGER)
+    require(re.fullmatch(rb"base/[1-9]\d*/[1-9]\d*\|8192\n", raw), LEDGER)
     return {raw.split(b"|")[0].decode("ascii"): 8192}
 
 

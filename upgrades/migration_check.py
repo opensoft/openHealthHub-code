@@ -30,7 +30,7 @@ class Migration(unittest.TestCase):
         self.peer.ok("operator", "backup")
         self.peer.ok("operator", "pause")
         self.peer.ok("operator", "hold", delivery=self.jobs[3]["event"]["delivery_id"])
-        self.plan = dict(plan="de"*32, generation=2, revision=self.peer.revision, apply=True)
+        self.plan = {"plan": "de"*32, "generation": 2, "revision": self.peer.revision, "apply": True}
         self.peer.stop()
 
     def cleanup(self):

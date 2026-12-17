@@ -39,9 +39,9 @@ class Plans(Pair):
         self.identity = self.release.inspect(self.archive())[0]
         self.target = "33"*32
         self.facts = self.p.inventory(self.identity, self.target, 1, False)
-        self.evidence = dict(witness="44"*32, checkpoint="55"*32, cluster="66"*32,
-                             owner="77"*32, expires=239000, decisions=23, revision=23,
-                             generation=1, paused=True, jobs=4)
+        self.evidence = {"witness": "44"*32, "checkpoint": "55"*32, "cluster": "66"*32, "owner": "77"*32,
+                         "expires": 239000, "decisions": 23, "revision": 23, "generation": 1,
+                         "paused": True, "jobs": 4}
 
     def plan(self):
         return self.p.plan(self.identity, self.facts, self.target, self.evidence, "88"*32, 500,
