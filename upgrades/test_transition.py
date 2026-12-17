@@ -135,7 +135,7 @@ class Controller(Plans):
 
     def test_first_intent_sets_the_legacy_fence(self):
         self.assertTrue(hasattr(self.control, "reserve"))
-        with patch.object(self.control, "preflight"), patch.object(self.control, "claim") as claim:
+        with patch.object(self.control, "reclaim") as claim:
             self.control.reserve(self.facts)
             claim.assert_called_once()
             self.assertTrue(self.control.directory.is_dir())

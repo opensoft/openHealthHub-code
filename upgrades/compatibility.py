@@ -8,7 +8,7 @@ SCOPE = "scope"
 UPGRADE = "exchange_upgrade_v1"
 VERSION = "generation"
 FIELDS = {"witness", "checkpoint", "cluster", "owner", "expires", "decisions",
-          "revision", VERSION, "paused", "jobs"}
+          "revision", VERSION, "paused", "jobs", "paths"}
 
 
 def inventory(meta, target, generation, upgraded):
@@ -23,6 +23,12 @@ def inventory(meta, target, generation, upgraded):
             "peers": dict(seal.INPUTS)}
 
 
+def returns(row):
+    if row["held"] or row["queued"] or row["revoked"] or row["uncertain"] > 1:
+        return ["hold"]
+    return ["coordinated" if row["uncertain"] else "compatible", "hold"]
+
+
 def recovery(evidence, now):
     require(isinstance(evidence, dict) and evidence.keys() == FIELDS, RECOVERY)
     tokens = [evidence[k] for k in ("witness", "checkpoint", "cluster", "owner")]
@@ -32,8 +38,10 @@ def recovery(evidence, now):
     for field in ("expires", "decisions", "revision", VERSION, "jobs"):
         require(type(evidence[field]) is int and evidence[field] > 0, RECOVERY)
     require(evidence["paused"] is True and type(now) is int and now >= 0, RECOVERY)
+    require(evidence["paths"] in (["compatible", "hold"], ["coordinated", "hold"], ["hold"]),
+            RECOVERY)
     require(now < evidence["expires"] <= now+240000 and
-            evidence["revision"] == evidence["decisions"] < 64, RECOVERY)
+            evidence["revision"] == evidence["decisions"] < 60, RECOVERY)
 
 
 def compare(actual, expected):
@@ -53,4 +61,4 @@ def plan(meta, actual, target, baseline, identity, now, approval):
     return {"identity": identity, "approval": approval.copy(), "manifest": seal.digest_of(seal.encode(meta)),
             "migration": UPGRADE, "baseline": dict(baseline), "from": before,
             "to": inventory(meta, target, generation+1, True),
-            "return": ["compatible", "coordinated", "hold"]}
+            "return": list(baseline["paths"])}

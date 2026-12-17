@@ -73,7 +73,7 @@ class Planning(Plans):
         result = self.plan()
         self.assertEqual(before, (self.identity, self.facts, self.evidence))
         self.assertEqual(result["migration"], "exchange_upgrade_v1")
-        self.assertEqual(result["return"], ["compatible", "coordinated", "hold"])
+        self.assertEqual(result["return"], ["compatible", "hold"])
         self.assertEqual(result["from"], self.facts)
         self.assertEqual(result["to"], self.p.inventory(self.identity, self.target, 2, True))
         self.assertEqual(result["baseline"], self.evidence)
@@ -121,11 +121,16 @@ class Planning(Plans):
         self.assertIn("approval", self.plan())
         alternate = self.proof | {"signer": self.proof["signer"][:24]+"22"*32}
         artifact = self.archive()
-        alternate["digest"] = seal.digest_of(artifact)
+        self.proof["digest"] = alternate["digest"] = seal.digest_of(artifact)
         verifier = module(self, "trusted")
         plan = self.plan()
-        with patch.object(seal, "authentic", return_value=True), self.assertRaises(seal.Refusal):
-            verifier.authorized(artifact, alternate, plan, plan["approval"])
+        with patch.object(seal, "authentic", return_value=True):
+            verifier.authorized(artifact, self.proof, plan, plan["approval"])
+            with self.assertRaises(seal.Refusal):
+                verifier.authorized(artifact, alternate, plan, plan["approval"])
+            different = self.proof | {"digest": "cd"*32}
+            with self.assertRaises(seal.Refusal):
+                verifier.authorized(artifact, different, plan, plan["approval"])
 
     def test_recovery_generation_cannot_use_earlier_keys(self):
         self.evidence["generation"] = 2

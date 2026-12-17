@@ -103,8 +103,9 @@ def exercise_boundary(console, path, number, reports, result, previous):
         challenge(console, reports, destination)
     if number in (1, 10):
         console.command("start", destination, refuse=True)
-        console.expected = previous
-        check(console.command("advance", reports) == result, "lost reply")
+        resumed = console.reopen(previous)
+        check(resumed.command("advance", reports) == result, "lost reply")
+        check(resumed.expected == console.expected, "receipt stamp")
     if number == 1:
         path.operator.command("start", refuse=True)
 

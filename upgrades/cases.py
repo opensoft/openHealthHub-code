@@ -20,17 +20,22 @@ def module(test, name):
     return importlib.import_module(name)
 
 
-class Pair(unittest.TestCase):
+class Fixture:
+    def archive(self):
+        return self.release.encode(SOURCE, self.files)
+
+    def plan(self):
+        return self.p.plan(self.identity, self.facts, self.target, self.evidence, "88"*32, 500,
+                           self.release.approval(self.proof))
+
+
+class Pair(Fixture, unittest.TestCase):
     def setUp(self):
         self.release = module(self, "release_pair")
         self.files = {name: name.encode() for name in self.release.MEMBERS}
         self.files[seal.BINARY] = b"\x7fELF\x02\x01candidate"
         self.proof = {"digest": "14"*32, "signer": "302a300506032b6570032100"+"11"*32,
                       "signature": "27"*64}
-
-    def archive(self):
-        return self.release.encode(SOURCE, self.files)
-
 
 class Plans(Pair):
     def setUp(self):
@@ -41,8 +46,4 @@ class Plans(Pair):
         self.facts = self.p.inventory(self.identity, self.target, 1, False)
         self.evidence = {"witness": "44"*32, "checkpoint": "55"*32, "cluster": "66"*32, "owner": "77"*32,
                          "expires": 239000, "decisions": 23, "revision": 23, "generation": 1,
-                         "paused": True, "jobs": 4}
-
-    def plan(self):
-        return self.p.plan(self.identity, self.facts, self.target, self.evidence, "88"*32, 500,
-                           self.release.approval(self.proof))
+                         "paused": True, "jobs": 4, "paths": ["compatible", "hold"]}

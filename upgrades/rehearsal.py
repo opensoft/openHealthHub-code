@@ -52,6 +52,8 @@ def reconcile(source, practice, requests):
     check(sorted(source["reads"]) == sorted(requests), "consumed reads")
     return {"source": seal.digest_of(seal.encode(source["receipts"])),
             "practice": seal.digest_of(seal.encode(practice)), "requests": len(requests),
+            "messages": seal.digest_of(seal.encode(sorted(practice))),
+            "reads": seal.digest_of(seal.encode(sorted(source["reads"]))),
             "receipts": len(practice)}
 
 
@@ -127,6 +129,7 @@ class Work(drill.Live):
         self.stop()
         self.baseline = self.operator.view(INSPECT) | {k: ready[k] for k in
                         ("decisions", "expires", "revision", "jobs", "generation")} | {"paused": True}
+        self.baseline["paths"] = ["hold"] if case == REVOKED else [case, "hold"]
 
     def enter(self, client, action, reports, decision=None):
         check(not self.hub, "duplicate process")
@@ -142,7 +145,7 @@ class Work(drill.Live):
         return self.row
 
     def decision(self, console, action):
-        health = failed_health(console)
+        health = self.health
         check(self.current(), "independent current votes")
         evidence = self.evidence()
         change = console.plan
@@ -155,6 +158,13 @@ class Work(drill.Live):
 
     def reverse(self, console, case):
         report = console.plan["to"]
+        if case == COORDINATED:
+            self.health = failed_health(console)
+        else:
+            client = report | {"generation": console.plan["from"]["generation"]}
+            result = console.command("probe", report, client, refuse=True)
+            check(result == {"error": "generation"} and self.operator.quiet(), "startup failure")
+            self.health = "failed"
         before = self.operator.snapshot()
         console.command(case, report, {}, refuse=True)
         bad = self.decision(console, case)

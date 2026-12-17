@@ -40,7 +40,9 @@ def original(data, proof):
 
 
 def prior(root):
-    root = Path(root)
+    approved = Path(__file__).resolve().parents[2]/".git/offline/openhealthhub/0.12.0"/SOURCE
+    require(Path(root).absolute() == approved, BAD)
+    root = approved
     try:
         require(root.resolve() == root.absolute() and root.stat().st_mode & 0o077 == 0, BAD)
         data = prior_file(root, "openhealthhub-0.12.0.tar", seal.LIMIT)

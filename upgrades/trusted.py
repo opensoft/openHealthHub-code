@@ -13,7 +13,7 @@ from seal import require
 
 ORIGINAL = frozenset({"configuration.py", "install.py", "service.py"})
 UPGRADE = frozenset({"coordinator.py", "compatibility.py", "migration.py", "progress.py", "rollback.py", "session.py"})
-ACTIONS = ("plan", "advance", "health", "start", "compatible", "coordinated", "earlier")
+ACTIONS = ("plan", "advance", "probe", "health", "start", "compatible", "coordinated", "earlier")
 KEYS = {"action", "base", "change", "sizes", "plan", "reports", "decision", "expected"}
 BAD = "protocol"
 
@@ -58,6 +58,8 @@ def execute(header, control):
     reports = header["reports"]
     if action == "start":
         control.start(reports)
+    elif action == "probe":
+        control.probe(reports, header["decision"])
     elif action == "health":
         seal.emit(control.health(reports))
     elif action == "earlier":

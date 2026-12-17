@@ -24,7 +24,7 @@ COORDINATED = "coordinated"
 DIRECT = "compatible"
 ROLES = ("operator", "source", "destination", "pause")
 FIELDS = {"source", "practice", "requests", "receipts", "issued", "recovery", "configuration",
-          "generation", "health", "target", "transition", "action", "plan"}
+          "generation", "health", "target", "transition", "action", "plan", "messages", "reads"}
 
 
 def attest(packet, boot):
@@ -48,6 +48,9 @@ def choose(plan, row, packet, votes, boot, now, action):
     approve(packet, votes, boot, now)
     require(packet["plan"] == seal.digest_of(seal.encode(plan)) and packet["action"] == action, HOLD)
     compatibility.recovery(plan["baseline"], now)
+    require(action in plan["return"], HOLD)
+    for name in ("messages", "reads"):
+        require(any(seal.material(packet[name], 32, HOLD)) and packet[name] == row[name], HOLD)
     require(packet["transition"] == plan["identity"] and packet["target"] == plan["to"]["target"]
             and packet["generation"] == plan["to"]["generation"], HOLD)
     coordinator.baseline_match(plan, row | {"migrated": False})
@@ -136,7 +139,7 @@ def reverse(control, reports, packet, votes, action):
     require(isinstance(packet, dict) and packet.keys() == FIELDS, HOLD)
     coordinator.readiness(control.plan, reports, coordinator.now())
     require(control.directory.is_dir() and not os.path.lexists(service.ROOT/"activated"), HOLD)
-    progress_record = control.log.complete(control.measure)
+    progress_record = control.rollback_record()
     before = progress_record["after"]
     choose(control.plan, before, packet, votes, control.selection.boot, coordinator.now(), action)
     require(not os.path.lexists(service.ROOT/RETURN_INTENT), HOLD)

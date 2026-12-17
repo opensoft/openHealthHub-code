@@ -19,15 +19,18 @@ bundle. Use dedicated authenticated pipes. Never log frames or keys.
    approval from planning. Limit execution to one exclusive coordinator.
 3. Use advance for each durable receipt. Reopen with the same plan and
    compare each intent, applied result and confirmation against the actual
-   target. Keep the independent evidence outside the database. The version
+   target. Retain the last acknowledged stamp independently with the
+   plan. Use Console.reopen(stamp) for the same installation, then repeat
+   only the outstanding request and verify the returned receipt. The version
    1 additive journal must match exactly once. Verify the live binary.
 4. Wait for paused handback. Clients must present the complete current
    generation. Never permit both senders. Resume only after independent
    current peer comparison, authorization and separate approval. Do not
    reset the original 240 seconds, 64 decisions or retry budget.
 5. A failed health check may authorize a compatible return only with
-   proven readability and every effect accounted for. A late receipt or
-   incompatible version requires coordinated recovery, a separate operator
+   proven readability and every effect accounted for. An
+   incompatible version requires a hold and escalation. A late receipt on
+   the supported pair requires coordinated recovery, a separate operator
    restore, fresh generation and complete reconciliation. Confirm actual
    receiver evidence before settling anything. Require a new approval.
 6. On a conflict, missing observation, expired checkpoint, incomplete

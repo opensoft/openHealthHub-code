@@ -75,7 +75,8 @@ def relation(raw):
 
 
 def runtime(ready, report, actual, expected):
-    require(actual == expected and ready.get("path") == "paused", LEDGER)
+    require(actual == expected and ready.get("path") == "paused" and
+            ready.get("retired") is False, LEDGER)
     for key in ("revision", "decisions", "jobs", "receipts", "held", "consumed", "generation", "expires"):
         require(ready[key] == report[key], LEDGER)
 

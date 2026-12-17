@@ -21,6 +21,10 @@ class Return(Plans):
                       "target": self.target, "transition": self.bound["identity"],
                       "plan": seal.digest_of(seal.encode(self.bound)), "action": "compatible"}
 
+        workload = {"reads": "31"*32, "messages": "32"*32}
+        self.row.update(workload)
+        self.proof.update(workload)
+
     def decide(self, action, **change):
         packet = self.proof | change
         packet.update(plan=seal.digest_of(seal.encode(self.bound)), action=action)
@@ -30,9 +34,15 @@ class Return(Plans):
     def test_confirmed_compatible_return(self):
         self.assertEqual(self.decide("compatible"), "compatible")
 
-    def test_late_commit_requires_coordinated_recovery(self):
-        self.bound["baseline"]["jobs"] = 2
+    def late_commit(self):
+        self.evidence.update(paths=["coordinated", "hold"], jobs=2)
+        self.bound = self.p.plan(self.identity, self.facts, self.target, self.evidence, "88"*32,
+                                 500, self.bound["approval"])
         self.row.update(jobs=2, attempts=[1, 1], uncertain=1)
+        self.proof["receipts"] = 2
+
+    def test_late_commit_requires_coordinated_recovery(self):
+        self.late_commit()
         with self.assertRaises(seal.Refusal):
             self.decide("compatible", receipts=2)
         self.assertEqual(self.decide("coordinated", receipts=2), "coordinated")
@@ -41,17 +51,17 @@ class Return(Plans):
         for change in ({"recovery": 2}, {"configuration": 2}):
             with self.assertRaises(seal.Refusal):
                 self.decide("compatible", **change)
-            with self.assertRaises(seal.Refusal):
-                self.decide("coordinated", **change)
+
 
     def test_unsafe_proof(self):
+        self.assertEqual(self.decide("compatible"), "compatible")
         for name, value in (("source", None), ("practice", "ef"*32), ("requests", 0),
                             ("generation", 1), ("issued", -9000), ("issued", 501),
                             ("issued", True), ("target", "00"*32), ("receipts", 5),
                             ("configuration", None), ("health", "unknown"),
                             ("transition", "11"*32), ("diagnostic", "private")):
             with self.subTest(key=name), self.assertRaises(seal.Refusal) as refusal:
-                self.decide("coordinated", **{name: value})
+                self.decide("compatible", **{name: value})
             self.assertNotIn("private", str(refusal.exception))
 
     def test_unknown_authority_is_not_a_vote(self):
@@ -60,6 +70,12 @@ class Return(Plans):
             with self.subTest(role=role), self.assertRaises(seal.Refusal):
                 self.undo.choose(self.bound, self.row, self.proof, signatures | {role: "00"*32},
                                  self.boot, 500, "compatible")
+
+    def test_signed_workload_substitution_is_denied(self):
+        for field in ("messages", "reads"):
+            self.assertIn(field, self.proof)
+            with self.assertRaises(seal.Refusal):
+                self.decide("compatible", **{field: "ea"*32})
 
     def test_no_expired_return(self):
         self.bound["baseline"]["expires"] = 500
@@ -96,6 +112,8 @@ class Return(Plans):
                 self.undo.choose(self.bound | change, self.row, packet, votes, self.boot, 500, "compatible")
 
     def test_unproven_schema_never_requests_restore(self):
+        self.late_commit()
+        self.assertEqual(self.decide("coordinated"), "coordinated")
         for version in ({"recovery": 2}, {"configuration": 2}):
             with self.assertRaises(seal.Refusal):
                 self.decide("coordinated", **version)

@@ -83,6 +83,12 @@ class Console:
         self.expected = seal.digest_of(seal.encode(plan))
         self.argv = ["docker", "exec", "-i", target.id, "python3", "-IBu", "-c", entry(approval)]
 
+    def reopen(self, stamp):
+        require(any(seal.material(stamp, 32, "progress")), "progress")
+        next_client = Console(self.target, self.upgrade, self.plan, self.approval)
+        next_client.expected = stamp
+        return next_client
+
     def data(self, action, reports, decision=None):
         settings = (self.target.plan, self.target.keys)
         return packet(action, (self.prior, self.upgrade), settings, self.plan, reports,

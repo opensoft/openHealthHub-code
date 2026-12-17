@@ -1,6 +1,7 @@
 """Reauthenticate the component generation on every private service request."""
 import hmac
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -60,7 +61,7 @@ def serve(control, proc, ready, expected, generation):
         require(raw.endswith(b"\n"), SCOPE)
         line = command(raw, control, generation)
         if line is None:
-            seal.emit(ready | {"result": "denied"})
+            seal.emit(ready | {"result": "denied", "lease": None, "delay": 0})
             continue
         ready, changed = request(proc, line, expected, ready)
         restored = restored or changed
@@ -71,20 +72,57 @@ def serve(control, proc, ready, expected, generation):
     return service.overflow_map()
 
 
-def start(control, files, reports, activated=None):
+def failed_probe(control, row):
+    import migration
+    import compatibility
+    observed = migration.inspect(control.selection, control.delta[seal.BINARY], control.plan, False)
+    compatibility.compare(observed, row)
+
+
+def valid_service(ready, proc, reports):
+    import coordinator
+    require(ready.get("retired") is False and ready["expires"] > coordinator.now(), SCOPE)
+    require(executable(proc) == reports["service"], SCOPE)
+
+
+
+def launch(control, reports, expected, activated, client):
+    import compatibility
+    pending = activated is not None or client is not None
+    try:
+        with service.service(HOME, control.selection, False) as (proc, ready):
+            valid_service(ready, proc, reports)
+            if pending:
+                require(ready["path"] == "paused", SCOPE)
+            if client is not None:
+                compatibility.compare(client, reports)
+                raise seal.Refusal("service")
+            pending = False
+            if activated:
+                activated()
+            return serve(control, proc, ready, expected, reports["generation"]), None
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        if not pending:
+            raise
+        row = control.log.current()[1]["data"]["after"]
+        failed_probe(control, row)
+        return None, (row, error)
+
+
+def start(control, files, reports, activated=None, *, client=None):
     require(control.owner.inspect(files, "start") == install.INSTALLED, install.OCCUPIED)
     marker = install.regular(HOME/install.RECORD)
     layout = install.database_layout()
     expected = install.private_store()
-    with service.database(HOME, False), service.service(HOME, control.selection, False) as (proc, ready):
-        require(executable(proc) == reports["service"], SCOPE)
-        if activated:
-            require(ready["path"] == "paused", SCOPE)
-            activated()
-        observed = serve(control, proc, ready, expected, reports["generation"])
+    with service.database(HOME, False):
+        observed, failure = launch(control, reports, expected, activated, client)
     install.confirm_layout(layout, observed)
     require(marker == install.regular(HOME/install.RECORD), install.OCCUPIED)
     install.intact(files)
     install.owned(HOME, {install.RECORD, install.RELEASE, *install.RESOURCE})
     require(install.private_store() == expected, install.OCCUPIED)
     control.owner.publish(install.INSTALLED)
+    if failure is not None:
+        row, error = failure
+        control.failure(row)
+        raise error

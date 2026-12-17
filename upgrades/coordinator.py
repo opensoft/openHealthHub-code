@@ -59,6 +59,7 @@ AFTER = "after"
 BASE = "baseline"
 CANDIDATE = "to"
 STAMP = "owner"
+FAILED = "failed-probe"
 
 
 def now():
@@ -118,6 +119,7 @@ class Transition:
         observed(self.plan, measured, reports, now())
         snapshot = migration.offline(self.selection, self.delta[seal.BINARY])
         baseline_match(self.plan, snapshot)
+        require(compatibility.returns(snapshot) == self.plan["return"], PROOF)
         return measured
 
     def measure(self):
@@ -194,9 +196,33 @@ class Transition:
             raise seal.Refusal(PROOF)
         return data
 
+    def reclaim(self, reports):
+        compatibility.compare(reports, self.plan["from"])
+        marker = install.regular(install.HOME/install.RECORD)
+        pending = install.HOME/install.PENDING
+        original = self.plan[BASE][STAMP]
+        if not os.path.lexists(pending) and seal.digest_of(marker) == original:
+            self.preflight(reports)
+            self.claim()
+            return
+        # A staged, plan-authenticated owner is already a fence for the original installer.
+        staged = os.path.lexists(pending)
+        data = install.regular(pending) if staged else marker
+        phase, resources = self.owner.decode(data)
+        require(phase == install.INSTALLED and resources.pop("previous", None) == original, PROOF)
+        require(resources == self.owner.resources(phase), PROOF)
+        if staged:
+            require(seal.digest_of(marker) == original and
+                    data == rebind(self.old, self.owner.key, marker), PROOF)
+            install.intact(self.prior)
+            install.owned(install.HOME, {install.RECORD, install.PENDING, install.RELEASE,
+                                        *install.RESOURCE})
+            install.private_store()
+            self.owner.commit()
+        self.check(False)
+
     def reserve(self, reports):
-        self.preflight(reports)
-        self.claim()
+        self.reclaim(reports)
         self.directory.mkdir(mode=0o700)
         install.sync(service.ROOT)
 
@@ -218,6 +244,35 @@ class Transition:
             return self.apply(action, data)
         raise seal.Refusal(PROOF)
 
+    def failure_tag(self, after):
+        payload = seal.encode([self.confirmed(), after, self.measure()])
+        return hmac.digest(self.owner.key, b"failed-probe/v1\0"+payload, "sha256")
+
+    def failure(self, after):
+        progress.persist(service.ROOT/FAILED, self.failure_tag(after))
+
+    def rollback_record(self):
+        require(not os.path.lexists(service.ROOT/"activated"), PROOF)
+        if not os.path.lexists(service.ROOT/FAILED):
+            return self.log.complete(self.measure)
+        _, entry, _ = self.log.current()
+        record = entry["data"]
+        tag = self.failure_tag(record[AFTER])
+        require(hmac.compare_digest(tag, install.regular(service.ROOT/FAILED)), PROOF)
+        return record
+
+    def probe(self, reports, client):
+        self.health(reports)
+        compatibility.compare(client, reports | {"generation": self.plan["from"]["generation"]})
+        session.start(self, self.files, reports, client=client)
+
+    def accept_reports(self, reports, count, prior):
+        expected = expected_report(self.plan, count)
+        if count in (10, 13) and reports != expected:
+            require(prior["phase"] == "intent" and prior["measured"] != self.measure(), PROOF)
+            expected = expected_report(self.plan, count+1)
+        compatibility.compare(reports, expected)
+
     def drive(self, action, reports, expected=None):
         require(action in ("plan", "advance"), PROOF)
         compatibility.recovery(self.plan[BASE], now())
@@ -233,15 +288,17 @@ class Transition:
             compatibility.compare(reports, expected_report(self.plan, count-1))
             require(prior["measured"] == self.measure(), PROOF)
             return redo
-        compatibility.compare(reports, expected_report(self.plan, count))
+        self.accept_reports(reports, count, prior)
         return self.log.advance(self.measure, self.apply, self.reconcile)
 
     def health(self, reports):
+        require(not os.path.lexists(service.ROOT/FAILED), PROOF)
         require(not os.path.lexists(service.ROOT/"return-intent"), PROOF)
         require(self.directory.is_dir() and not os.path.lexists(service.ROOT/"activated"), PROOF)
         readiness(self.plan, reports, now())
         verified = self.log.complete(self.measure)
         require(verified.get("verified") is True and verified.get("ready") is True, PROOF)
+        readiness(self.plan, reports, now())
         return {"health": "ready"}
 
     def start(self, reports):
