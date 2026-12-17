@@ -8,6 +8,7 @@ mod workers;
 use openhealthhub_route_authorization::Binding;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
 use uuid::Uuid;
@@ -239,7 +240,12 @@ impl State {
                 queued += 1;
             }
         }
+        let mut messages: Vec<_> = self.jobs.iter().map(|j| j.item.event.message_id).collect();
+        messages.sort_unstable();
+        let messages = Sha256::digest(serde_json::to_vec(&messages)?);
+        let reads = Sha256::digest(serde_json::to_vec(&self.consumed)?);
         Ok(json!({
+            "messages": format!("{messages:x}"), "reads": format!("{reads:x}"),
             "generation": self.generation, "revision": self.revision,
             "decisions": self.decisions, "expires": self.created + 240000,
             "jobs": self.jobs.len(), "consumed": self.consumed.len(),

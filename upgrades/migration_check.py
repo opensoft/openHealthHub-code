@@ -26,7 +26,8 @@ class Migration(unittest.TestCase):
             if not position:
                 self.peer.ok("destination", "effect", lease=lease)
                 self.peer.ok("destination", "complete", lease=lease, proof=probe.receipt(self.jobs[0]))
-                self.peer.ok("destination", "consume", delivery=mid, request=probe.ident())
+                self.read_id = probe.ident()
+                self.peer.ok("destination", "consume", delivery=mid, request=self.read_id)
         self.peer.ok("operator", "backup")
         self.peer.ok("operator", "pause")
         self.peer.ok("operator", "hold", delivery=self.jobs[3]["event"]["delivery_id"])
@@ -140,6 +141,15 @@ class Migration(unittest.TestCase):
                 self.assertNotEqual(completed.returncode, 0)
                 self.assertFalse(completed.stdout)
         self.assertEqual(original, Path("witness").read_bytes())
+
+    def test_exact_commitment_identity(self):
+        from hashlib import sha256
+        row = self.ask(apply=False)
+        ids = sorted(job["event"]["message_id"] for job in self.jobs)
+        self.assertEqual(row.get("messages"), sha256(probe.encoded(ids)).hexdigest())
+        self.assertEqual(row.get("reads"), sha256(probe.encoded([self.read_id])).hexdigest())
+        self.assertEqual(row["messages"], self.ask()["messages"])
+        self.assertNotIn(ids[0], str(row))
 
     def test_wrong_high_water(self):
         self.ask(refuse=True, revision=self.plan["revision"]-1)

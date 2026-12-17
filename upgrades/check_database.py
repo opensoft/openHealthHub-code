@@ -28,9 +28,9 @@ def test_database(image):
     finally:
         launcher.removed(name)
     if result.returncode or result.stdout or not re.fullmatch(
-            rb"\.{8}\n-+\nRan 8 tests in \d+(?:\.\d+)?s\n\nOK\n", result.stderr):
+            rb"\.{9}\n-+\nRan 9 tests in \d+(?:\.\d+)?s\n\nOK\n", result.stderr):
         raise RuntimeError("incomplete database qualification")
-    print("Verified 8 isolated migration cases and removal.")
+    print("Verified 9 isolated migration cases and removal.")
 
 
 if __name__ == "__main__":
