@@ -1,6 +1,7 @@
 """Build the approved controller and both signed releases twice without private keys."""
 import json
 import os
+import re
 from pathlib import Path
 import sys
 
@@ -83,13 +84,28 @@ def release(code):
     return {"intake.py": launcher, "operations.tar": raw, "approval.json": canonical(record)}
 
 
+def save(root, source, contents):
+    require(re.fullmatch("[0-9a-f]{40}", source) and source != "0"*40)
+    require(contents.keys() == {"approval.json", "operations.tar", "intake.py"})
+    require(root.resolve() == root and root.is_dir())
+    version = root/"0.14.0"
+    version.mkdir(mode=0o700, exist_ok=True)
+    require(version.resolve() == version and version.stat().st_uid == os.getuid()
+            and not version.stat().st_mode & 0o077)
+    output = version/source
+    output.mkdir(mode=0o700)
+    for filename, data in contents.items():
+        with os.fdopen(os.open(output/filename, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600),
+                       "wb") as artifact:
+            artifact.write(data)
+        require(private(output/filename, intake.LIMIT) == data)
+    return output
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     source = build_release.revision()
-    output = STORAGE/"0.14.0"/source
     contents = release(source)
-    output.mkdir(mode=0o700)
-    for filename, data in contents.items():
-        with (output/filename).open("xb") as artifact:
-            artifact.write(data)
-    print(source, digest(contents["operations.tar"]), digest(contents["intake.py"]))
+    save(STORAGE, source, contents)
+    print(source, digest(contents["operations.tar"]), digest(contents["intake.py"]),
+          digest(contents["approval.json"]))

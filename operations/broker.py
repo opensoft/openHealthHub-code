@@ -152,7 +152,8 @@ class Broker:
 
     def review(self):
         self.path.review(self.task, 0)
-        require(self.path.status()["consumed"] == 1 and self.path.evidence()["requests"] == 1)
+        self.reviewed = self.path.status()["consumed"]
+        require(self.reviewed == 1 and self.path.evidence()["requests"] == 1)
 
     def backup(self):
         self.path.ok(OPERATOR, "backup")
@@ -177,7 +178,8 @@ class Broker:
         import stations
         self.disturb()
         self.before = self.path.preserved()
-        return stations.watch(self.measure, self.cause)
+        view, self.alert = stations.watch(self.measure, self.cause)
+        return view
 
     def restart(self):
         require(self.machine.inventory() and self.machine.quiet())

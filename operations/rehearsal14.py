@@ -44,7 +44,14 @@ def operate(order, host, operator):
         operator.send(encode(result if action == "watch" else "verified"))
 
 
-def scenario(peers, binding, releases_in_use, cause):
+def outcome(run, host, order, diagnosis, observed):
+    return host.alert | {"run": run, "cause": order.cause, "diagnosis": diagnosis,
+                         "steps": order.completed, "native": observed, "routes": host.routes,
+                         "generation": host.path.row["generation"], "reviewed": host.reviewed,
+                         "disposal": "verified"}
+
+
+def scenario(peers, binding, releases_in_use, cause, run):
     import drill
     import rehearsal
     import target
@@ -62,11 +69,10 @@ def scenario(peers, binding, releases_in_use, cause):
         operator.send(encode("verified"))
         diagnosis = operator.read()
         order.finish(diagnosis)
-    return identity, {"cause": cause, "diagnosis": diagnosis, "steps": order.completed,
-                      "native": observed, "routes": host.routes}
+    return identity, outcome(run, host, order, diagnosis, observed)
 
 
-def group(packages, verified, causes):
+def group(packages, verified, causes, run):
     import drill
     import seal
     records, identities = [], []
@@ -76,7 +82,7 @@ def group(packages, verified, causes):
                                              supervise=True, observer=files["adapters/observer.py"])
         for index, cause in enumerate(causes):
             peers = sites[2:4]+sites[:2]+sites[4:] if index else sites
-            identity, evidence = scenario(peers, bindings[index], verified, cause)
+            identity, evidence = scenario(peers, bindings[index], verified, cause, run)
             identities.append(identity)
             records.append(evidence)
         one, two = identities
@@ -100,8 +106,9 @@ def rehearse(identity, peers):
     packages = drill.sites.inputs(Path(peers))
     causes = list(CAUSES)
     secrets.SystemRandom().shuffle(causes)
-    rows = [group(packages, verified, pair) for pair in (causes[:2], causes[2:])]
-    return {"identity": identity, "groups": rows, "disposal": "verified"}
+    run = secrets.token_hex(32)
+    rows = [group(packages, verified, pair, run) for pair in (causes[:2], causes[2:])]
+    return {"identity": identity, "run": run, "groups": rows, "disposal": "verified"}
 
 
 if __name__ == "__main__":

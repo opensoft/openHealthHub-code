@@ -89,6 +89,8 @@ def watch(observe, cause):
             fresh = observe()
             channel.send(sign(key, slot, fresh).hex().encode())
             row = json.loads(channel.read())
+            if slot == 0:
+                opened = row["opened"]
             require(row["opened"] == ([] if slot else fault) and row["incidents"] == fault)
             require(row["stale"] is False and row["age"] == 0 and not row["cleared"])
             require(all(row[k] == fresh[k] for k in PUBLIC))
@@ -97,4 +99,5 @@ def watch(observe, cause):
         require(first["age"] == 5 and first["stale"] is False and not first["opened"])
         require(stale["age"] == 10 and stale["opened"] == ["observation"] and
                 stale["stale"] is True and all(stale[k] is None for k in (*PUBLIC, "ready")))
-    return {k: row[k] for k in (*PUBLIC, "age", "stale")} | {"progress": fresh["progress"]}
+    view = {k: row[k] for k in (*PUBLIC, "age", "stale")} | {"progress": fresh["progress"]}
+    return view, {"opened": opened, "age": stale["age"], "missing": stale["stale"]}

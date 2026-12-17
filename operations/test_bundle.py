@@ -69,3 +69,27 @@ class Bundle(unittest.TestCase):
         for name in ("receiver.py", "operator_process.py", "broker.py", "rehearsal14.py", "monitor.py"):
             self.assertTrue((ROOT/"operations"/name).is_file(), name)
         self.assertNotIn(b"check_output", (ROOT/"operations/operator_process.py").read_bytes())
+
+
+    def test_custodian_creates_version_directory_under_existing_store(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            payload = {"approval.json": b"receipt", "operations.tar": b"abc", "intake.py": b"script"}
+            folder = self.pack.save(root, self.source, payload)
+            self.assertEqual(folder, root/"0.14.0"/self.source)
+            for path in folder.iterdir():
+                self.assertEqual(path.stat().st_mode & 0o077, 0)
+                self.assertEqual(path.read_bytes(), payload[path.name])
+            with self.assertRaises(FileExistsError):
+                self.pack.save(root, self.source, payload)
+            with self.assertRaises(ValueError):
+                self.pack.save(root, "../elsewhere", payload)
+
+    def test_detached_custodian_rejects_changed_approval(self):
+        verifier = module(self, "evidence14")
+        payload = self.api.canonical(self.approval)
+        expected = sha256(payload).hexdigest()
+        self.assertEqual(verifier.confirm(payload, expected), self.approval)
+        with self.assertRaises(ValueError):
+            verifier.confirm(payload+b" ", expected)
