@@ -1,4 +1,5 @@
 """External assertions only. Exercise both tenants, prior owners and interrupted operators."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from uuid import uuid4
 
@@ -38,14 +39,30 @@ def installed(prior, delta, packages, group, approval):
             check(left[key] != right[key], "isolation")
         control = paths[0].relay.handle(2, "ledger")
         before = [path.preserved() for path in paths]
-        for case, path in zip(group, paths):
-            rehearsal.upgrade(path, delta, case, approval)
+        controls = transitions(paths, group, delta, approval)
+        for case, path, console in zip(group, paths, controls):
+            check(rehearsal.clock() < path.baseline["expires"], "expired transition")
+            if case == rehearsal.REVOKED:
+                assert_retired(path, console)
+            else:
+                assert_return(path, console, case)
             check(before == [p.preserved() for p in paths], "changed practice or source")
             check(control == path.relay.handle(2, "ledger"), "control")
         for machine in (p.operator for p in paths):
             check(machine.quiet(), "surviving process")
     check(all(site.returncode == 0 for site in active.values()), "peer shutdown")
     print("Verified two disjoint installations, six peers, control and removal", *group, flush=True)
+
+
+def transitions(paths, group, delta, approval):
+    import rehearsal
+    check(len(paths) == len(group) == 2, "pair required")
+    check(paths[0].operator.identity != paths[1].operator.identity, "repeated target")
+    # These use only the two stopped, independent installations. Join before any peer calls.
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        work = [executor.submit(rehearsal.upgrade, path, delta, case, approval)
+                for path, case in zip(paths, group)]
+        return [pending.result() for pending in work]
 
 
 def mixed(report):

@@ -244,7 +244,4 @@ def upgrade(path, delta, case, approval):
                               clock(), approval)
     console = console13.Console(machine, delta, plan, approval)
     installed_check.verify_moves(console, path, case)
-    if case == REVOKED:
-        installed_check.assert_retired(path, console)
-    else:
-        installed_check.assert_return(path, console, case)
+    return console

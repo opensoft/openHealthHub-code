@@ -116,3 +116,19 @@ class Acceptance(Plans):
         machine.metadata["contracts"]["link"] = "0.9"
         with self.assertRaises(AssertionError):
             self.check.actual_inventory(machine, 1)
+
+    def test_independent_targets_share_no_transition_time_budget(self):
+        from types import SimpleNamespace
+        from threading import Barrier
+        installed = module(self, "installed_check")
+        self.assertTrue(hasattr(installed, "transitions"))
+        paths = [SimpleNamespace(operator=SimpleNamespace(identity=k)) for k in ("one", "two")]
+        both = Barrier(2)
+        def paused(path, delta, case, approval):
+            both.wait(timeout=2)
+            return path.operator.identity
+        with patch.object(self.check, "upgrade", side_effect=paused):
+            results = installed.transitions(paths, self.check.RUNS[1], None, {})
+            self.assertEqual(results, ["one", "two"])
+            with self.assertRaises(AssertionError):
+                installed.transitions(paths[:1]*2, self.check.RUNS[1], None, {})
