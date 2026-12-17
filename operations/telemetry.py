@@ -2,6 +2,8 @@
 import hmac
 import json
 
+from incidents import Incidents
+
 PERIOD = 5000
 LIMIT = 2**63-1
 FLAGS = ("alive", "authority", "storage")
@@ -70,18 +72,26 @@ class Receiver:
         self._start = self._now = self._last = number(start)
         self._slot = -1
         self._sample = None
+        self._alerts = Incidents()
 
     def poll(self, now, packet):
         require(number(now) >= self._now)
         self._now = now
         interval = (now-self._start)//PERIOD
+        self._alerts.begin()
         if interval > self._slot:
             sample = authenticate(self._key, interval, packet)
-            if sample is not None:
+            boundary = self._start+interval*PERIOD
+            if interval > self._slot+1:
+                self._alerts.gap(boundary-PERIOD-self._last >= PERIOD*2)
+            if sample is None:
+                self._alerts.gap(boundary-self._last >= PERIOD*2)
+            else:
+                self._alerts.update(now, sample)
                 self._sample = sample
-                self._last = self._start+interval*PERIOD
+                self._last = boundary
             self._slot = interval
-        return self._view()
+        return self._view() | self._alerts.events()
 
     def _view(self):
         elapsed = self._now-self._last
