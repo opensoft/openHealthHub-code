@@ -10,8 +10,8 @@ class Console(Pair):
         super().setUp()
         self.console = module(self, "trusted")
         self.control = module(self, "console13")
-        self.stream = self.control.packet("advance", (b"base", self.proof),
-                                          (b"delta", self.proof), {}, {"private": 1}, {}, {}, {})
+        self.stream = self.control.packet("advance", ((b"base", self.proof),
+                                          (b"delta", self.proof)), ({}, {"private": 1}), {}, {}, {}, "")
 
     def test_exact_boundaries(self):
         stream = BytesIO(self.stream+b"followup")
@@ -57,3 +57,50 @@ class Console(Pair):
         for error in (RuntimeError("secret"), OSError("missing"), seal.Refusal("secret"),
                       ValueError("generation")):
             self.assertEqual(self.console.category(error), "hold")
+
+    def test_failed_serialization_does_not_spawn(self):
+        from unittest.mock import patch
+        console = self.control.Console.__new__(self.control.Console)
+        console.argv = []
+        with patch.object(console, "data", side_effect=TypeError), \
+                patch.object(self.control.subprocess, "Popen") as launch:
+            with self.assertRaises(TypeError):
+                console.open("start", {})
+            launch.assert_not_called()
+
+    def test_failed_writer_reaps_a_stuck_operator(self):
+        from unittest.mock import patch
+        console = self.control.Console.__new__(self.control.Console)
+        console.argv = []
+        with patch.object(console, "data", return_value=b"test"), \
+                patch.object(self.control.subprocess, "Popen") as launch:
+            child = launch.return_value
+            sending = patch.object(self.control, "send", side_effect=BrokenPipeError)
+            sending.start()
+            self.addCleanup(sending.stop)
+            child.wait.side_effect = [self.control.subprocess.TimeoutExpired("operator", 30), -9]
+            with self.assertRaises((OSError, self.control.subprocess.TimeoutExpired)):
+                console.open("start", {})
+            child.kill.assert_called_once()
+            child.stdout.close.assert_called_once()
+            self.assertEqual(child.wait.call_count, 2)
+
+    def test_write_has_a_real_deadline(self):
+        import os
+        self.assertTrue(hasattr(self.control, "send"))
+        read, write = os.pipe()
+        with os.fdopen(read, "rb"), os.fdopen(write, "wb") as stream:
+            with self.assertRaises(TimeoutError):
+                self.control.send(stream, bytes(1 << 22), 0.03)
+
+    def test_legacy_frame_cannot_reach_the_operator(self):
+        self.assertIn("session.py", self.console.UPGRADE)
+        session = module(self, "session")
+        raw = {"payload": "body", "signature": "tag", "current": ["", "", ""]}
+        keys = b"x"*32
+        packet = session.wrap(raw, "ae"*32, 3, keys)
+        self.assertEqual(session.unwrap(packet, "ae"*32, 3, keys), raw)
+        for value in (raw, packet | {"generation": 1}, packet | {"plan": "da"*32},
+                      packet | {"frame": raw | {"payload": "other"}}):
+            with self.assertRaises(seal.Refusal):
+                session.unwrap(value, "ae"*32, 3, keys)

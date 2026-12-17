@@ -10,7 +10,7 @@ import accept
 check = target.check
 
 
-def installed(prior, delta, packages, group):
+def installed(prior, delta, packages, group, approval):
     import rehearsal
     identities = []
     with drill.peers_with_readers() as active, ExitStack() as resources:
@@ -39,7 +39,7 @@ def installed(prior, delta, packages, group):
         control = paths[0].relay.handle(2, "ledger")
         before = [path.preserved() for path in paths]
         for case, path in zip(group, paths):
-            rehearsal.upgrade(path, delta, case)
+            rehearsal.upgrade(path, delta, case, approval)
             check(before == [p.preserved() for p in paths], "changed practice or source")
             check(control == path.relay.handle(2, "ledger"), "control")
         for machine in (p.operator for p in paths):
@@ -54,7 +54,8 @@ def mixed(report):
 
 def challenge(console, source, destination):
     # A distinct coordinator cannot supersede a durable intent.
-    other = type(console)(console.target, console.upgrade, console.plan | {"identity": "ab"*32})
+    other = type(console)(console.target, console.upgrade, console.plan | {"identity": "ab"*32},
+                          console.approval)
     before = console.target.snapshot()
     other.command("advance", source, refuse=True)
     # A different valid baseline cannot reuse this identity.
@@ -65,29 +66,50 @@ def challenge(console, source, destination):
     check(before == console.target.snapshot(), "conflicting coordinator")
 
 
-def verify_moves(console, path, case):
-    before = path.operator.snapshot()
-    source, destination = console.plan["from"], console.plan["to"]
+def preflight(console, source, target):
+    before = target.snapshot()
     check(console.command("plan", source) == console.plan, "plan")
     for report in mixed(source).values():
         console.command("advance", report, refuse=True)
-    check(path.operator.snapshot() == before, "preflight mutation")
+    baseline = console.plan["baseline"] | {"jobs": 42}
+    other = type(console)(target, console.upgrade, console.plan | {"baseline": baseline},
+                          console.approval)
+    other.command("plan", source, refuse=True)
+    other.command("advance", source, refuse=True)
+    check(target.snapshot() == before, "preflight mutation")
+
+
+def exercise_boundary(console, path, number, reports, result, previous):
+    destination = console.plan["to"]
+    if number == 0:
+        path.operator.command("start", refuse=True)
+        challenge(console, reports, destination)
+    if number in (1, 10):
+        console.command("start", destination, refuse=True)
+        console.expected = previous
+        check(console.command("advance", reports) == result, "lost reply")
+    if number == 1:
+        path.operator.command("start", refuse=True)
+
+
+def verify_moves(console, path, case):
+    import rehearsal
+    source, destination = console.plan["from"], console.plan["to"]
+    preflight(console, source, path.operator)
     seen = set()
-    for index, stage in enumerate(("prepare", "drain", "checkpoint", "migrate",
-                                   "activate", "verify", "handback")):
-        for n, phase in enumerate(("intent", "applied", "verified")):
-            reports = source if 3*index+n < 14 else destination
+    intermediate = source | {"database": destination["database"]}
+    expected = [source]*11+[intermediate]*3+[destination]*7
+    for stage in rehearsal.STAGES:
+        for phase in ("intent", "applied", "verified"):
+            number = len(seen)
+            reports = expected[number]
+            previous = console.expected
             result = console.command("advance", reports)
             check((result["action"], result["phase"]) == (stage, phase), "lost progress")
-            check(result["complete"] == (stage == "handback" and phase == "verified"), "release")
+            check(result["complete"] == (number == 20), "release")
             check(result["stamp"] not in seen, "replayed stage")
             seen.add(result["stamp"])
-            if n == 0 and stage == "prepare":
-                challenge(console, source, destination)
-            if n == 1 and stage in ("prepare", "migrate"):
-                console.command("start", destination, refuse=True)
-            if n == 1 and stage == "prepare":
-                path.operator.command("start", refuse=True)
+            exercise_boundary(console, path, number, reports, result, previous)
     check(len(seen) == 21, "missing boundary")
     check(result == console.command("advance", destination), "lost completion")
     console.command("start", source, refuse=True)
@@ -125,9 +147,10 @@ out(json.loads(item.read_bytes()[32:])["data"]["after"])
 
 def assert_return(path, console, case):
     path.reverse(console, case)
-    reports = console.plan["from"] | {"generation": 3}
+    reports = console.plan["from"] | {"generation": 3, "database": console.plan["to"]["database"]}
     console.command("start", console.plan["to"], refuse=True)
     console.command("earlier", console.plan["from"], refuse=True)
+    console.command("earlier", console.plan["from"] | {"generation": 3}, refuse=True)
     ready = path.enter(console, "earlier", reports)
     check(ready["generation"] == (2 if case == "coordinated" else 1), "generation")
     check(ready["path"] == "paused", "automatic handback")

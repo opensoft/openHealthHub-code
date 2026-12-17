@@ -84,3 +84,21 @@ class Acceptance(Plans):
         for name, report in installed.mixed(self.facts).items():
             self.assertNotEqual(self.facts[name], report[name])
             self.assertEqual(report | {name: self.facts[name]}, self.facts)
+
+    def test_every_commitment_gets_duplicate_checks(self):
+        path = self.check.Work.__new__(self.check.Work)
+        self.assertTrue(hasattr(path, "check_deliveries"))
+        path.settled = [{"event": {"delivery_id": value}} for value in (1, 2)]
+        path.admit = lambda task: "known"
+        path.call = lambda actor, op, delivery: {"result": "denied" if delivery == 1 else "ok"}
+        with self.assertRaises(AssertionError):
+            path.check_deliveries()
+
+    def test_plan_compares_independent_admin_observation(self):
+        self.assertTrue(hasattr(self.check, "actual_inventory"))
+        previous = self.facts["administration"]
+        wrong = ["0.1.0", "15.99.0"]
+        self.facts["administration"] = wrong
+        with self.assertRaises(seal.Refusal):
+            self.plan()
+        self.assertNotEqual(previous, wrong)

@@ -13,6 +13,7 @@ def main(arguments):
     import drill
     import installed_check
     import make_upgrade
+    import qualify_release
     import rehearsal
     import release_pair
     from compile_check import Compilation
@@ -20,10 +21,12 @@ def main(arguments):
     prior = release_pair.prior(Path(arguments[1]))
     packages = drill.sites.inputs(Path(arguments[0]))
     candidate = make_upgrade.candidate(code)
+    approval = release_pair.approval(candidate[1])
     _, files = release_pair.verify(*candidate)
+    qualify_release.install_app(prior)
     Compilation().verify_files({k: files[k] for k in build_release.COMPILED})
     for group in rehearsal.RUNS:
-        installed_check.installed(prior, candidate, packages, group)
+        installed_check.installed(prior, candidate, packages, group, approval)
 
 
 if __name__ == "__main__":

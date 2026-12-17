@@ -116,3 +116,18 @@ class Planning(Plans):
         self.facts["unexpected"] = True
         with self.assertRaises(seal.Refusal):
             self.plan()
+
+    def test_signer_and_artifact_are_bound_to_the_transition(self):
+        self.assertIn("approval", self.plan())
+        alternate = self.proof | {"signer": self.proof["signer"][:24]+"22"*32}
+        artifact = self.archive()
+        alternate["digest"] = seal.digest_of(artifact)
+        verifier = module(self, "trusted")
+        with patch.object(seal, "authentic", return_value=True), self.assertRaises(seal.Refusal):
+            verifier.authorized(artifact, alternate, self.plan(), self.plan()["approval"])
+
+    def test_recovery_generation_cannot_use_earlier_keys(self):
+        self.evidence["generation"] = 2
+        self.facts["generation"] = 2
+        with self.assertRaises(seal.Refusal):
+            self.plan()

@@ -81,9 +81,10 @@ class Controller(Plans):
     def test_verified_owner_can_restart_after_clean_shutdown(self):
         self.control.directory.mkdir()
         with patch.object(self.mod, "now", return_value=700), \
-                patch.object(self.control.log, "complete", return_value={"verified": True}) as verified, \
-                patch.object(self.control.log, "current", return_value=(21, {"data": {"verified": True}}, "a"*64)), \
-                patch.object(self.control, "check"), patch.object(self.mod.install, "dispatch") as launch:
+                patch.object(self.control.log, "complete", return_value={"verified": True, "ready": True}) as verified, \
+                patch.object(self.control.log, "current", return_value=(21, {"data": {"verified": True, "ready": True}}, "a"*64)), \
+                patch.object(self.control, "check"), patch.object(self.mod.session, "start") as launch:
+            launch.side_effect = lambda c, f, r, activate: activate() if activate else None
             self.control.start(self.move["to"])
             verified.side_effect = seal.Refusal("outdated inventory")
             self.control.start(self.move["to"])
@@ -96,9 +97,57 @@ class Controller(Plans):
         (self.root/"activated").write_bytes(b"forged")
         self.control.directory.mkdir()
         with patch.object(self.mod, "now", return_value=700), \
-                patch.object(self.control.log, "complete", return_value={"verified": True}), \
-                patch.object(self.control.log, "current", return_value=(21, {"data": {"verified": True}}, "a"*64)), \
-                patch.object(self.control, "check"), patch.object(self.mod.install, "dispatch") as launch:
+                patch.object(self.control.log, "complete", return_value={"verified": True, "ready": True}), \
+                patch.object(self.control.log, "current", return_value=(21, {"data": {"verified": True, "ready": True}}, "a"*64)), \
+                patch.object(self.control, "check"), patch.object(self.mod.session, "start") as launch:
             with self.assertRaises(seal.Refusal):
                 self.control.start(self.move["to"])
             launch.assert_not_called()
+
+    def test_impossible_component_fails_before_disk_scan(self):
+        with patch.object(self.control.old, "inspect", side_effect=seal.Refusal("scan")) as inspect:
+            with self.assertRaises(seal.Refusal):
+                self.control.preflight(self.move["to"])
+            inspect.assert_not_called()
+
+    def test_database_report_after_migration(self):
+        self.assertTrue(hasattr(self.mod, "expected_report"))
+        expected = self.facts | {"database": self.move["to"]["database"]}
+        for count in range(21):
+            report = self.facts if count < 11 else expected if count < 14 else self.move["to"]
+            self.assertEqual(self.mod.expected_report(self.move, count), report)
+
+    def test_no_handoff_before_actual_process_check(self):
+        with patch.object(self.control, "check"):
+            with self.assertRaises(seal.Refusal):
+                self.control.apply("handback", {"verified": True})
+
+    def test_proof_must_cover_the_workload_before_claim(self):
+        measured = {k: self.evidence[k] for k in ("owner", "cluster", "checkpoint", "witness")}
+        with patch.object(self.control.old, "inspect", return_value="installed"), \
+                patch.object(self.mod, "observed_store", return_value=measured), \
+                patch.object(self.mod, "now", return_value=500), \
+                patch.object(self.mod.migration, "offline", return_value=self.evidence |
+                             {"migrated": False, "jobs": 2}, create=True):
+            with self.assertRaises(seal.Refusal):
+                self.control.preflight(self.facts)
+
+    def test_first_intent_sets_the_legacy_fence(self):
+        self.assertTrue(hasattr(self.control, "reserve"))
+        with patch.object(self.control, "preflight"), patch.object(self.control, "claim") as claim:
+            self.control.reserve(self.facts)
+            claim.assert_called_once()
+            self.assertTrue(self.control.directory.is_dir())
+
+    def test_actual_service_gate_checks_the_activated_executable(self):
+        self.assertTrue(hasattr(self.mod.migration, "runtime"))
+        with self.assertRaises(seal.Refusal):
+            self.mod.migration.runtime({"path": "hub"}, {}, b"old", b"new")
+
+    def test_reconciliation_rejects_an_absent_marker(self):
+        self.assertTrue(hasattr(self.control, "reconcile"))
+        with patch.object(self.control, "inspect", return_value={"migrated": False}) as inspect, \
+                patch.object(self.control, "check"):
+            with self.assertRaises(seal.Refusal):
+                self.control.reconcile("migrate", {"before": {}, "sealed": True})
+            inspect.assert_called_once_with(False)

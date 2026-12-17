@@ -105,3 +105,27 @@ class Store(Plans):
         self.effects.append("other")
         with self.assertRaises(seal.Refusal):
             self.reopen().complete(self.observe)
+
+    def test_packet_replay_does_not_continue_after_a_lost_reply(self):
+        p = self.reopen()
+        self.assertTrue(hasattr(p, "repeat"), "no operation identity")
+        first = self.advance()
+        self.assertEqual(self.reopen().repeat(p.anchor), first)
+        self.assertEqual(self.effects, [])
+        self.advance()
+        with self.assertRaises(seal.Refusal):
+            self.reopen().repeat(p.anchor)
+        self.assertEqual(self.effects, ["prepare"])
+
+    def test_reopen_completed_effect_without_repeating_it(self):
+        for _ in range(10):
+            self.advance()
+        self.effects.append("migrate")
+        def reconcile(action, data):
+            self.assertEqual(action, "migrate")
+            return data | {"retained": True}
+        log = self.reopen()
+        self.assertTrue(hasattr(log, "repeat"), "missing bounded reconciliation")
+        receipt = log.advance(self.observe, self.effect, reconcile)
+        self.assertEqual(receipt["phase"], "applied")
+        self.assertEqual(self.effects.count("migrate"), 1)

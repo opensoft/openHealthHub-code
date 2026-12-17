@@ -26,7 +26,7 @@ class Handback(Plans):
         self.control.directory.mkdir()
         with patch.object(self.c, "now", return_value=600), \
                 patch.object(self.control.log, "complete", return_value={"verified": True}), \
-                patch.object(self.control, "check"), patch.object(self.c.install, "dispatch") as start:
+                patch.object(self.control, "check"), patch.object(self.c.session, "start") as start:
             with self.assertRaises(seal.Refusal):
                 self.control.start(self.bound["to"])
             start.assert_not_called()
@@ -39,6 +39,9 @@ class Handback(Plans):
         intent = self.root/"return-intent"
         intent.write_bytes(b"current")
         status = {"generation": 2, "paused": True, "action": "coordinated"}
+        proof = patch.object(self.control, "confirmed", return_value="ab"*32)
+        proof.start()
+        self.addCleanup(proof.stop)
         self.undo.end(self.control, status)
         self.assertEqual(self.undo.completed(self.control), status)
         intent.write_bytes(b"forged")
@@ -48,18 +51,47 @@ class Handback(Plans):
     def test_clients_must_observe_the_return_generation(self):
         (self.root/"return-intent").write_bytes(b"current")
         status = {"generation": 2, "paused": True, "action": "coordinated"}
+        proof = patch.object(self.control, "confirmed", return_value="ab"*32)
+        proof.start()
+        self.addCleanup(proof.stop)
         self.undo.end(self.control, status)
-        with patch.object(self.c.install, "dispatch") as start, \
+        with patch.object(self.c.session, "start") as start, \
                 patch.object(self.c, "now", return_value=600):
             with self.assertRaises(seal.Refusal):
                 self.undo.start(self.control, self.bound["from"])
             start.assert_not_called()
-            confirmed = self.bound["from"] | {"generation": 3}
+            confirmed = self.bound["from"] | {"generation": 3, "database": self.bound["to"]["database"]}
             self.undo.start(self.control, confirmed)
-            start.assert_called_once_with("start", self.control.owner, self.control.selection,
-                                          self.control.prior)
+            start.assert_called_once_with(self.control, self.control.prior, confirmed)
 
     def test_old_generation_never_reuses_the_new_owner(self):
         self.assertNotEqual(self.undo.return_key(self.control),
                             self.control.owner.key)
         self.assertNotEqual(self.undo.return_key(self.control), self.control.old.key)
+
+    def test_missing_or_changed_forward_evidence_stops_earlier_start(self):
+        (self.root/"return-intent").write_bytes(b"current")
+        status = {"generation": 2, "paused": True, "action": "coordinated"}
+        good = (21, {"data": {"verified": True, "ready": True}}, "ab"*32)
+        with patch.object(self.control.log, "current", return_value=good) as current, \
+                patch.object(self.c.session, "start") as launch, \
+                patch.object(self.c, "now", return_value=600):
+            self.undo.end(self.control, status)
+            for record in ((20, good[1], good[2]), (21, good[1], "ef"*32)):
+                current.return_value = record
+                reports = self.bound["from"] | {"generation": 3, "database": self.bound["to"]["database"]}
+                with self.assertRaises(seal.Refusal):
+                    self.undo.start(self.control, reports)
+            launch.assert_not_called()
+
+    def test_return_must_retain_the_migration_journal(self):
+        (self.root/"return-intent").write_bytes(b"current")
+        status = {"generation": 2, "paused": True, "action": "coordinated"}
+        complete = (21, {"data": {"verified": True, "ready": True}}, "ab"*32)
+        with patch.object(self.control.log, "current", return_value=complete), \
+                patch.object(self.c.session, "start") as launch, \
+                patch.object(self.c, "now", return_value=600):
+            self.undo.end(self.control, status)
+            with self.assertRaises(seal.Refusal):
+                self.undo.start(self.control, self.bound["from"] | {"generation": 3})
+            launch.assert_not_called()

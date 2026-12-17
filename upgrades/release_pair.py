@@ -16,7 +16,7 @@ VERSION = "0.13.0"
 UPGRADE = "upgrade"
 SCHEMA = {"plan": 1, "recovery": 1, "administration": "0.1.0", UPGRADE: 1}
 MEMBERS = frozenset({seal.BINARY, seal.NOTICES, "operator.md", "coordinator.py",
-                     "migration.py", "compatibility.py", "progress.py", "rollback.py"})
+                     "migration.py", "compatibility.py", "progress.py", "rollback.py", "session.py"})
 BAD = "artifact"
 DIGEST = "digest"
 IDENTITY = "release"
@@ -96,6 +96,18 @@ def inspect(data):
         raise seal.Refusal(BAD) from exc
     require(isinstance(meta, dict) and data == encode(meta.get("code"), files), BAD)
     return meta, files
+
+
+def approval(proof):
+    signer = seal.material(proof["signer"], 44, IDENTITY)
+    return {"digest": proof[DIGEST], "signer": seal.digest_of(signer)}
+
+
+def validate_approval(expected):
+    require(isinstance(expected, dict) and expected.keys() == {DIGEST, "signer"}, IDENTITY)
+    for value in expected.values():
+        require(any(seal.material(value, 32, IDENTITY)), IDENTITY)
+    require(expected["digest"] != PRIOR and expected["signer"] != SIGNER, IDENTITY)
 
 
 def verify(data, proof):

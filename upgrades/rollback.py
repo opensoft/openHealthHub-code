@@ -2,6 +2,8 @@
 import hmac
 import json
 import os
+import select
+from types import SimpleNamespace
 import sys
 
 import compatibility
@@ -12,6 +14,7 @@ import progress
 import seal
 from seal import require
 import service
+import session
 
 HOLD = "reconcile"
 COORDINATED = "coordinated"
@@ -50,8 +53,8 @@ def choose(plan, row, packet, votes, boot, now, action):
     require(packet["requests"] == row["consumed"] and packet["receipts"] == row["jobs"] and
             row["uncertain"] == packet["receipts"]-row["receipts"] in (0, 1), HOLD)
     versions = (packet["recovery"], packet["configuration"])
-    require(all(version in (1, 2) for version in versions), HOLD)
-    required = COORDINATED if versions != (1, 1) or row["uncertain"] else DIRECT
+    require(versions == (1, 1), HOLD)
+    required = COORDINATED if row["uncertain"] else DIRECT
     require(required == action, HOLD)
     return required
 
@@ -61,16 +64,47 @@ def retained(before, after):
     compatibility.compare(after, before | changes)
 
 
-def restore(selection, expected):
+def timed_frame(stream, deadline):
+    data = bytearray()
+    while len(data) < 8192:
+        wait = (deadline-coordinator.now()) / 1000
+        require(wait > 0 and select.select([stream], [], [], wait)[0], HOLD)
+        block = os.read(stream.fileno(), 8192-len(data))
+        require(block, HOLD)
+        data.extend(block)
+        if data.endswith(b"\n"):
+            return bytes(data)
+    raise seal.Refusal(HOLD)
+
+
+def fresh(gate, current):
+    approve(gate.packet, gate.votes, gate.boot, current)
+    compatibility.recovery(gate.plan["baseline"], current)
+
+
+def authorize_restore(line, ready, gate, current):
+    fresh(gate, current)
+    message = {k: ready[k] for k in ("challenge", "generation", "revision")}
+    body = seal.encode(message | {"command": {"op": "restore"}})
+
+    def sign(role, content):
+        key = bytes(gate.boot["principals"][role])
+        return hmac.digest(key, content, "sha256").hex()
+
+    required = {"payload": body.decode(), "signature": sign("operator", body),
+                "current": [sign(name, b"current/"+body) for name in ROLES[1:]]}
+    require(ready["generation"] == 1 and hmac.compare_digest(line, seal.encode(required)+b"\n"), HOLD)
+
+
+def restore(selection, expected, gate):
     # Only a separately signed operator frame may authorize the actual restore.
     with service.service(install.HOME, selection, False) as (proc, ready):
         require(ready["path"] == "paused" and not ready["retired"], HOLD)
         seal.emit(ready)
-        line = sys.stdin.buffer.readline(8192)
-        require(line.endswith(b"\n"), HOLD)
-        payload = json.loads(json.loads(line)["payload"])
-        require(payload["command"] == {"op": "restore"}, HOLD)
+        deadline = min(gate.packet["issued"]+5000, gate.plan["baseline"]["expires"])
+        line = timed_frame(sys.stdin.buffer, deadline)
         require(install.journal_inventory() == expected, HOLD)
+        authorize_restore(line, ready, gate, coordinator.now())
         proc.stdin.write(line)
         proc.stdin.flush()
         reply = service.read(proc)
@@ -79,13 +113,13 @@ def restore(selection, expected):
         seal.emit(reply)
 
 
-def recover(control, before):
+def recover(control, before, gate):
     home = install.HOME
     layout = install.database_layout()
     expected = install.private_store()
     with service.database(home, False):
         initial = service.relations()
-        restore(control.selection, expected)
+        restore(control.selection, expected, gate)
         changed = service.changed_relations(initial, service.relations(), True)
         report = migration.inspect(control.selection, control.delta[seal.BINARY], control.plan, False)
         retained(before, report)
@@ -103,11 +137,13 @@ def reverse(control, reports, packet, votes, action):
     before = progress_record["after"]
     choose(control.plan, before, packet, votes, control.selection.boot, coordinator.now(), action)
     require(not os.path.lexists(service.ROOT/"return-intent"), HOLD)
-    control.check(True)
+    gate = SimpleNamespace(plan=control.plan, packet=packet, votes=votes, boot=control.selection.boot)
+    fresh(gate, coordinator.now())
     intent = seal.encode({"plan": control.log.anchor, "return": action,
                           "evidence": seal.digest_of(seal.encode(packet))})
     progress.persist(service.ROOT/"return-intent", hmac.digest(control.owner.key, intent, "sha256")+intent)
-    result = recover(control, before) if action == COORDINATED else before
+    result = recover(control, before, gate) if action == COORDINATED else before
+    fresh(gate, coordinator.now())
     migration.switch(install.HOME/install.RELEASE/seal.BINARY, control.files[seal.BINARY],
                      control.prior[seal.BINARY])
     require(control.owner.inspect(control.prior) == install.INSTALLED, HOLD)
@@ -127,7 +163,8 @@ def return_key(control):
 
 def endorsement(control, body):
     intent = install.regular(service.ROOT/"return-intent")
-    return hmac.digest(control.owner.key, b"returned/v1\0"+intent+b"\0"+body, "sha256")
+    stamp = control.confirmed().encode()
+    return hmac.digest(control.owner.key, b"returned/v1\0"+stamp+intent+b"\0"+body, "sha256")
 
 
 def end(control, status):
@@ -144,10 +181,13 @@ def completed(control):
 
 
 def start(control, reports):
+    require(not os.path.lexists(service.ROOT/"activated"), HOLD)
     status = completed(control)
-    expected = control.plan["from"] | {"generation": control.plan["to"]["generation"]+1}
+    target = control.plan["to"]
+    expected = control.plan["from"] | {"generation": target["generation"]+1,
+                                       "database": target["database"]}
     compatibility.compare(reports, expected)
     compatibility.recovery(control.plan["baseline"], coordinator.now())
     require(status["paused"] is True, HOLD)
     control.owner = install.Ownership(return_key(control))
-    install.dispatch("start", control.owner, control.selection, control.prior)
+    session.start(control, control.prior, reports)

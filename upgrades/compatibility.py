@@ -42,13 +42,15 @@ def compare(actual, expected):
         require(seal.encode(value) == seal.encode(actual[name]), name)
 
 
-def plan(meta, actual, target, baseline, identity, now):
+def plan(meta, actual, target, baseline, identity, now, approval):
+    release_pair.validate_approval(approval)
     recovery(baseline, now)
     require(any(seal.material(identity, 32, SCOPE)) and identity != target, SCOPE)
     generation = baseline[VERSION]
+    require(generation == 1, VERSION)
     before = inventory(meta, target, generation, False)
     compare(actual, before)
-    return {"identity": identity, "manifest": seal.digest_of(seal.encode(meta)),
+    return {"identity": identity, "approval": approval.copy(), "manifest": seal.digest_of(seal.encode(meta)),
             "migration": UPGRADE, "baseline": dict(baseline), "from": before,
             "to": inventory(meta, target, generation+1, True),
             "return": ["compatible", "coordinated", "hold"]}

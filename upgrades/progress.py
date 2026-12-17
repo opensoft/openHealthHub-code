@@ -65,15 +65,27 @@ class Progress:
         require(count == len(self.boundaries) and entry["measured"] == observe(), CONFLICT)
         return entry["data"]
 
-    def advance(self, observe, effect):
+    def repeat(self, expected):
+        _, entry, stamp = self.current()
+        if expected == stamp:
+            return None
+        require(entry and expected == entry["parent"], CONFLICT)
+        return self.status(entry, stamp)
+
+    def advance(self, observe, effect, reconcile=None):
         count, prior, parent = self.current()
         measured = observe()
-        require(not prior or prior["measured"] == measured, CONFLICT)
+        changed = prior and prior["measured"] != measured
         if count == len(self.boundaries):
+            require(not changed, CONFLICT)
             return self.status(prior, parent)
         step, phase = self.boundaries[count]
         data = prior["data"] if prior else {}
-        if phase == "applied":
+        if changed:
+            require(phase == "applied" and reconcile is not None, CONFLICT)
+            data = reconcile(step, data)
+            measured = observe()
+        elif phase == "applied":
             data = effect(step, data)
             measured = observe()
         entry = {"action": step, "phase": phase, "measured": measured,

@@ -12,9 +12,9 @@ import seal
 from seal import require
 
 ORIGINAL = frozenset({"configuration.py", "install.py", "service.py"})
-UPGRADE = frozenset({"coordinator.py", "compatibility.py", "migration.py", "progress.py", "rollback.py"})
+UPGRADE = frozenset({"coordinator.py", "compatibility.py", "migration.py", "progress.py", "rollback.py", "session.py"})
 ACTIONS = ("plan", "advance", "health", "start", "compatible", "coordinated", "earlier")
-KEYS = {"action", "base", "change", "sizes", "plan", "reports", "decision"}
+KEYS = {"action", "base", "change", "sizes", "plan", "reports", "decision", "expected"}
 BAD = "protocol"
 
 
@@ -67,13 +67,19 @@ def execute(header, control):
         require(decision.keys() == {"votes", "observations"}, BAD)
         seal.emit(rollback.reverse(control, reports, decision["observations"], decision["votes"], action))
     else:
-        seal.emit(control.drive(action, reports))
+        seal.emit(control.drive(action, reports, header["expected"]))
 
 
-def operate(stream):
+def authorized(data, proof, plan, approval):
+    release_pair.validate_approval(approval)
+    require(approval == plan["approval"] == release_pair.approval(proof), "identity")
+    return release_pair.verify(data, proof)
+
+
+def operate(stream, approval=None):
     header, prior, data, config, store = receive(stream)
     _, files = release_pair.original(prior, header["base"])
-    meta, delta = release_pair.verify(data, header["change"])
+    meta, delta = authorized(data, header["change"], header["plan"], approval)
     with modules(files, delta):
         import configuration
         import coordinator
@@ -102,10 +108,10 @@ def category(error):
     return "hold"
 
 
-def main():
+def main(approval):
     os.umask(0o077)
     try:
-        operate(sys.stdin.buffer)
+        operate(sys.stdin.buffer, approval)
     except (LookupError, OSError, ValueError, TypeError, RuntimeError, AttributeError,
             subprocess.SubprocessError) as error:
         seal.emit({"error": category(error)})

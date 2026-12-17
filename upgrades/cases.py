@@ -44,4 +44,5 @@ class Plans(Pair):
                              generation=1, paused=True, jobs=4)
 
     def plan(self):
-        return self.p.plan(self.identity, self.facts, self.target, self.evidence, "88"*32, 500)
+        return self.p.plan(self.identity, self.facts, self.target, self.evidence, "88"*32, 500,
+                           self.release.approval(self.proof))

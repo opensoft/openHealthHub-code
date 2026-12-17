@@ -11,6 +11,7 @@ from install import exclusive
 import seal
 from seal import require
 import service
+import session
 
 
 def transfer_key(original, plan):
@@ -72,13 +73,21 @@ def observed_store():
             "witness": state["witness"], "checkpoint": state["checkpoint"]}
 
 
+def expected_report(plan, count):
+    if count >= 3*progress.STEPS.index("activate")+2:
+        return plan[CANDIDATE]
+    if count >= 3*progress.STEPS.index("migrate")+2:
+        return plan["from"] | {"database": plan[CANDIDATE]["database"]}
+    return plan["from"]
+
+
 class Transition:
     def __init__(self, plan, meta, delta, files, selection, legacy_key):
         origin = plan["from"]
         self.target = origin["target"]
         baseline = plan[BASE]
         expected = compatibility.plan(meta, origin, self.target, baseline, plan["identity"],
-                                      baseline["expires"]-1)
+                                      baseline["expires"]-1, plan["approval"])
         compatibility.compare(plan, expected)
         self.plan = plan
         self.meta = meta
@@ -103,9 +112,12 @@ class Transition:
         return measurement
 
     def preflight(self, reports):
+        compatibility.compare(reports, self.plan["from"])
         require(self.old.inspect(self.prior) == install.INSTALLED, PROOF)
         measured = observed_store()
         observed(self.plan, measured, reports, now())
+        snapshot = migration.offline(self.selection, self.delta[seal.BINARY])
+        baseline_match(self.plan, snapshot)
         return measured
 
     def measure(self):
@@ -120,7 +132,7 @@ class Transition:
         return seal.digest_of(seal.encode([measured, upgraded]))
 
     def claim(self):
-        initial = self.preflight(self.plan["from"])
+        initial = self.plan[BASE]
         marker = install.regular(install.HOME/install.RECORD)
         require(initial[STAMP] == seal.digest_of(marker), PROOF)
         progress.persist(install.HOME/install.PENDING, rebind(self.old, self.owner.key, marker))
@@ -142,13 +154,16 @@ class Transition:
         require(BEFORE in data and AFTER in data, PROOF)
         continuity(self.plan, data[BEFORE], data[AFTER])
         self.check(True)
-        report = self.inspect(False)
+        binary = install.regular(install.HOME/install.RELEASE/seal.BINARY, seal.LIMIT)
+        components(self.meta, self.target, self.plan[CANDIDATE]["generation"], binary, True)
+        report = migration.execute(self.owner, self.selection, self.delta[seal.BINARY], self.plan,
+                                   False, probe=True)
         continuity(self.plan, data[BEFORE], report)
-        return data | {"verified": True}
+        return data | {"verified": True, "ready": True}
 
     def apply(self, action, data):
         if action == "prepare":
-            self.claim()
+            self.check(False)
         elif action == "drain":
             self.check(False)
             report = self.inspect(False)
@@ -173,48 +188,79 @@ class Transition:
         elif action == "verify":
             return self.verify(data)
         elif action == "handback":
-            require(data.get("verified") is True, PROOF)
+            require(data.get("verified") is True and data.get("ready") is True, PROOF)
             self.check(True)
         else:
             raise seal.Refusal(PROOF)
         return data
 
-    def drive(self, action, reports):
+    def reserve(self, reports):
+        self.preflight(reports)
+        self.claim()
+        self.directory.mkdir(mode=0o700)
+        install.sync(service.ROOT)
+
+    def reconcile(self, action, data):
+        # Never retry a write following loss of its reply.
+        if action == "migrate":
+            require(data.get("sealed") is True and BEFORE in data, PROOF)
+            self.check(False)
+            report = self.inspect(False)
+            require(report["migrated"] is True, PROOF)
+            continuity(self.plan, data[BEFORE], report)
+            return data | {AFTER: report}
+        if action == "activate":
+            continuity(self.plan, data[BEFORE], data[AFTER])
+            self.check(True)
+            return data
+        if action in ("drain", "checkpoint", "verify"):
+            # These steps are observations, with no schema or workload writes.
+            return self.apply(action, data)
+        raise seal.Refusal(PROOF)
+
+    def drive(self, action, reports, expected=None):
         require(action in ("plan", "advance"), PROOF)
         compatibility.recovery(self.plan[BASE], now())
         if action == "plan":
             self.preflight(reports)
             return self.plan
         if not os.path.lexists(self.directory):
-            self.preflight(reports)
-            self.directory.mkdir(mode=0o700)
-            install.sync(service.ROOT)
-        count, _, _ = self.log.current()
-        after_activation = count >= 3*progress.STEPS.index("activate")+2
-        compatibility.compare(reports, self.plan[CANDIDATE if after_activation else "from"])
-        return self.log.advance(self.measure, self.apply)
+            require(expected == self.log.anchor, PROOF)
+            self.reserve(reports)
+        count, prior, _ = self.log.current()
+        redo = self.log.repeat(expected)
+        if redo:
+            compatibility.compare(reports, expected_report(self.plan, count-1))
+            require(prior["measured"] == self.measure(), PROOF)
+            return redo
+        compatibility.compare(reports, expected_report(self.plan, count))
+        return self.log.advance(self.measure, self.apply, self.reconcile)
 
     def health(self, reports):
         require(not os.path.lexists(service.ROOT/"return-intent"), PROOF)
         require(self.directory.is_dir() and not os.path.lexists(service.ROOT/"activated"), PROOF)
-        verified = self.log.complete(self.measure)
-        require(verified.get("verified") is True, PROOF)
-        self.check(True)
         readiness(self.plan, reports, now())
+        verified = self.log.complete(self.measure)
+        require(verified.get("verified") is True and verified.get("ready") is True, PROOF)
         return {"health": "ready"}
 
     def start(self, reports):
         require(not os.path.lexists(service.ROOT/"return-intent"), PROOF)
         readiness(self.plan, reports, now())
         require(self.directory.is_dir(), PROOF)
-        count, entry, stamp = self.log.current()
-        require(count == len(self.log.boundaries) and entry["data"].get("verified") is True, PROOF)
+        stamp = self.confirmed()
         receipt = hmac.digest(self.owner.key, b"activated/v1\0"+stamp.encode(), "sha256")
         marker = service.ROOT/"activated"
-        if os.path.lexists(marker):
-            require(hmac.compare_digest(install.regular(marker), receipt), PROOF)
-        else:
+        first = not os.path.lexists(marker)
+        if first:
             self.health(reports)
-            progress.persist(marker, receipt)
-        # dispatch authenticates the latest stopped inventory and the original files.
-        install.dispatch("start", self.owner, self.selection, self.files)
+        else:
+            require(hmac.compare_digest(install.regular(marker), receipt), PROOF)
+        activate = (lambda: progress.persist(marker, receipt)) if first else None
+        session.start(self, self.files, reports, activate)
+
+    def confirmed(self):
+        count, entry, stamp = self.log.current()
+        require(count == len(self.log.boundaries) and entry["data"].get("verified") is True
+                and entry["data"].get("ready") is True, PROOF)
+        return stamp

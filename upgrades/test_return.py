@@ -41,7 +41,8 @@ class Return(Plans):
         for change in ({"recovery": 2}, {"configuration": 2}):
             with self.assertRaises(seal.Refusal):
                 self.decide("compatible", **change)
-            self.assertEqual(self.decide("coordinated", **change), "coordinated")
+            with self.assertRaises(seal.Refusal):
+                self.decide("coordinated", **change)
 
     def test_unsafe_proof(self):
         for name, value in (("source", None), ("practice", "ef"*32), ("requests", 0),
@@ -93,3 +94,37 @@ class Return(Plans):
         for change in ({"manifest": "ab"*32}, {"baseline": self.bound["baseline"] | {"owner": "ef"*32}}):
             with self.subTest(change=next(iter(change))), self.assertRaises(seal.Refusal):
                 self.undo.choose(self.bound | change, self.row, packet, votes, self.boot, 500, "compatible")
+
+    def test_unproven_schema_never_requests_restore(self):
+        for version in ({"recovery": 2}, {"configuration": 2}):
+            with self.assertRaises(seal.Refusal):
+                self.decide("coordinated", **version)
+
+    def test_restore_requires_fresh_operator_and_current_votes(self):
+        import hmac
+        import io
+        self.assertTrue(hasattr(self.undo, "authorize_restore"))
+        self.assertTrue(hasattr(self.undo, "timed_frame"))
+        ready = {"generation": 1, "revision": 23, "challenge": "nonce"}
+        body = seal.encode(ready | {"command": {"op": "restore"}})
+        def tag(name, message):
+            return hmac.digest(bytes(self.boot["principals"][name]), message, "sha256").hex()
+        approval = self.proof | {"action": "coordinated"}
+        votes = self.undo.attest(approval, self.boot)
+        gate = SimpleNamespace(packet=approval, votes=votes, plan=self.bound, boot=self.boot)
+        frame = {"payload": body.decode(), "signature": tag("operator", body),
+                 "current": [tag(name, b"current/"+body) for name in ("source", "destination", "pause")]}
+        raw = seal.encode(frame)+b"\n"
+        self.undo.authorize_restore(raw, ready, gate, 500)
+        with self.assertRaises(seal.Refusal):
+            self.undo.authorize_restore(raw, ready, gate, 5101)
+        for mutation in ({"current": [""]*3}, {"signature": "00"*32}):
+            data = seal.encode(frame | mutation)+b"\n"
+            with self.assertRaises(seal.Refusal):
+                self.undo.authorize_restore(data, ready, gate, 500)
+        read, write = os.pipe()
+        with io.open(read, "rb") as stream, io.open(write, "wb", buffering=0) as writer:
+            writer.write(b"{")
+            deadline = self.undo.coordinator.now()+25
+            with self.assertRaises(seal.Refusal):
+                self.undo.timed_frame(stream, deadline)

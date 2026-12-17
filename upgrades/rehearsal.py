@@ -1,5 +1,7 @@
 """Compare a package upgrade with independent native chart and practice evidence."""
+import ast
 import secrets
+import session
 import time
 
 import compatibility
@@ -127,6 +129,13 @@ class Work(drill.Live):
 
     def enter(self, client, action, reports, decision=None):
         check(not self.hub, "duplicate process")
+        if action != COORDINATED:
+            if not hasattr(self, "legacy"):
+                self.legacy = self.envelope
+            anchor = seal.digest_of(seal.encode(client.plan))
+            def signed(*args):
+                return session.wrap(self.legacy(*args), anchor, reports["generation"], self.key("master"))
+            self.envelope = signed
         self.hub = client.open(action, reports, decision)
         self.row = target.read(self.hub)
         return self.row
@@ -150,6 +159,12 @@ class Work(drill.Live):
         bad = self.decision(console, case)
         bad["votes"].pop("destination")
         console.command(case, report, bad, refuse=True)
+        incompatible = self.decision(console, COORDINATED)
+        packet = incompatible["observations"]
+        packet["configuration"] = 2
+        boot = {"principals": {name: self.key(name) for name in rollback.ROLES}}
+        incompatible["votes"] = rollback.attest(packet, boot)
+        console.command(COORDINATED, report, incompatible, refuse=True)
         check(self.operator.snapshot() == before, "unverified return")
         check(self.operator.quiet(), "unsafe return")
         if case == COORDINATED:
@@ -174,24 +189,55 @@ class Work(drill.Live):
         self.ok("operator", "compare", intents=self.settled,
                 receipts=[receipt(task) for task in self.settled], held=[], consumed=self.used)
         compare_reports(self.evidence(), observations)
+        versioned = self.envelope
+        self.envelope = self.legacy
+        try:
+            stale = self.call("approver", "resume")
+            check(stale["result"] == DENIED and stale["path"] == PAUSED, "stale client")
+        finally:
+            self.envelope = versioned
         check(self.ok("approver", "resume")["path"] == "hub", "paused")
         row = self.status()
         check(row["receipts"] == len(self.settled) and row["consumed"] == 1, "commitments")
-        task = self.settled[0]
-        check(self.admit(task) == "known", "duplicate acceptance")
-        for actor in ("worker", "direct"):
-            result = self.call(actor, "acquire", delivery=task["event"]["delivery_id"])
-            check(result["result"] == DENIED, "duplicate send")
+        self.check_deliveries()
+        compare_reports(self.evidence(), observations)
         ledger(self.ledger(), len(self.settled), 0)
 
+    def check_deliveries(self):
+        for task in self.settled:
+            check(self.admit(task) == "known", "duplicate acceptance")
+            for actor in ("worker", "direct"):
+                result = self.call(actor, "acquire", delivery=task["event"]["delivery_id"])
+                check(result["result"] == DENIED, "duplicate send")
 
-def upgrade(path, delta, case):
+
+def actual_inventory(machine, generation):
+    # The prior installation verified every stopped member against the approved manifest.
+    check(machine.inventory(), "observed prior installation")
+    module = ast.parse(machine.files[seal.ADMIN+"__init__.py"])
+    version, = [node.value.value for node in module.body if isinstance(node, ast.Assign)
+                and getattr(node.targets[0], "id", None) == "__version__"]
+    manifest = seal.digest_of(seal.encode(machine.metadata))
+    observed = machine.view("""
+import subprocess
+binary = root/"exchange/release/bin/recovery"
+version = subprocess.check_output(["/usr/lib/postgresql/15/bin/postgres","--version"])
+out([digest(binary.read_bytes()), version.decode().split()[2]])
+""")
+    return {"target": machine.identity, "generation": generation, "service": observed[0],
+            "database": [observed[1], 1, 0], "configuration": machine.plan["version"],
+            "contracts": machine.metadata["contracts"], "peers": drill.dependencies(),
+            "participant": manifest, "adapters": manifest,
+            "administration": [version, machine.metadata["inputs"]["frappe"]]}
+
+
+def upgrade(path, delta, case, approval):
     machine = path.operator
     meta, _ = release_pair.verify(*delta)
-    check(machine.inventory(), "observed prior installation")
-    inventory = compatibility.inventory(meta, machine.identity, path.baseline["generation"], False)
-    plan = compatibility.plan(meta, inventory, machine.identity, path.baseline, secrets.token_hex(32), clock())
-    console = console13.Console(machine, delta, plan)
+    inventory = actual_inventory(machine, path.baseline["generation"])
+    plan = compatibility.plan(meta, inventory, machine.identity, path.baseline, secrets.token_hex(32),
+                              clock(), approval)
+    console = console13.Console(machine, delta, plan, approval)
     installed_check.verify_moves(console, path, case)
     if case == REVOKED:
         installed_check.assert_retired(path, console)
