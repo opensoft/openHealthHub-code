@@ -8,6 +8,7 @@ mod workers;
 use openhealthhub_route_authorization::Binding;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
 use uuid::Uuid;
@@ -216,6 +217,43 @@ impl State {
             && self.grants.len() == 2
             && self.decisions < 64
             && now - self.created < 240000
+    }
+
+    pub fn transition_inventory(&self) -> Result<Value> {
+        require(self.paused && self.published && !self.matched && !self.jobs.is_empty())?;
+        require(self.decisions < 64 && self.clock()? - self.created < 240000)?;
+        let checkpoint = self.checkpoint.as_deref().ok_or("missing checkpoint")?;
+        crate::journal::authenticated_copy(checkpoint)?;
+        let mut queued = 0;
+        let mut uncertain = 0;
+        let mut held = 0;
+        let mut receipts = 0;
+        for job in &self.jobs {
+            receipts += usize::from(job.proof.is_some());
+            if job.held {
+                held += 1;
+            } else if job.proof.is_some() {
+                continue;
+            } else if job.sent || job.lease.is_some() {
+                uncertain += 1;
+            } else {
+                queued += 1;
+            }
+        }
+        let mut messages: Vec<_> = self.jobs.iter().map(|j| j.item.event.message_id).collect();
+        messages.sort_unstable();
+        let messages = Sha256::digest(serde_json::to_vec(&messages)?);
+        let reads = Sha256::digest(serde_json::to_vec(&self.consumed)?);
+        Ok(json!({
+            "messages": format!("{messages:x}"), "reads": format!("{reads:x}"),
+            "generation": self.generation, "revision": self.revision,
+            "decisions": self.decisions, "expires": self.created + 240000,
+            "jobs": self.jobs.len(), "consumed": self.consumed.len(),
+            "receipts": receipts, "held": held, "queued": queued,
+            "uncertain": uncertain, "revoked": self.blocked || self.grants.len() != 2,
+            "attempts": self.jobs.iter().map(|job| job.attempts).collect::<Vec<_>>(),
+            "checkpoint": checkpoint
+        }))
     }
 
     pub fn report(&self, outcome: &Outcome, challenge: &str) -> Result<Value> {

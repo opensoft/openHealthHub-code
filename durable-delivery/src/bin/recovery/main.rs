@@ -27,16 +27,29 @@ fn next<T: DeserializeOwned>(input: &mut impl BufRead) -> Result<T> {
 }
 
 fn run() -> Result<()> {
-    let initialize = match std::env::args().nth(1).as_deref() {
+    let mode = std::env::args().nth(1);
+    let initialize = match mode.as_deref() {
         Some("init") => true,
-        Some("open") => false,
+        Some("open" | "upgrade" | "preflight") => false,
         _ => return Err("mode".into()),
     };
     require(std::env::args().len() == 2)?;
     let mut input = io::stdin().lock();
     let boot: Boot = next(&mut input)?;
     boot.validate()?;
+    if mode.as_deref() == Some("preflight") {
+        let report = Journal::preflight(&boot, next(&mut input)?)?;
+        serde_json::to_writer(io::stdout().lock(), &report)?;
+        println!();
+        return Ok(());
+    }
     let mut journal = Journal::connect(&boot, initialize)?;
+    if mode.as_deref() == Some("upgrade") {
+        let report = journal.upgrade(next(&mut input)?)?;
+        serde_json::to_writer(io::stdout().lock(), &report)?;
+        println!();
+        return Ok(());
+    }
     let mut result = state::Outcome::ready();
     loop {
         let challenge = auth::challenge()?;
