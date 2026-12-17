@@ -1,5 +1,7 @@
 //! One supervised process per PostgreSQL database. The witness and run
 //! keys are excluded from any hub checkpoint.
+#[path = "upgrade.rs"]
+mod upgrade;
 use super::auth::{random, Boot};
 use super::state::State;
 use super::{require, Result};
