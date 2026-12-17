@@ -195,6 +195,7 @@ class Transition:
         return self.log.advance(self.measure, self.apply)
 
     def start(self, reports):
+        require(not os.path.lexists(service.ROOT/"return-intent"), PROOF)
         readiness(self.plan, reports, now())
         require(self.directory.is_dir(), PROOF)
         verified = self.log.complete(self.measure)

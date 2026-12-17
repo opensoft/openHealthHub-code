@@ -1,0 +1,86 @@
+"""Compare current control evidence before any attempt at reversal."""
+import os
+from types import SimpleNamespace
+
+from cases import Plans, module, seal, patch
+
+
+class Return(Plans):
+    def setUp(self):
+        super().setUp()
+        self.undo = module(self, "rollback")
+        self.evidence["jobs"] = 1
+        self.bound = self.plan()
+        self.boot = {"principals": {name: list(os.urandom(32)) for name in
+                                    ("operator", "source", "destination", "pause")}}
+        self.row = dict(receipts=1, jobs=1, consumed=1, uncertain=0, held=0, queued=0,
+                        attempts=[1], generation=1, revision=23, decisions=23, revoked=False,
+                        migrated=True, expires=239000, checkpoint="55"*32)
+        self.proof = dict(source="ab"*32, practice="ab"*32, requests=1, receipts=1, issued=101,
+                          recovery=1, configuration=1, generation=2, health="failed",
+                          target=self.target, transition=self.bound["identity"])
+
+    def decide(self, action, **change):
+        packet = self.proof | change
+        votes = self.undo.attest(packet, self.boot)
+        return self.undo.choose(self.bound, self.row, packet, votes, self.boot, 500, action)
+
+    def test_confirmed_compatible_return(self):
+        self.assertEqual(self.decide("compatible"), "compatible")
+
+    def test_late_commit_requires_coordinated_recovery(self):
+        self.bound["baseline"]["jobs"] = 2
+        self.row.update(jobs=2, attempts=[1, 1], uncertain=1)
+        with self.assertRaises(seal.Refusal):
+            self.decide("compatible", receipts=2)
+        self.assertEqual(self.decide("coordinated", receipts=2), "coordinated")
+
+    def test_unreadable_schema(self):
+        for change in ({"recovery": 2}, {"configuration": 2}):
+            with self.assertRaises(seal.Refusal):
+                self.decide("compatible", **change)
+            self.assertEqual(self.decide("coordinated", **change), "coordinated")
+
+    def test_unsafe_proof(self):
+        for name, value in (("source", None), ("practice", "ef"*32), ("requests", 0),
+                            ("generation", 1), ("issued", -9000), ("issued", 501),
+                            ("issued", True), ("target", "00"*32), ("receipts", 5),
+                            ("configuration", None), ("health", "unknown"),
+                            ("transition", "11"*32), ("diagnostic", "private")):
+            with self.subTest(key=name), self.assertRaises(seal.Refusal) as refusal:
+                self.decide("coordinated", **{name: value})
+            self.assertNotIn("private", str(refusal.exception))
+
+    def test_unknown_authority_is_not_a_vote(self):
+        signatures = self.undo.attest(self.proof, self.boot)
+        for role in ("operator", "source", "destination", "pause"):
+            with self.subTest(role=role), self.assertRaises(seal.Refusal):
+                self.undo.choose(self.bound, self.row, self.proof, signatures | {role: "00"*32},
+                                 self.boot, 500, "compatible")
+
+    def test_no_expired_return(self):
+        self.bound["baseline"]["expires"] = 500
+        with self.assertRaises(seal.Refusal):
+            self.decide("compatible")
+
+    def test_unresolved_or_revoked_stays_fenced(self):
+        original = self.row
+        for key, value in (("uncertain", 1), ("queued", 1), ("revoked", True),
+                           ("held", 1), ("decisions", 63)):
+            self.row = original | {key: value}
+            with self.subTest(key=key), self.assertRaises(seal.Refusal):
+                self.decide("compatible")
+
+    def test_no_restore_before_proof(self):
+        feed = SimpleNamespace(start=lambda: None)
+        with patch.object(self.undo, "restore") as command:
+            with self.assertRaises(seal.Refusal):
+                self.undo.reverse(feed, {}, {}, {}, "coordinated")
+            command.assert_not_called()
+
+    def test_generation_after_restore(self):
+        next_row = self.row | {"decisions": 24, "revision": 24, "generation": 2}
+        self.undo.retained(self.row, next_row)
+        for key in self.row:
+            with self.subTest(field=key), self.assertRaises(seal.Refusal):
+                self.undo.retained(self.row, next_row | {key: None})
