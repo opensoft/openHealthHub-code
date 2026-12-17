@@ -12,6 +12,10 @@ operator and observer. It changes no clinical or billing authority.
 
 The release custodian verifies the independent launcher digest and
 supplies the separately approved public receipt on standard input.
+For launcher staging use the existing private tmpfs at /run/user/UID
+where UID is the current numeric user ID. It must belong to that user,
+have mode 0700 and resolve directly to the mount. The launcher refuses
+a missing or shared parent. Public signature checks use anonymous memory.
 Use Python 3.14, OpenSSL 3, Git, Docker, the pinned local amd64 runtime
 and six approved bare peer repositories in the PEERS directory. The
 broker checks the closed inventory, private images and upstream commits.

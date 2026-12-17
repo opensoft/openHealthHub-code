@@ -31,6 +31,7 @@ class Stage(unittest.TestCase):
             result = SimpleNamespace(returncode=status, stderr=b"",
                                      stdout=output or intake.canonical({"identity": identity}))
             with patch("intake.tempfile.TemporaryDirectory", failed_cleanup), \
+                 patch("intake.staging_parent", return_value=Path(temp)), \
                  patch("intake.archive", return_value=b"archive"), \
                  patch("intake.opened", return_value=(meta, files)), \
                  patch("intake.subprocess.run", return_value=result) as child:

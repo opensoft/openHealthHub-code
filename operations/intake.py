@@ -1,5 +1,5 @@
 """Trusted external launcher for a closed operations release on private Linux."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 import json
 import os
@@ -32,7 +32,7 @@ MODULES = frozenset("code/"+area+"/"+name+".py"
                     for area, names in SOURCES.items() for name in names.split())
 MEMBERS = MODULES | {GUIDE, *BUNDLES, *CONTRACTS}
 LIMIT = 16*1024*1024
-RAM = "/dev/shm"
+RUNTIME = Path("/run/user")/str(os.getuid())
 
 
 class CleanupHeld(RuntimeError):
@@ -70,9 +70,23 @@ def authorize(proof):
     return {"signer": digest(material(proof["signer"], 44)), "digest": proof["digest"]}
 
 
+def checked_runtime(info, mounts, resolved):
+    require(resolved == RUNTIME and info.st_uid == os.getuid())
+    require(stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700)
+    matching = [line.partition(" - ")[2].split()[0] for line in mounts.splitlines()
+                if line.split()[4] == str(RUNTIME)]
+    require(matching == ["tmpfs"])
+    return RUNTIME
+
+
+def staging_parent():
+    return checked_runtime(RUNTIME.lstat(), Path("/proc/self/mountinfo").read_text(),
+                           RUNTIME.resolve(strict=True))
+
+
 @contextmanager
 def private_stage():
-    manager = tempfile.TemporaryDirectory(dir=RAM)
+    manager = tempfile.TemporaryDirectory(dir=staging_parent())
     home = manager.__enter__()
     try:
         yield home
@@ -88,13 +102,18 @@ def signature(data, proof, approval):
     key = material(proof["signer"], 44)
     require(key.startswith(bytes.fromhex("302a300506032b6570032100")))
     message = b"openHealthHub/offline/v1\0"+material(approval["digest"], 32)
-    with private_stage() as home:
-        for name, payload in (("public", key), ("message", message),
-                              ("proof", material(proof["signature"], 64))):
-            (Path(home)/name).write_bytes(payload)
+    with ExitStack() as descriptors:
+        files = []
+        for blob in (key, message, material(proof["signature"], 64)):
+            fd = os.memfd_create("approval")
+            descriptors.callback(os.close, fd)
+            require(os.write(fd, blob) == len(blob))
+            os.lseek(fd, 0, os.SEEK_SET)
+            files.append(fd)
+        public, payload, signature_path = (f"/proc/self/fd/{fd}" for fd in files)
         check = subprocess.run(["/usr/bin/openssl", "pkeyutl", "-verify", "-pubin",
-                                "-keyform", "DER", "-inkey", "public", "-rawin", "-in",
-                                "message", "-sigfile", "proof"], cwd=home, env={},
+                                "-keyform", "DER", "-inkey", public, "-rawin", "-in",
+                                payload, "-sigfile", signature_path], pass_fds=files, env={},
                                timeout=5, capture_output=True, check=False)
         require(check.returncode == 0)
 

@@ -13,16 +13,15 @@ from telemetry import Receiver, sign
 class Observer(unittest.TestCase):
     def test_closed_writer_is_a_miss_and_does_not_kill_receiver(self):
         clock = receiver.LocalClock()
-        now = [0]
         def wait(seconds):
-            now[0] += round(seconds*1000)
-        with patch.object(clock, "read", lambda: now[0]), patch("receiver.time.sleep", wait), \
+            clock.read.return_value += round(seconds*1000)
+        with patch.object(clock, "read", return_value=0) as elapsed, patch("receiver.time.sleep", wait), \
              patch("receiver.select.select", return_value=([0], [], [])), \
              patch("receiver.os.read", side_effect=[sign(KEY, 0, reading()).hex().encode()+b"\n",
                                                     b"", b""]) as reads:
             rows = []
             receiver.sample(KEY, clock, rows.append, 3)
-        self.assertEqual(now, [15000])
+        self.assertEqual(elapsed.return_value, 15000)
         self.assertLessEqual(reads.call_count, 3)
         self.assertIsNone(rows[2]["queued"])
         self.assertTrue(rows[2]["stale"])
@@ -45,7 +44,7 @@ class Observer(unittest.TestCase):
             yield Fake()
         fresh = iter(reading(authority=False, rejected=i) for i in (1, 2, 3))
         with patch.object(stations, "station", channel):
-            view, proof = stations.watch(lambda: next(fresh), "authority")
+            view, proof = stations.watch(fresh.__next__, "authority")
         self.assertEqual(view["rejected"], 3)
         self.assertEqual(view["age"], 0)
         self.assertEqual(proof["age"], 10)

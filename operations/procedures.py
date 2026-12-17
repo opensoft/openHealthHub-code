@@ -3,7 +3,7 @@ from hashlib import sha256
 
 from telemetry import FLAGS, number, require, validate
 
-GUIDE = "bde2efc97a26bbf00b673d4c9851416c9de6221d24cf42037f4bdcca63fc692a"
+GUIDE = "11852e6191c52d469284d33b3d391ad9b1844b8bc256c7653139cb9bf10d0c7d"
 BEGIN = ("configure", "install", "start", "draft", "source", "destination", "publish",
          "exchange", "review", "backup", "watch")
 RECOVERY = {"receipt": ("pause", "inspect", "upgrade", "restore", "rollback", "compare", "resume"),
