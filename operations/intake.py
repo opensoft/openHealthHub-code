@@ -1,4 +1,5 @@
 """Trusted external launcher for a closed operations release on private Linux."""
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 import os
@@ -69,12 +70,25 @@ def authorize(proof):
     return {"signer": digest(material(proof["signer"], 44)), "digest": proof["digest"]}
 
 
+@contextmanager
+def private_stage():
+    manager = tempfile.TemporaryDirectory(dir=RAM)
+    home = manager.__enter__()
+    try:
+        yield home
+    finally:
+        try:
+            manager.__exit__(*sys.exc_info())
+        except OSError:
+            raise CleanupHeld() from None
+
+
 def signature(data, proof, approval):
     require(approval == authorize(proof) and digest(data) == proof["digest"])
     key = material(proof["signer"], 44)
     require(key.startswith(bytes.fromhex("302a300506032b6570032100")))
     message = b"openHealthHub/offline/v1\0"+material(approval["digest"], 32)
-    with tempfile.TemporaryDirectory(dir=RAM) as home:
+    with private_stage() as home:
         for name, payload in (("public", key), ("message", message),
                               ("proof", material(proof["signature"], 64))):
             (Path(home)/name).write_bytes(payload)
@@ -136,7 +150,7 @@ def launch(peers, record):
     require(record["guide"] == meta["digests"][GUIDE])
     require(record["launcher"] == meta["digests"][OPS+"intake.py"])
     require(Path(peers).is_absolute() and Path(peers).resolve() == Path(peers))
-    with tempfile.TemporaryDirectory(dir=RAM) as home:
+    with private_stage() as home:
         for name in MEMBERS:
             dest = Path(home)/name
             dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
