@@ -48,3 +48,12 @@ class Console(Pair):
     def test_two_real_builds_required(self):
         with self.assertRaises(seal.Refusal):
             self.release.encode(SOURCE, self.files | {"operator.md": b""})
+
+    def test_operator_has_a_bounded_refusal_category(self):
+        self.assertTrue(hasattr(self.console, "category"), "no bounded diagnostic")
+        for reason in ("generation", "configuration", "adapters", "participant", "peers",
+                       "database", "recovery", "progress", "busy", "reconcile"):
+            self.assertEqual(self.console.category(seal.Refusal(reason)), reason)
+        for error in (RuntimeError("secret"), OSError("missing"), seal.Refusal("secret"),
+                      ValueError("generation")):
+            self.assertEqual(self.console.category(error), "hold")

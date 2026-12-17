@@ -194,11 +194,27 @@ class Transition:
         compatibility.compare(reports, self.plan[CANDIDATE if after_activation else "from"])
         return self.log.advance(self.measure, self.apply)
 
+    def health(self, reports):
+        require(not os.path.lexists(service.ROOT/"return-intent"), PROOF)
+        require(self.directory.is_dir() and not os.path.lexists(service.ROOT/"activated"), PROOF)
+        verified = self.log.complete(self.measure)
+        require(verified.get("verified") is True, PROOF)
+        self.check(True)
+        readiness(self.plan, reports, now())
+        return {"health": "ready"}
+
     def start(self, reports):
         require(not os.path.lexists(service.ROOT/"return-intent"), PROOF)
         readiness(self.plan, reports, now())
         require(self.directory.is_dir(), PROOF)
-        verified = self.log.complete(self.measure)
-        require(verified.get("verified") is True, PROOF)
-        self.check(True)
+        count, entry, stamp = self.log.current()
+        require(count == len(self.log.boundaries) and entry["data"].get("verified") is True, PROOF)
+        receipt = hmac.digest(self.owner.key, b"activated/v1\0"+stamp.encode(), "sha256")
+        marker = service.ROOT/"activated"
+        if os.path.lexists(marker):
+            require(hmac.compare_digest(install.regular(marker), receipt), PROOF)
+        else:
+            self.health(reports)
+            progress.persist(marker, receipt)
+        # dispatch authenticates the latest stopped inventory and the original files.
         install.dispatch("start", self.owner, self.selection, self.files)

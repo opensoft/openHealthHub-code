@@ -48,11 +48,29 @@ def installed(prior, delta, packages, group):
     print("Verified two disjoint installations, six peers, control and removal", *group, flush=True)
 
 
+def mixed(report):
+    return {name: report | {name: 0 if name == "generation" else None} for name in report}
+
+
+def challenge(console, source, destination):
+    # A distinct coordinator cannot supersede a durable intent.
+    other = type(console)(console.target, console.upgrade, console.plan | {"identity": "ab"*32})
+    before = console.target.snapshot()
+    other.command("advance", source, refuse=True)
+    # A different valid baseline cannot reuse this identity.
+    baseline = console.plan["baseline"] | {"owner": "cd"*32}
+    other.plan = console.plan | {"baseline": baseline}
+    other.command("advance", source, refuse=True)
+    console.command("start", destination, refuse=True)
+    check(before == console.target.snapshot(), "conflicting coordinator")
+
+
 def verify_moves(console, path, case):
     before = path.operator.snapshot()
     source, destination = console.plan["from"], console.plan["to"]
     check(console.command("plan", source) == console.plan, "plan")
-    console.command("advance", source | {"generation": 3}, refuse=True)
+    for report in mixed(source).values():
+        console.command("advance", report, refuse=True)
     check(path.operator.snapshot() == before, "preflight mutation")
     seen = set()
     for index, stage in enumerate(("prepare", "drain", "checkpoint", "migrate",
@@ -64,6 +82,8 @@ def verify_moves(console, path, case):
             check(result["complete"] == (stage == "handback" and phase == "verified"), "release")
             check(result["stamp"] not in seen, "replayed stage")
             seen.add(result["stamp"])
+            if n == 0 and stage == "prepare":
+                challenge(console, source, destination)
             if n == 1 and stage in ("prepare", "migrate"):
                 console.command("start", destination, refuse=True)
             if n == 1 and stage == "prepare":
@@ -71,6 +91,11 @@ def verify_moves(console, path, case):
     check(len(seen) == 21, "missing boundary")
     check(result == console.command("advance", destination), "lost completion")
     console.command("start", source, refuse=True)
+    check(console.command("health", destination) == {"health": "ready"}, "readiness")
+    snapshot = path.operator.snapshot()
+    for report in mixed(destination).values():
+        console.command("start", report, refuse=True)
+    check(path.operator.snapshot() == snapshot, "mixed component")
     check(path.operator.quiet(), "unapproved sender")
     print("Reopened all 21 boundaries, rejected stale and premature service", case, flush=True)
 
@@ -87,6 +112,13 @@ out(json.loads(item.read_bytes()[32:])["data"]["after"])
           console.meta["sha256"][seal.BINARY], "candidate")
     check(path.call("approver", "resume")["result"] == "denied", "revoked")
     check(path.status()["path"] == "paused", "revival")
+    # The serving supervisor owns the exclusive lock for this entire session.
+    check(console.command("advance", console.plan["to"], refuse=True) == {"error": "busy"},
+          "parallel coordinator")
+    path.stop()
+    restarted = path.enter(console, "start", console.plan["to"])
+    check(restarted["path"] == "paused" and path.status()["receipts"] == 1, "restart")
+    check(path.call("approver", "resume")["result"] == "denied", "revived route")
     path.stop()
     print("Revocation and both fences verified on upgraded process", flush=True)
 

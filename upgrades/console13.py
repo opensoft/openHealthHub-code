@@ -57,7 +57,11 @@ class Console:
         require(not result.stderr and result.returncode == int(refuse), "operator")
         require(result.stdout.count(b"\n") == 1, "protocol")
         row = json.loads(result.stdout)
-        require((row == {"error": "hold"}) == refuse, "response")
+        if refuse:
+            import trusted
+            require(row.keys() == {"error"} and row["error"] in trusted.CATEGORIES | {"hold"}, "response")
+        else:
+            require("error" not in row, "response")
         return row
 
     def open(self, action, reports, decision=None):

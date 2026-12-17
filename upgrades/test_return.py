@@ -18,10 +18,12 @@ class Return(Plans):
                         migrated=True, expires=239000, checkpoint="55"*32)
         self.proof = dict(source="ab"*32, practice="ab"*32, requests=1, receipts=1, issued=101,
                           recovery=1, configuration=1, generation=2, health="failed",
-                          target=self.target, transition=self.bound["identity"])
+                          target=self.target, transition=self.bound["identity"],
+                          plan=seal.digest_of(seal.encode(self.bound)), action="compatible")
 
     def decide(self, action, **change):
         packet = self.proof | change
+        packet.update(plan=seal.digest_of(seal.encode(self.bound)), action=action)
         votes = self.undo.attest(packet, self.boot)
         return self.undo.choose(self.bound, self.row, packet, votes, self.boot, 500, action)
 
@@ -84,3 +86,10 @@ class Return(Plans):
         for key in self.row:
             with self.subTest(field=key), self.assertRaises(seal.Refusal):
                 self.undo.retained(self.row, next_row | {key: None})
+
+    def test_cannot_reuse_an_approval_for_another_manifest_or_return(self):
+        packet = self.proof.copy()
+        votes = self.undo.attest(packet, self.boot)
+        for change in ({"manifest": "ab"*32}, {"baseline": self.bound["baseline"] | {"owner": "ef"*32}}):
+            with self.subTest(change=next(iter(change))), self.assertRaises(seal.Refusal):
+                self.undo.choose(self.bound | change, self.row, packet, votes, self.boot, 500, "compatible")

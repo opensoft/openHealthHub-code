@@ -13,7 +13,7 @@ from seal import require
 
 ORIGINAL = frozenset({"configuration.py", "install.py", "service.py"})
 UPGRADE = frozenset({"coordinator.py", "compatibility.py", "migration.py", "progress.py", "rollback.py"})
-ACTIONS = ("plan", "advance", "start", "compatible", "coordinated", "earlier")
+ACTIONS = ("plan", "advance", "health", "start", "compatible", "coordinated", "earlier")
 KEYS = {"action", "base", "change", "sizes", "plan", "reports", "decision"}
 BAD = "protocol"
 
@@ -58,6 +58,8 @@ def execute(header, control):
     reports = header["reports"]
     if action == "start":
         control.start(reports)
+    elif action == "health":
+        seal.emit(control.health(reports))
     elif action == "earlier":
         rollback.start(control, reports)
     elif action in ("compatible", "coordinated"):
@@ -88,11 +90,23 @@ def operate(stream):
             execute(header, entry)
 
 
+CATEGORIES = frozenset(("configuration", "participant", "adapters", "generation", "recovery",
+                        "scope", "progress", "busy", "reconcile", "peers", "database",
+                        "prerequisite", "contracts", "service", "administration", "evidence",
+                        "ownership", "manifest", "release", "identity", "digest", "ledger"))
+
+
+def category(error):
+    if isinstance(error, seal.Refusal) and str(error) in CATEGORIES:
+        return str(error)
+    return "hold"
+
+
 def main():
     os.umask(0o077)
     try:
         operate(sys.stdin.buffer)
     except (LookupError, OSError, ValueError, TypeError, RuntimeError, AttributeError,
-            subprocess.SubprocessError):
-        seal.emit({"error": "hold"})
+            subprocess.SubprocessError) as error:
+        seal.emit({"error": category(error)})
         raise SystemExit(1) from None

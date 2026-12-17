@@ -77,3 +77,28 @@ class Controller(Plans):
             with self.subTest(component=name), self.assertRaises(seal.Refusal):
                 self.control.start(reports)
         self.assertFalse(list(self.root.iterdir()))
+
+    def test_verified_owner_can_restart_after_clean_shutdown(self):
+        self.control.directory.mkdir()
+        with patch.object(self.mod, "now", return_value=700), \
+                patch.object(self.control.log, "complete", return_value={"verified": True}) as verified, \
+                patch.object(self.control.log, "current", return_value=(21, {"data": {"verified": True}}, "a"*64)), \
+                patch.object(self.control, "check"), patch.object(self.mod.install, "dispatch") as launch:
+            self.control.start(self.move["to"])
+            verified.side_effect = seal.Refusal("outdated inventory")
+            self.control.start(self.move["to"])
+            self.assertEqual(launch.call_count, 2)
+            with self.assertRaises(seal.Refusal):
+                self.control.start(self.move["from"])
+            self.assertEqual(launch.call_count, 2)
+
+    def test_forged_handoff_cannot_replace_fresh_verification(self):
+        (self.root/"activated").write_bytes(b"forged")
+        self.control.directory.mkdir()
+        with patch.object(self.mod, "now", return_value=700), \
+                patch.object(self.control.log, "complete", return_value={"verified": True}), \
+                patch.object(self.control.log, "current", return_value=(21, {"data": {"verified": True}}, "a"*64)), \
+                patch.object(self.control, "check"), patch.object(self.mod.install, "dispatch") as launch:
+            with self.assertRaises(seal.Refusal):
+                self.control.start(self.move["to"])
+            launch.assert_not_called()

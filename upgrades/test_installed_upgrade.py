@@ -1,7 +1,6 @@
 """Installed qualification requirements. No peer secrets available to public CI."""
 import importlib.util
 from pathlib import Path
-import sys
 import unittest
 
 from cases import Plans, module, patch, seal
@@ -58,3 +57,30 @@ class Acceptance(Plans):
         for key in self.facts:
             with self.assertRaises(AssertionError):
                 self.check.compare_reports(self.facts, self.facts | {key: None})
+
+    def test_health_is_measured_before_a_return_vote(self):
+        self.assertTrue(hasattr(self.check, "failed_health"), "assumed health failure")
+        console = module(self, "console13").Console.__new__(module(self, "console13").Console)
+        console.plan = self.plan()
+        console.target = unittest.mock.Mock()
+        console.target.quiet.return_value = True
+        console.target.snapshot.return_value = {}
+        with patch.object(console, "command") as call:
+            for unproven in ({"error": "hold"}, {"error": "recovery"}, {"state": "ready"}):
+                call.return_value = unproven
+                with self.assertRaises(AssertionError):
+                    self.check.failed_health(console)
+            call.return_value = {"error": "generation"}
+            self.assertEqual(self.check.failed_health(console), "failed")
+            call.assert_called_with("health", console.plan["to"] | {"generation": 1}, refuse=True)
+            console.target.quiet.return_value = False
+            with self.assertRaises(AssertionError):
+                self.check.failed_health(console)
+
+    def test_every_component_is_checked_on_the_running_target(self):
+        installed = module(self, "installed_check")
+        self.assertTrue(hasattr(installed, "mixed"), "missing installed version checks")
+        self.assertEqual(set(installed.mixed(self.facts)), set(self.facts))
+        for name, report in installed.mixed(self.facts).items():
+            self.assertNotEqual(self.facts[name], report[name])
+            self.assertEqual(report | {name: self.facts[name]}, self.facts)

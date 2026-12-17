@@ -56,6 +56,17 @@ def compare_reports(actual, expected):
     check(seal.encode(actual) == seal.encode(expected), "mismatched observation")
 
 
+def failed_health(console):
+    # Keep the participant at its real prior generation and request candidate readiness.
+    previous = console.plan["from"]["generation"]
+    report = console.plan["to"] | {"generation": previous}
+    before = console.target.snapshot()
+    result = console.command("health", report, refuse=True)
+    check(result == {"error": "generation"} and console.target.quiet(), "health check")
+    check(before == console.target.snapshot(), "changed target")
+    return "failed"
+
+
 class Work(drill.Live):
     defer = False
 
@@ -120,28 +131,35 @@ class Work(drill.Live):
         self.row = target.read(self.hub)
         return self.row
 
-    def decision(self, console):
+    def decision(self, console, action):
+        health = failed_health(console)
         check(self.current(), "independent current votes")
         evidence = self.evidence()
         change = console.plan
         observations = evidence | dict(transition=change["identity"], target=self.operator.identity,
                                        issued=clock(), recovery=1, configuration=1,
-                                       generation=change["to"]["generation"], health="failed")
+                                       generation=change["to"]["generation"], health=health,
+                                       plan=seal.digest_of(seal.encode(change)), action=action)
         boot = {"principals": {name: self.key(name) for name in rollback.ROLES}}
         return {"observations": observations, "votes": rollback.attest(observations, boot)}
 
     def reverse(self, console, case):
         report = console.plan["to"]
+        before = self.operator.snapshot()
         console.command(case, report, {}, refuse=True)
+        bad = self.decision(console, case)
+        bad["votes"].pop("destination")
+        console.command(case, report, bad, refuse=True)
+        check(self.operator.snapshot() == before, "unverified return")
         check(self.operator.quiet(), "unsafe return")
         if case == COORDINATED:
-            console.command("compatible", report, self.decision(console), refuse=True)
-            self.enter(console, case, report, self.decision(console))
+            console.command("compatible", report, self.decision(console, "compatible"), refuse=True)
+            self.enter(console, case, report, self.decision(console, case))
             self.ok("operator", "restore")
             status = target.read(self.hub)
             self.stop()
         else:
-            status = console.command(case, report, self.decision(console))
+            status = console.command(case, report, self.decision(console, case))
         check(status == {"action": case, "generation": 2 if case == COORDINATED else 1,
                          "paused": True}, "returned status")
 
