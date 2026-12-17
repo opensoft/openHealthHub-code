@@ -63,6 +63,21 @@ impl Journal {
             }
         }
         if present || request.apply {
+            let exact: bool = tx
+                .query_one(
+                    "SELECT c.relkind='r' AND c.relpersistence='p' AND c.relnatts=6
+                       AND NOT c.relhassubclass AND NOT c.relhasrules AND NOT c.relhastriggers
+                       AND NOT c.relrowsecurity AND NOT c.relispartition
+                       AND (SELECT array_agg(a.attname::text ORDER BY a.attnum)
+                          FROM pg_catalog.pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0
+                           AND NOT a.attisdropped AND a.attnotnull AND NOT a.atthasdef
+                           AND a.atttypid='int8'::regtype AND a.attidentity='' AND a.attgenerated='')
+                            = ARRAY['h1','h2','h3','h4','generation','revision']
+                     FROM pg_catalog.pg_class c WHERE c.oid='public.exchange_upgrade_v1'::regclass",
+                    &[],
+                )?
+                .try_get(0)?;
+            require(exact)?;
             let row = tx.query_one(
                 "SELECT h1,h2,h3,h4,generation,revision FROM public.exchange_upgrade_v1",
                 &[],
@@ -72,6 +87,7 @@ impl Journal {
             }
         }
         report["migrated"] = Value::Bool(present || request.apply);
+        state.transition_inventory()?;
         tx.commit()?;
         Ok(report)
     }

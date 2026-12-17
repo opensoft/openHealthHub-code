@@ -92,6 +92,55 @@ class Migration(unittest.TestCase):
         Path("checkpoint").unlink()
         self.ask(refuse=True)
 
+    def test_settled_and_held(self):
+        self.peer.close()
+        self.peer = probe.Service(probe.new_route())
+        self.peer.provision()
+        self.peer.activate()
+        item = probe.item(self.peer.binding)
+        self.peer.ok("source", "admit", item=item)
+        delivery = item["event"]["delivery_id"]
+        lease = self.peer.ok("worker", "acquire", delivery=delivery)["lease"]
+        self.peer.ok("worker", "dispatch", lease=lease)
+        self.peer.ok("destination", "effect", lease=lease)
+        self.peer.ok("destination", "complete", lease=lease, proof=probe.receipt(item))
+        conflict = probe.item(self.peer.binding)
+        conflict["event"]["delivery_id"] = delivery
+        self.peer.denied("source", "admit", item=conflict)
+        self.peer.ok("operator", "backup")
+        self.peer.ok("operator", "pause")
+        status = self.peer.status()
+        self.assertEqual((status["receipts"], status["held"]), (1, 1))
+        self.plan["revision"] = self.peer.revision
+        self.peer.stop()
+        before = self.ask(apply=False)
+        after = self.ask()
+        for report in (before, after):
+            self.assertEqual((report["receipts"], report["held"]), (1, 1))
+
+    def test_unsupported_marker_schema(self):
+        self.ask()
+        probe.sql("ALTER TABLE "+TABLE+" ALTER COLUMN h1 DROP NOT NULL")
+        self.ask(refuse=True, apply=False)
+        self.ask(refuse=True)
+
+    def test_offline_preflight_reads_the_actual_witness(self):
+        cluster = int(probe.sql("SELECT system_identifier FROM pg_control_system()"))
+        request = probe.encoded(self.peer.boot)+b"\n"
+        original = Path("witness").read_bytes()
+        for value in (cluster, cluster+1):
+            completed = subprocess.run([probe.RUNNER, "preflight"],
+                                       input=request+probe.encoded(value)+b"\n", timeout=5,
+                                       capture_output=True, check=False)
+            self.assertFalse(completed.stderr)
+            if value == cluster:
+                self.assertEqual(completed.returncode, 0)
+                self.assertEqual(json.loads(completed.stdout), self.ask(apply=False))
+            else:
+                self.assertNotEqual(completed.returncode, 0)
+                self.assertFalse(completed.stdout)
+        self.assertEqual(original, Path("witness").read_bytes())
+
     def test_wrong_high_water(self):
         self.ask(refuse=True, revision=self.plan["revision"]-1)
         self.assertEqual(probe.sql("SELECT to_regclass('"+TABLE+"') IS NULL"), "t")

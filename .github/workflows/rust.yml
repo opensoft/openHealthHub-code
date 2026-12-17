@@ -87,8 +87,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Require all upgrade checks
+        run: python3 -IB ci/test_upgrades.py
       - name: Verify upgrade planning, progress and return controls
         run: python3 -IB -m unittest discover -s upgrades
+      - name: Exercise the journal on isolated PostgreSQL
+        run: python3 -IB upgrades/check_database.py
 
   rust:
     needs: preflight

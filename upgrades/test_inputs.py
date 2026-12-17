@@ -49,3 +49,11 @@ class Upstream(Pair):
                 patch.object(builder, "endorse", return_value=self.proof):
             with self.assertRaises(seal.Refusal):
                 builder.candidate(SOURCE)
+
+    def test_legacy_publisher_refuses_relabelled_recovery(self):
+        legacy = module(self, "build_release")
+        with patch.object(legacy, "revision", return_value=SOURCE), \
+                patch.object(legacy, "release", side_effect=seal.Refusal("wrong source")) as release:
+            with self.assertRaises(seal.Refusal):
+                legacy.publish()
+            release.assert_not_called()

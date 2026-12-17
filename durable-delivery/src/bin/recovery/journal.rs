@@ -170,15 +170,29 @@ impl Journal {
         Ok([iv.as_slice(), &body].concat())
     }
 
+    pub fn preflight(boot: &Boot, cluster: u64) -> Result<serde_json::Value> {
+        require(!Path::new(PENDING).try_exists()? && !Path::new(STAGED_COPY).try_exists()?)?;
+        let key = UnboundKey::new(&aead::AES_256_GCM, &boot.secret).map_err(|_| "key")?;
+        let context = [boot.fingerprint()?, cluster.to_string().into_bytes()].concat();
+        let cipher = LessSafeKey::new(key);
+        let state = Self::read_state(&cipher, &context, &fs::read(WITNESS)?)?;
+        let mut report = state.transition_inventory()?;
+        report["migrated"] = serde_json::Value::Bool(false);
+        Ok(report)
+    }
+
     fn decrypt(&self, bytes: &[u8]) -> Result<State> {
+        Self::read_state(&self.cipher, &self.context, bytes)
+    }
+
+    fn read_state(cipher: &LessSafeKey, context: &[u8], bytes: &[u8]) -> Result<State> {
         require((28..=4_194_304).contains(&bytes.len()))?;
         let (nonce, body) = bytes.split_at(12);
         let mut data = body.to_vec();
-        let raw = self
-            .cipher
+        let raw = cipher
             .open_in_place(
                 Nonce::assume_unique_for_key(nonce.try_into()?),
-                Aad::from(&self.context),
+                Aad::from(context),
                 &mut data,
             )
             .map_err(|_| "authentication")?;

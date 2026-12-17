@@ -90,6 +90,7 @@ def release(code):
 
 def publish():
     code = revision()
+    seal.require(code == "e484df1a202ad7ab2b8f1acee78af8686518f116", "source")
     folder = Path.cwd()/("openhealthhub-"+seal.VERSION)
     data, approval = release(code)
     folder.mkdir(mode=0o700)

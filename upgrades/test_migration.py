@@ -71,3 +71,11 @@ class Stage(Plans):
                          ("installed", old_resources | {"previous": seal.digest_of(old_marker)}))
         with self.assertRaises(seal.Refusal):
             self.c.rebind(old, new, old.encode("reserved", old_resources))
+
+    def test_transaction_rechecks_deadline_before_commit(self):
+        from pathlib import Path
+        code = Path(__file__).resolve().parents[1]
+        source = (code/"durable-delivery/src/bin/recovery/upgrade.rs").read_text()
+        barrier = source.rfind("state.transition_inventory()?")
+        self.assertGreater(barrier, source.rfind("tx.query_one("))
+        self.assertLess(barrier, source.rfind("tx.commit()?"))

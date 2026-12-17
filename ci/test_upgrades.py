@@ -16,7 +16,12 @@ class Upgrades(unittest.TestCase):
         self.assertEqual(job.keys(), {"needs", "steps", "runs-on", "timeout-minutes"})
         self.assertEqual(job["needs"], "preflight")
         self.assertEqual(job["runs-on"], "ubuntu-24.04")
-        checkout, suite = job["steps"]
+        self.assertEqual(len(job["steps"]), 4)
+        checkout, guard, suite, migration = job["steps"]
+        self.assertEqual(guard["run"], "python3 -IB ci/test_upgrades.py")
+        self.assertEqual(migration["run"], "python3 -IB upgrades/check_database.py")
+        for step in (guard, migration):
+            self.assertEqual(step.keys(), {"name", "run"})
         self.assertRegex(checkout["uses"], r"^actions/checkout@[0-9a-f]{40}$")
         self.assertEqual(checkout["with"], {"persist-credentials": "false"})
         self.assertEqual(suite.keys(), {"name", "run"})

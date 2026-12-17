@@ -228,10 +228,11 @@ impl State {
         let mut held = 0;
         let mut receipts = 0;
         for job in &self.jobs {
-            if job.proof.is_some() {
-                receipts += 1;
-            } else if job.held {
+            receipts += usize::from(job.proof.is_some());
+            if job.held {
                 held += 1;
+            } else if job.proof.is_some() {
+                continue;
             } else if job.sent || job.lease.is_some() {
                 uncertain += 1;
             } else {
