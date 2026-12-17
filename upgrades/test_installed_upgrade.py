@@ -102,3 +102,17 @@ class Acceptance(Plans):
         with self.assertRaises(seal.Refusal):
             self.plan()
         self.assertNotEqual(previous, wrong)
+
+    def test_prior_contract_versions_and_pins_are_checked_separately(self):
+        from types import SimpleNamespace
+        machine = SimpleNamespace(identity=self.target, inventory=lambda: True, plan={"version": 1},
+                                  files={seal.ADMIN+"__init__.py": b'__version__ = "0.1.0"'},
+                                  view=lambda code: [self.facts["service"], "15.20"])
+        versions = {"facts": "2.0", "link": "1.0", "profile": "openchart-billing-v1"}
+        machine.metadata = {"contracts": self.facts["contracts"] | versions,
+                            "inputs": {"frappe": "15.128.0"}}
+        report = self.check.actual_inventory(machine, 1)
+        self.assertEqual(report["contracts"], self.facts["contracts"])
+        machine.metadata["contracts"]["link"] = "0.9"
+        with self.assertRaises(AssertionError):
+            self.check.actual_inventory(machine, 1)

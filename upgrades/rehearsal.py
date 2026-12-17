@@ -218,6 +218,10 @@ def actual_inventory(machine, generation):
     version, = [node.value.value for node in module.body if isinstance(node, ast.Assign)
                 and getattr(node.targets[0], "id", None) == "__version__"]
     manifest = seal.digest_of(seal.encode(machine.metadata))
+    contracts = machine.metadata["contracts"]
+    pins = {key: contracts[key] for key in seal.CONTRACTS}
+    versions = {"facts": "2.0", "link": "1.0", "profile": "openchart-billing-v1"}
+    check(contracts == pins | versions, "unsupported peer contract")
     observed = machine.view("""
 import subprocess
 binary = root/"exchange/release/bin/recovery"
@@ -226,7 +230,7 @@ out([digest(binary.read_bytes()), version.decode().split()[2]])
 """)
     return {"target": machine.identity, "generation": generation, "service": observed[0],
             "database": [observed[1], 1, 0], "configuration": machine.plan["version"],
-            "contracts": machine.metadata["contracts"], "peers": drill.dependencies(),
+            "contracts": pins, "peers": drill.dependencies(),
             "participant": manifest, "adapters": manifest,
             "administration": [version, machine.metadata["inputs"]["frappe"]]}
 
