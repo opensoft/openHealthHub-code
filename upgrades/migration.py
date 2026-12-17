@@ -1,6 +1,11 @@
 """Apply the verified executable within an already locked installation."""
+import json
 import os
+import re
 import stat
+import subprocess
+
+import service
 
 import install
 import seal
@@ -23,3 +28,57 @@ def switch(path, source, destination):
     work.replace(path)
     install.sync(path.parent)
     require(install.regular(path, seal.LIMIT) == destination, install.RELEASE)
+
+
+LEDGER = "ledger"
+
+
+def invoke(binary, packet):
+    with os.fdopen(os.memfd_create("reviewed-upgrade"), "wb") as stream:
+        stream.write(binary)
+        stream.flush()
+        fd = stream.fileno()
+        return subprocess.run([f"/proc/self/fd/{fd}", "upgrade"], pass_fds=(fd,),
+                              env=service.CHILD_ENV, cwd=install.HOME/"journal",
+                              input=packet, capture_output=True, timeout=15, check=False)
+
+
+def inspect(selection, binary, plan, apply):
+    message = {"plan": seal.digest_of(seal.encode(plan)), "apply": apply,
+               "revision": plan["baseline"]["revision"], "generation": plan["to"]["generation"]}
+    result = invoke(binary, seal.encode(selection.boot)+b"\n"+seal.encode(message)+b"\n")
+    require(result.returncode == 0 and result.stdout.endswith(b"\n") and
+            result.stdout.count(b"\n") == 1 and len(result.stdout) <= 2048, LEDGER)
+    try:
+        report = json.loads(result.stdout)
+    except ValueError as exc:
+        raise seal.Refusal(LEDGER) from exc
+    require(isinstance(report, dict) and type(report.get("migrated")) is bool and
+            (not apply or report["migrated"]), LEDGER)
+    return report
+
+
+def relation(raw):
+    require(re.fullmatch(rb"base/[1-9][0-9]*/[1-9][0-9]*\|8192\n", raw), LEDGER)
+    return {raw.split(b"|")[0].decode("ascii"): 8192}
+
+
+def execute(owner, selection, binary, plan, apply):
+    marker = install.regular(install.HOME/install.RECORD)
+    layout = install.database_layout()
+    journal = install.private_store()
+    created = None
+    with service.database(install.HOME, False):
+        report = inspect(selection, binary, plan, apply)
+        if report["migrated"]:
+            location = service.checked(service.PG/"psql", "-XAtq", "-h", service.SOCKET,
+                                       "-d", "postgres", "-c",
+                                       "SELECT pg_relation_filepath(oid),pg_relation_size(oid) "
+                                       "FROM pg_class WHERE oid='public.exchange_upgrade_v1'::regclass "
+                                       "AND relkind='r' AND relpersistence='p' AND relnatts=6")
+            created = relation(location)
+    install.confirm_layout(layout, created)
+    require(marker == install.regular(install.HOME/install.RECORD) and
+            install.private_store() == journal, install.OCCUPIED)
+    owner.publish(install.INSTALLED)
+    return report
