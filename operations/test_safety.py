@@ -72,3 +72,27 @@ class Safety(unittest.TestCase):
         with self.assertRaises(intake.CleanupHeld) as err:
             exercise()
         self.assertEqual(str(err.exception), "cleanup")
+
+
+    def test_cleanup_failure_wins_over_failed_emergency_control(self):
+        host = broker.Broker.__new__(broker.Broker)
+        host.cause = "storage"
+        host.disturb = MagicMock()
+        host.path = MagicMock()
+        host.path.preserved.return_value = ({}, {"evidence": "fixed"})
+        host.path.call.side_effect = OSError("second error")
+        with patch("stations.watch", side_effect=intake.CleanupHeld):
+            with self.assertRaises(intake.CleanupHeld):
+                host.watch()
+        host.path.call.assert_called_once_with("operator", "pause")
+
+    def test_cleanup_failure_wins_over_failed_stop(self):
+        self.assertTrue(hasattr(rehearsal14, "stopping"))
+        path = MagicMock()
+        path.stop.side_effect = RuntimeError("unavailable")
+        def exercise():
+            with rehearsal14.stopping(path):
+                raise intake.CleanupHeld()
+        with self.assertRaises(intake.CleanupHeld):
+            exercise()
+        path.stop.assert_called_once()

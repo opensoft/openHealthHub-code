@@ -64,6 +64,17 @@ def outcome(run, host, order, diagnosis, observed):
                          "disposal": "verified"}
 
 
+@contextmanager
+def stopping(path):
+    try:
+        yield
+    finally:
+        try:
+            path.stop()
+        except Exception:
+            raise CleanupHeld() from None
+
+
 def scenario(peers, binding, releases_in_use, cause, run):
     import drill
     import rehearsal
@@ -74,11 +85,9 @@ def scenario(peers, binding, releases_in_use, cause, run):
         with checked_resource(target.private(*prior, drill.dependencies())) as machine:
             path = rehearsal.Work(peers, binding, machine, frame)
             host = broker.Broker(path, cause, delta, APPROVAL)
-            try:
+            with stopping(path):
                 observed = operate(order, host, operator)
                 identity = machine.identities()
-            finally:
-                path.stop()
         operator.send(encode("verified"))
         diagnosis = operator.read()
         order.finish(diagnosis)

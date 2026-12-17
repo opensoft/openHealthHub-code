@@ -1,5 +1,6 @@
 """Enforce the operator sequence against separate role signers and native histories."""
 import monitor
+from intake import CleanupHeld
 from procedures import BEGIN, RECOVERY, END
 from telemetry import number, pause, require
 
@@ -183,9 +184,17 @@ class Broker:
         try:
             view, self.alert = stations.watch(self.measure, self.cause)
             return view
-        except Exception:
+        except Exception as fault:
             if self.path.hub is not None:
-                self.emergency()
+                self.fence_on_loss(fault)
+            raise
+
+    def fence_on_loss(self, fault):
+        try:
+            self.emergency()
+        except Exception:
+            if isinstance(fault, CleanupHeld):
+                raise CleanupHeld() from None
             raise
 
     def restart(self):
