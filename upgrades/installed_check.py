@@ -1,0 +1,105 @@
+"""External assertions only. Exercise both tenants, prior owners and interrupted operators."""
+from contextlib import ExitStack
+from uuid import uuid4
+
+import seal
+import target
+import drill
+import accept
+
+check = target.check
+
+
+def installed(prior, delta, packages, group):
+    import rehearsal
+    identities = []
+    with drill.peers_with_readers() as active, ExitStack() as resources:
+        _, files = seal.verify(prior[0], **prior[1])
+        frame = drill.verify_adapters(files)
+        sites, bindings = drill.sites.install(active, "ohh-013-"+uuid4().hex, packages, supervise=True,
+                                             observer=files["adapters/observer.py"])
+        paths = []
+        for i, case in enumerate(group):
+            machine = resources.enter_context(target.private(*prior, drill.dependencies()))
+            machine.provision(bindings[i])
+            check(machine.empty(), "occupied")
+            machine.command("apply")
+            pair = sites[2:4]+sites[:2]+sites[4:] if i else sites
+            path = rehearsal.Work(pair, bindings[i], machine, frame)
+            resources.callback(path.stop)
+            task = accept.transaction(machine, path)
+            path.review(task, 0)
+            path.populate(case)
+            paths.append(path)
+            identities.append(machine.identities())
+        left, right = identities
+        check(left["keys"].isdisjoint(right["keys"]), "trust")
+        for key in ("target", "ledger", "witness", "peer", "scope"):
+            check(left[key] != right[key], "isolation")
+        control = paths[0].relay.handle(2, "ledger")
+        before = [path.preserved() for path in paths]
+        for case, path in zip(group, paths):
+            rehearsal.upgrade(path, delta, case)
+            check(before == [p.preserved() for p in paths], "changed practice or source")
+            check(control == path.relay.handle(2, "ledger"), "control")
+        for machine in (p.operator for p in paths):
+            check(machine.quiet(), "surviving process")
+    check(all(site.returncode == 0 for site in active.values()), "peer shutdown")
+    print("Verified two disjoint installations, six peers, control and removal", *group, flush=True)
+
+
+def verify_moves(console, path, case):
+    before = path.operator.snapshot()
+    source, destination = console.plan["from"], console.plan["to"]
+    check(console.command("plan", source) == console.plan, "plan")
+    console.command("advance", source | {"generation": 3}, refuse=True)
+    check(path.operator.snapshot() == before, "preflight mutation")
+    seen = set()
+    for index, stage in enumerate(("prepare", "drain", "checkpoint", "migrate",
+                                   "activate", "verify", "handback")):
+        for n, phase in enumerate(("intent", "applied", "verified")):
+            reports = source if 3*index+n < 14 else destination
+            result = console.command("advance", reports)
+            check((result["action"], result["phase"]) == (stage, phase), "lost progress")
+            check(result["complete"] == (stage == "handback" and phase == "verified"), "release")
+            check(result["stamp"] not in seen, "replayed stage")
+            seen.add(result["stamp"])
+            if n == 1 and stage in ("prepare", "migrate"):
+                console.command("start", destination, refuse=True)
+            if n == 1 and stage == "prepare":
+                path.operator.command("start", refuse=True)
+    check(len(seen) == 21, "missing boundary")
+    check(result == console.command("advance", destination), "lost completion")
+    console.command("start", source, refuse=True)
+    check(path.operator.quiet(), "unapproved sender")
+    print("Reopened all 21 boundaries, rejected stale and premature service", case, flush=True)
+
+
+def assert_retired(path, console):
+    import rehearsal
+    row = path.operator.view("""
+item = root/"transition/20"
+out(json.loads(item.read_bytes()[32:])["data"]["after"])
+""")
+    rehearsal.population(row)
+    current = path.enter(console, "start", console.plan["to"])
+    check(current["path"] == "paused" and path.operator.executable() ==
+          console.meta["sha256"][seal.BINARY], "candidate")
+    check(path.call("approver", "resume")["result"] == "denied", "revoked")
+    check(path.status()["path"] == "paused", "revival")
+    path.stop()
+    print("Revocation and both fences verified on upgraded process", flush=True)
+
+
+def assert_return(path, console, case):
+    path.reverse(console, case)
+    reports = console.plan["from"] | {"generation": 3}
+    console.command("start", console.plan["to"], refuse=True)
+    console.command("earlier", console.plan["from"], refuse=True)
+    ready = path.enter(console, "earlier", reports)
+    check(ready["generation"] == (2 if case == "coordinated" else 1), "generation")
+    check(ready["path"] == "paused", "automatic handback")
+    check(path.operator.executable() == path.operator.metadata["sha256"][seal.BINARY], "earlier")
+    path.reconcile_return(case)
+    path.stop()
+    print("Verified earlier executable, exact receipt and single authorized path", case, flush=True)

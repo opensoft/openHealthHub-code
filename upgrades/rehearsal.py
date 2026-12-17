@@ -1,0 +1,181 @@
+"""Compare a package upgrade with independent native chart and practice evidence."""
+import secrets
+import time
+
+import compatibility
+import console13
+import drill
+import installed_check
+import release_pair
+import rollback
+import seal
+import target
+from rehearse import receipt
+
+RUNS = (("revoked", "revoked"), ("compatible", "coordinated"))
+STAGES = ("prepare", "drain", "checkpoint", "migrate", "activate", "verify", "handback")
+check = target.check
+COORDINATED = "coordinated"
+REVOKED = "revoked"
+PAUSED = "paused"
+DENIED = "denied"
+INSPECT = """
+home = root/"exchange"
+stamp = (home/"data/global/pg_control").read_bytes()[:8].hex()
+out({"owner": digest((home/"owner").read_bytes()), "cluster": digest(stamp.encode()),
+     "witness": digest((home/"journal/witness").read_bytes()),
+     "checkpoint": digest((home/"journal/checkpoint").read_bytes())})
+"""
+
+
+def clock():
+    return time.clock_gettime_ns(time.CLOCK_BOOTTIME)//1_000_000
+
+
+def population(row):
+    expected = dict(jobs=4, receipts=1, consumed=1, queued=1, uncertain=1, held=1, revoked=True,
+                    attempts=[1, 1, 0, 0], migrated=True)
+    check(all(seal.encode(row[name]) == seal.encode(value)
+              for name, value in expected.items()), "different work inventory")
+
+
+def ledger(report, receipts, pending):
+    expected = dict(receipts=receipts, accepted=receipts, outbound=pending, billing=0, batches=0)
+    check(all(report[k] == value for k, value in expected.items()), "independent counts")
+
+
+def reconcile(source, practice, requests):
+    check(source["receipts"] and source["receipts"] == practice, "native disagreement")
+    check(sorted(source["reads"]) == sorted(requests), "consumed reads")
+    return dict(source=seal.digest_of(seal.encode(source["receipts"])),
+                practice=seal.digest_of(seal.encode(practice)),
+                requests=len(requests), receipts=len(practice))
+
+
+def compare_reports(actual, expected):
+    check(seal.encode(actual) == seal.encode(expected), "mismatched observation")
+
+
+class Work(drill.Live):
+    defer = False
+
+    def request(self, action, **data):
+        if action == "consume":
+            return self.call("destination", action, **data)["result"]
+        if action == "settle" and self.defer:
+            # The receiver committed and the source can acknowledge that exact outcome.
+            # The service has lost the reply. Do not send the request again.
+            return None
+        return super().request(action, **data)
+
+    def preserved(self):
+        return self.ledger(), self.relay.handle(0, "preservation")
+
+    def evidence(self, other=()):
+        source, practice = (self.relay.call(site, "observe", tasks=self.settled, held=list(other))
+                            for site in self.peers[:2])
+        return reconcile(source, practice, self.used)
+
+    def populate_revoked(self):
+        self.kill_chart(1, "after")
+        item, = self.sweep()
+        check(self.admit(item) == "ok", "uncertain")
+        check(self.deliver(item, "before") == "absent", "dispatch")
+        for visit in (2, 3):
+            self.kill_chart(visit, "after")
+        waiting = self.sweep()
+        check(len(waiting) == 3 and waiting[0] == item, "outbox")
+        for task in waiting[1:]:
+            check(self.admit(task) == "ok", "queue")
+        self.ok("operator", "pause")
+        self.ok("operator", "hold", delivery=waiting[-1]["event"]["delivery_id"])
+        self.evidence(waiting)
+        self.ok("source", "revoke")
+        check(self.relay.handle(0, "end_link") is True and not self.current(), "authority")
+        ledger(self.ledger(), 1, 3)
+
+    def populate(self, case):
+        self.ok("operator", "backup")
+        if case == REVOKED:
+            self.populate_revoked()
+        else:
+            if case == COORDINATED:
+                self.kill_chart(1, "after")
+                item, = self.sweep()
+                check(self.admit(item) == "ok", "late")
+                self.defer = True
+                check(self.deliver(item, "after") == "accepted", "late effect")
+            self.ok("operator", "pause")
+            ledger(self.ledger(), 2 if self.defer else 1, 0)
+            self.evidence()
+        ready = self.status()
+        check(ready["path"] == PAUSED and ready["receipts"] == 1, "fence")
+        self.stop()
+        self.baseline = self.operator.view(INSPECT) | {k: ready[k] for k in
+                        ("decisions", "expires", "revision", "jobs", "generation")} | {"paused": True}
+
+    def enter(self, client, action, reports, decision=None):
+        check(not self.hub, "duplicate process")
+        self.hub = client.open(action, reports, decision)
+        self.row = target.read(self.hub)
+        return self.row
+
+    def decision(self, console):
+        check(self.current(), "independent current votes")
+        evidence = self.evidence()
+        change = console.plan
+        observations = evidence | dict(transition=change["identity"], target=self.operator.identity,
+                                       issued=clock(), recovery=1, configuration=1,
+                                       generation=change["to"]["generation"], health="failed")
+        boot = {"principals": {name: self.key(name) for name in rollback.ROLES}}
+        return {"observations": observations, "votes": rollback.attest(observations, boot)}
+
+    def reverse(self, console, case):
+        report = console.plan["to"]
+        console.command(case, report, {}, refuse=True)
+        check(self.operator.quiet(), "unsafe return")
+        if case == COORDINATED:
+            console.command("compatible", report, self.decision(console), refuse=True)
+            self.enter(console, case, report, self.decision(console))
+            self.ok("operator", "restore")
+            status = target.read(self.hub)
+            self.stop()
+        else:
+            status = console.command(case, report, self.decision(console))
+        check(status == {"action": case, "generation": 2 if case == COORDINATED else 1,
+                         "paused": True}, "returned status")
+
+    def reconcile_return(self, case):
+        check(self.call("approver", "resume")["result"] == DENIED, "unverified resume")
+        self.evidence()
+        if case == COORDINATED:
+            proof = receipt(self.settled[-1])
+            check(self.ok("destination", "confirm", proof=proof)["receipts"] == 2, "late proof")
+            check(self.call("destination", "confirm", proof=proof)["result"] == DENIED, "duplicate")
+        observations = self.evidence()
+        self.ok("operator", "compare", intents=self.settled,
+                receipts=[receipt(task) for task in self.settled], held=[], consumed=self.used)
+        compare_reports(self.evidence(), observations)
+        check(self.ok("approver", "resume")["path"] == "hub", "paused")
+        row = self.status()
+        check(row["receipts"] == len(self.settled) and row["consumed"] == 1, "commitments")
+        task = self.settled[0]
+        check(self.admit(task) == "known", "duplicate acceptance")
+        for actor in ("worker", "direct"):
+            result = self.call(actor, "acquire", delivery=task["event"]["delivery_id"])
+            check(result["result"] == DENIED, "duplicate send")
+        ledger(self.ledger(), len(self.settled), 0)
+
+
+def upgrade(path, delta, case):
+    machine = path.operator
+    meta, _ = release_pair.verify(*delta)
+    check(machine.inventory(), "observed prior installation")
+    inventory = compatibility.inventory(meta, machine.identity, path.baseline["generation"], False)
+    plan = compatibility.plan(meta, inventory, machine.identity, path.baseline, secrets.token_hex(32), clock())
+    console = console13.Console(machine, delta, plan)
+    installed_check.verify_moves(console, path, case)
+    if case == REVOKED:
+        installed_check.assert_retired(path, console)
+    else:
+        installed_check.assert_return(path, console, case)
