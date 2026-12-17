@@ -1,0 +1,60 @@
+"""Installed qualification requirements. No peer secrets available to public CI."""
+import importlib.util
+from pathlib import Path
+import sys
+import unittest
+
+from cases import Plans, module, patch, seal
+
+
+class Acceptance(Plans):
+    def setUp(self):
+        super().setUp()
+        self.check = module(self, "rehearsal")
+
+    def test_independent_work_inventory(self):
+        row = dict(jobs=4, receipts=1, consumed=1, queued=1, uncertain=1, held=1, revoked=True,
+                   attempts=[1, 1, 0, 0], migrated=True)
+        self.check.population(row)
+        for name in row:
+            with self.subTest(field=name), self.assertRaises(AssertionError):
+                self.check.population(row | {name: None})
+
+    def test_scope(self):
+        self.assertEqual(self.check.RUNS, (("revoked", "revoked"), ("compatible", "coordinated")))
+        self.assertEqual(self.check.STAGES, ("prepare", "drain", "checkpoint", "migrate",
+                                             "activate", "verify", "handback"))
+
+    def test_count_distinct(self):
+        report = {"receipts": 1, "accepted": 1, "outbound": 3, "billing": 0, "batches": 0}
+        self.check.ledger(report, 1, 3)
+        for key in report:
+            with self.assertRaises(AssertionError):
+                self.check.ledger(report | {key: report[key]+1}, 1, 3)
+
+    def test_required_entry(self):
+        location = Path(__file__).with_name("qualify.py")
+        self.assertTrue(location.is_file())
+        name = "private_qualification"
+        spec = importlib.util.spec_from_file_location(name, location)
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        with self.assertRaises(SystemExit):
+            script.main([])
+
+    def test_both_peers_are_needed(self):
+        observed = {"receipts": {"a": "one"}, "reads": ["1"]}
+        record = self.check.reconcile(observed, {"a": "one"}, ["1"])
+        self.assertEqual(record["source"], record["practice"])
+        self.assertEqual((record["requests"], record["receipts"]), (1, 1))
+        for response in ({}, {"a": "two"}, {"b": "one"}):
+            with self.assertRaises(AssertionError):
+                self.check.reconcile(observed, response, ["1"])
+        with self.assertRaises(AssertionError):
+            self.check.reconcile(observed, {"a": "one"}, [])
+
+    def test_earlier_reader(self):
+        self.check.compare_reports(self.facts, self.facts)
+        for key in self.facts:
+            with self.assertRaises(AssertionError):
+                self.check.compare_reports(self.facts, self.facts | {key: None})
