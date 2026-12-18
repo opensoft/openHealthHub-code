@@ -249,6 +249,110 @@ class Writer(unittest.TestCase):
                 os.close(read)
                 os.close(write)
 
+    def test_cold_clone_refuses_stale_database_state(self):
+        self.start()
+        self.settle()
+        self.assertTrue(hasattr(self.exchange, "cold_copy"))
+        import probe
+        initial = probe.DATA
+        self.api.stop()
+        self.exchange.cold_copy()
+        self.api.open()
+        self.ok("pause")
+        self.ok("fence")
+        point = self.api.recovery_point()
+        checkpoint = self.api.state["checkpoint"]
+        self.api.stop()
+        probe.pg("stop")
+        probe.DATA = initial
+        probe.pg("start")
+        self.api = self.new_channel()
+        with self.assertRaises(ValueError):
+            self.api.recover(point, lambda: checkpoint)
+        self.assertIsNone(self.api.process)
+
+    def test_new_window_after_real_expiry_requires_explicit_resume(self):
+        first = self.start(seconds=2)
+        time.sleep(2.05)
+        self.ok("fence")
+        self.rotate()
+        worker = self.keys["replacement"].public[12:].hex()
+        self.deny("start", worker=worker, until=now()+50000)
+        next_window = self.ok("start", worker=worker, until=now()+50000)
+        self.assertGreater(next_window["until"], first["until"])
+        self.assertTrue(next_window["paused"])
+        self.deny("check")
+        self.ok("resume")
+        self.ok("check")
+
+    def test_paused_successor_cannot_implicitly_resume(self):
+        self.start()
+        self.ok("pause")
+        self.ok("fence")
+        self.rotate()
+        self.assertTrue(self.start(key="replacement")["paused"])
+        self.deny("check")
+        self.deny("resume")
+        self.ok("resume")
+        self.ok("check")
+
+    def test_signed_conflict_remains_held(self):
+        self.start()
+        token = self.vote()
+        self.assertTrue(hasattr(self, "reject_signed"))
+        self.reject_signed("settle", token=token,
+                           proof=receipt(self.job) | {"recipient_id": ident()})
+        self.restart()
+        self.reject_signed("settle", token=token, proof=receipt(self.job))
+        self.assertEqual(self.api.state["settled"], 0)
+
+    def test_fresh_controller_recovers_only_current_paused_fence(self):
+        self.start()
+        self.settle()
+        self.assertTrue(hasattr(self.api, "recovery_point"))
+        with self.assertRaises(ValueError):
+            self.api.recovery_point()
+        self.ok("pause")
+        self.ok("fence")
+        point = self.api.recovery_point()
+        checkpoint = self.api.state["checkpoint"]
+        self.api.stop()
+        self.api = self.new_channel()
+        with self.assertRaises(ValueError):
+            self.api.recover(point, lambda: fresh())
+        self.api = self.new_channel()
+        self.api.recover(point, lambda: checkpoint)
+        self.assertEqual(self.api.state["settled"], 1)
+        self.assertTrue(self.api.state["paused"] and self.api.state["fenced"])
+        self.deny("lease", delivery=self.delivery)
+        self.rotate()
+        self.start(key="replacement")
+        self.deny("check")
+        self.ok("resume")
+        self.deny("lease", delivery=self.delivery)
+
+    def test_writer_attestation_must_follow_acceptance(self):
+        from persistent.custody import DER
+        from distribution import seal
+        self.start()
+        self.ok("admit", item=self.job)
+        self.assertIn("attestor", self.api.state)
+        frame = self.api.frame
+        requests = []
+
+        def observe(request):
+            requests.append(self.exchange.canonical(request))
+            return frame(request)
+        self.api.frame = observe
+        result = self.ok("lease", delivery=self.delivery)
+        public = DER + bytes.fromhex(result["attestor"])
+        proof = bytes.fromhex(result["accepted"])
+        message = self.exchange.ACCEPTED + requests[0]
+        self.assertTrue(seal.authentic(public, proof, message))
+        self.assertFalse(seal.authentic(public, proof, message+b"x"))
+        self.deny("lease", delivery=self.delivery)
+        self.assertNotIn("accepted", self.api.state)
+
     def test_disabled_and_no_shared_or_missing_votes(self):
         self.deny("admit", item=self.job)
         self.deny("start", worker=self.keys["source"].public[12:].hex(), until=now()+40000)

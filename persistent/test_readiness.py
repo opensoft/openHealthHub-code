@@ -24,6 +24,31 @@ class Decisions(unittest.TestCase):
     def report(self, site=None):
         return self.api.report(self.candidate, self.evidence, self.providers, site or {})
 
+    def test_provider_proofs_are_distinct_and_bound(self):
+        self.providers["Sourcery"] = self.providers["SonarCloud"].copy()
+        self.assertFalse(self.report()["hosted"])
+        self.providers["Sourcery"]["proof"] = fresh()
+        self.assertFalse(self.report()["hosted"])
+
+    def test_decisions_bound_to_actual_target_and_other_proofs(self):
+        site = {key: dict(scope=self.scope, proof=fresh())
+                for key in (*self.api.SITE, *self.api.ROUTE)}
+        self.assertTrue(hasattr(self.api, "site_scope"))
+        site["installation"]["scope"] = self.api.site_scope(self.scope, site)
+        site["activation"]["scope"] = self.api.route_scope(self.scope, site)
+        self.assertTrue(self.report(site)["activation_evidence"])
+        for key in ("region", "target", "parties"):
+            modified = site | {key: dict(scope=self.scope, proof=fresh())}
+            result = self.report(modified)
+            self.assertTrue(result["qualified"])
+            self.assertFalse(result["installation_evidence"] or result["activation_evidence"])
+        alt = dict(scope=self.scope, provider="SonarCloud", reviewer=self.independent,
+                   diagnostic=fresh(), retry=fresh(), coverage=fresh(), decision=fresh(),
+                   outcome="equivalent", gaps=0, findings=0)
+        self.providers["SonarCloud"].update(outcome="cancelled", alternative=alt)
+        site["installation"]["proof"] = alt["decision"]
+        self.assertFalse(self.report(site)["installation_evidence"])
+
     def test_changed_candidate_reopens_every_disposition(self):
         for key, old in self.candidate.items():
             self.candidate[key] = fresh()[:len(old)]

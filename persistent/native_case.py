@@ -74,6 +74,30 @@ class Native(Writer):
     def test_native_revoke_during_prepare(self):
         self.exercise_interruption(False)
 
+    def test_native_cold_restore(self):
+        self.start()
+        job = rpc("notification")
+        self.ok("admit", item=job)
+        self.assertTrue(self.exchange.deliver(self.api, job, rpc))
+        nonce = self.exchange.review(self.api, job, rpc)
+        self.ok("pause")
+        self.ok("fence")
+        point = self.api.recovery_point()
+        names = ("checkpoint", "chain", "generation", "settled", "reads", "count", "attempts",
+                 "fenced", "paused", "retired", "jobs")
+        def snapshot():
+            return {key: self.api.state[key] for key in names}
+        self.assertTrue(rpc("checkpoint", state=snapshot(), nonce=nonce))
+        self.api.stop()
+        self.assertTrue(rpc("loss"))
+        self.exchange.cold_copy()
+        self.api = self.new_channel()
+        self.api.recover(point, lambda: rpc("witness"))
+        self.deny("lease", delivery=job["event"]["delivery_id"])
+        self.deny("check")
+        self.assertTrue(rpc("restored", state=snapshot()))
+        self.assertTrue(rpc("compare", nonce=nonce))
+
     def test_native_recovered_reply(self):
         self.start()
         job = rpc("notification")

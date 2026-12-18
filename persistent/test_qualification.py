@@ -66,6 +66,53 @@ class Qualification(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.api["check_result"]("evidence", [29, 0, 0, 0])
 
+    def test_recovery_requires_independent_pause_and_clock(self):
+        self.assertIn("test_native_cold_restore", self.api["NATIVE"])
+        self.assertTrue(hasattr(self.api["Peers"], "restored"))
+
+    def test_missing_replayed_or_late_observer_vote_blocks_chart_access(self):
+        from unittest.mock import Mock
+        from persistent.exchange import now
+        for expires in (None, now()-1, now()+5000):
+            peer = object.__new__(self.api["Peers"])
+            peer.query = dict(request_id="nonce")
+            event = dict(delivery_id="a")
+            peer.job = dict(event=event)
+            peer.packet = None
+            peer.current = lambda: True
+            peer.relay = Mock()
+            peer.relay.handle.return_value = {"packet": "private-marker", "request_id": "nonce"}
+            if expires is not None:
+                peer.read_vote = ("a", "nonce", expires)
+            if expires and expires > now():
+                self.assertTrue(peer.read(event, "nonce"))
+                peer.relay.reset_mock()
+            with self.assertRaises(ValueError):
+                peer.read(event, "nonce")
+            peer.relay.handle.assert_not_called()
+
+    def test_prepare_requires_live_lease_and_eligible_retry(self):
+        from unittest.mock import Mock
+        from persistent.exchange import now
+        for retrying in (True, False):
+            peer = object.__new__(self.api["Peers"])
+            event = dict(delivery_id="a", message_id="b")
+            peer.test = "test_native_explicit_retry"
+            peer.sites = [None, None]
+            peer.job = dict(event=event)
+            peer.attempted = peer.retrying = retrying
+            peer.lease_vote = None
+            peer.retry_due = now()+2000
+            peer.current = peer.absent = lambda: True
+            peer.relay = Mock()
+            peer.relay.handle.return_value = True
+            peer.relay.frames = {}
+            if retrying:
+                self.assertFalse(peer.permitted(dict(op="lease", delivery="a")))
+            with self.assertRaises(ValueError):
+                peer.prepare(event)
+            self.assertFalse(peer.relay.method_calls)
+
     def test_exact_results(self):
         check = self.api["check_result"]
         check("fast", [28, 0, 0, 0])
