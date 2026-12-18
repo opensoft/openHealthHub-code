@@ -24,7 +24,7 @@ from persistent.profile_contact import NODE, NODE_HASH
 from persistent.qualification import require
 
 DESK = Path(__file__).with_name("live_desk.cjs")
-DIGEST = "d788bd4de6260883e61d646d38d19a76b33580746dc90acbd31834fd07bb1618"
+DIGEST = "20063252984e79a55e8a749cceaa914a611a4f574e87976c08e7acaaed4f56fb"
 
 
 def program(scope, heads):
@@ -39,6 +39,13 @@ def program(scope, heads):
 def port(row):
     require(row.keys() == {"port"} and type(row["port"]) is int and 1024 <= row["port"] <= 65535)
     return row["port"]
+
+
+def reason(row):
+    allowed = ("lost-focus", "clock", "disconnected", "declined", "browser", "bridge", "expired")
+    if type(row) is dict and row.keys() == {"hold"} and row["hold"] in allowed:
+        return row["hold"]
+    return "channel"
 
 
 def frame(stream):
@@ -109,7 +116,11 @@ class Relay:
                     if self.done.is_set():
                         return
                     if source is self.child.stdout:
-                        self.reply(frame(source))
+                        row = frame(source)
+                        if "hold" in row:
+                            print("Bridge held", reason(row), flush=True)
+                            raise ValueError("closed")
+                        self.reply(row)
                     else:
                         role = roles[source]
                         msg = source.recv(4096)

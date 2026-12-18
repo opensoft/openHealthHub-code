@@ -39,6 +39,13 @@ class LaunchTests(unittest.TestCase):
             except ModuleNotFoundError:
                 self.fail("isolated entry cannot find the installed runner")
 
+    def test_closed_fault_labels_only(self):
+        self.assertTrue(hasattr(self.live, "reason"))
+        self.assertEqual("lost-focus", self.live.reason({"hold": "lost-focus"}))
+        self.assertEqual("channel", self.live.reason({"hold": "unbounded text"}))
+        self.assertEqual("channel", self.live.reason({"hold": "lost-focus", "private": True}))
+        self.assertEqual("channel", self.live.reason({"hold": {"cause": "lost-focus"}}))
+
     def test_public_port_validation(self):
         self.assertTrue(self.live.port({"port": 52000}) == 52000)
         for p in (0, 1000, 65536, True, "52000"):

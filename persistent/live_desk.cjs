@@ -23,6 +23,16 @@ function witnessAction(event, focused) {
     (event.type==="click" && event.detail===1)
 }
 
+function openDelay(op, start, now) {
+  if (now>=start || op==="readiness") return 0
+  if (op!=="open" || start-now>250) throw Error()
+  return start-now
+}
+function holdReason(value) {
+  return ["lost-focus","clock","disconnected","declined","browser","bridge","expired"].includes(value) ?
+    value : "channel"
+}
+
 function checkLive(message, role, plan, now) {
   const prefix="openHealthHub/persistent/day/v1\0"+role+"\0"
   if (!["presence","operator"].includes(role) || !message.startsWith(prefix)) throw Error()
@@ -45,9 +55,10 @@ function liveDesk(config) {
   const send=x=>process.stdout.write(JSON.stringify(x)+"\n")
   const event=x=>"data: "+JSON.stringify(x)+"\n\n"
   const announce=x=>{for(const client of clients)client.write(event(x))}
-  function finish(ok) {
+  function finish(ok,reason) {
     if(closed)return
     closed=true
+    if(!ok)send({hold:holdReason(reason)})
     announce({finish:ok?"First window retired. Close this tab.":"Stopped. No further authority."})
     for(const client of clients)client.end()
     server.close()
@@ -92,13 +103,13 @@ function liveDesk(config) {
           requireLive(!plan && clients.size<2)
           res.writeHead(200,{"Content-Type":"text/event-stream","Connection":"keep-alive"})
           clients.add(res)
-          res.on("close",()=>{clients.delete(res);if(!closed && Object.keys(keys).length)finish(false)})
+          res.on("close",()=>{clients.delete(res);if(!closed && Object.keys(keys).length)finish(false,'disconnected')})
           res.write(event({config}))
           return
         }
-        if(req.url==="/stop"){res.end("{}");return finish(false)}
         let body=""
         for await(const part of req){requireLive(body.length+part.length<=800);body+=part.toString("ascii")}
+        if(req.url==="/stop"){res.end("{}");return finish(false,JSON.parse(body).reason)}
         reply(JSON.parse(body))
         res.end("{}")
       } catch {
@@ -107,7 +118,7 @@ function liveDesk(config) {
     })
   server.maxConnections=12
   const input=require("node:readline").createInterface({input:process.stdin})
-  input.on("line",line=>{
+  input.on("line",async line=>{
     try {
       const cmd=JSON.parse(line)
       if(cmd.retired)return finish(true)
@@ -124,15 +135,20 @@ function liveDesk(config) {
       } else {
         const {role,msg}=cmd
         requireLive(Object.keys(proofs).length===3 && !pending.has(role))
+        const op=JSON.parse(msg.split("\0")[2]).request.operation
+        const delay=openDelay(op,plan.start,Date.now())
+        if(delay)await new Promise(resolve=>setTimeout(resolve,delay))
+        if(closed)return
+        if(op==="open" && Date.now()<plan.start)return finish(false,"clock")
         checkLive(msg,role,plan,Date.now())
         pending.set(role,msg)
       }
       announce(cmd)
-    } catch {finish(false)}
+    } catch {finish(false,"bridge")}
   })
   input.on("close",()=>finish(false))
   setInterval(()=>{
-    if(!plan && Date.now()>config.limit || plan && Date.now()>plan.start+28810000)finish(false)
+    if(!plan && Date.now()>config.limit || plan && Date.now()>plan.start+28810000)finish(false,'expired')
     for(const client of clients)client.write(": listening\n\n")
   },2000)
   server.listen({host:"127.0.0.1",port:0,exclusive:true},()=>{
@@ -150,7 +166,7 @@ pre{font:14px/1.55 monospace;white-space:pre-wrap;overflow-wrap:anywhere}summary
 <body><small>EAGLE &nbsp; / &nbsp; OPENHEALTHHUB 015 &nbsp; / &nbsp; SYNTHETIC ONLY</small>
 <h1 id="title">First shift</h1><div id="state" role="status">Connecting…</div><p id="help"></p>
 <div id="buttons"></div><button id="pad" hidden>Witness Brett now · Space</button>
-<p id="time"></p><button id="stop" hidden>Stop qualification</button>
+<p id="time"></p><strong id="countdown"></strong><button id="stop" hidden>Stop qualification</button>
 <details><summary>Frozen installation and public roster</summary><pre id="detail"></pre></details>
 <script nonce="${nonce}">
 ${witnessAction.toString()}
@@ -161,10 +177,11 @@ const hex=x=>Array.from(new Uint8Array(x),n=>n.toString(16).padStart(2,"0")).joi
 const keys=new Map(), feed=new EventSource("/feed")
 let running=true,unlock,config,plan,witness=null,started=false,ready=false,used=false
 const focused=()=>document.hasFocus() && document.visibilityState==="visible"
-function end(text,stop=true) {
+function end(text,stop=true,reason="browser") {
   if(!running)return
   running=false
-  if(stop && used)fetch("/stop",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}",keepalive:true}).catch(()=>{})
+  if(stop && used)fetch("/stop",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({reason}),keepalive:true}).catch(()=>{})
+  el("countdown").textContent=""
   feed.close();keys.clear();witness=null
   if(unlock)unlock()
   el("buttons").replaceChildren();el("stop").hidden=el("pad").hidden=true
@@ -172,6 +189,18 @@ function end(text,stop=true) {
   say(text)
 }
 const cancel=()=>end("Stopped. Verify status with the supervisor.")
+const lostFocus=()=>end("Stopped. The witness tab was not visible and focused.",true,"lost-focus")
+setInterval(()=>{
+  if(!running || !ready || !plan || started)return
+  const left=Math.ceil((plan.start-Date.now())/1000)
+  if(keys.has("presence")){
+    el("countdown").textContent=focused() ?
+      (left>0?"Witness prompt in "+left+" seconds. Keep this tab focused.":"Watch here for the yellow witness button.") :
+      "Focus this tab before opening. Keep it in front on Eagle."
+  }else{
+    el("countdown").textContent=left>0?"Starts in "+left+" seconds. Only the witness receives prompts.":"Waiting for witness verification."
+  }
+},250)
 function action(label,fn) {
   const btn=document.createElement("button");btn.textContent=label
   btn.onclick=async e=>{
@@ -231,10 +260,10 @@ function manual(event) {
 }
 el("pad").onclick=manual
 document.addEventListener("keydown",e=>{if(e.code==="Space" && ready){e.preventDefault();manual(e)}})
-el("stop").onclick=e=>{if(e.isTrusted)cancel()}
+el("stop").onclick=e=>{if(e.isTrusted)end("You stopped qualification.",true,"declined")}
 window.addEventListener("pagehide",cancel)
-document.addEventListener("visibilitychange",()=>{if(started && keys.has("presence") && document.hidden)cancel()})
-window.addEventListener("blur",()=>{if(started && keys.has("presence"))cancel()})
+document.addEventListener("visibilitychange",()=>{if(started && keys.has("presence") && document.hidden)lostFocus()})
+window.addEventListener("blur",()=>{if(started && keys.has("presence"))lostFocus()})
 function setup(configIn){
   config=configIn
   el("title").textContent="First shift · "+config.scope.slice(0,12)
@@ -257,6 +286,7 @@ feed.onmessage=async e=>{
     if(d.plan)return review(d)
     if(d.status){
       ready=true
+      if(d.status==="started"){started=true;el("countdown").textContent=""}
       say(d.status==="ready"?"Channels verified · waiting for the scheduled start.":"First shift active · keep both tabs open.")
       el("help").textContent=keys.has("presence")?"Stay focused here. Tap Space or click the yellow button promptly on each request only while you directly observe Brett. Key repeat is disabled. Stop immediately if observation ends.":"Remain present and available throughout. Keep this page open. You can stop qualification here."
       return
@@ -264,7 +294,9 @@ feed.onmessage=async e=>{
     if(!keys.has(d.role))return
     const op=checkLive(d.msg,d.role,plan,Date.now())
     if(d.role==="presence" && op!=="readiness"){
-      if(!ready || !focused() || witness)throw Error()
+      if(!focused())return lostFocus()
+      if(!ready || witness)throw Error()
+      el("countdown").textContent=""
       started=true;witness=d.msg
       say("Witness required · "+op+" · "+new Date().toLocaleTimeString())
       el("pad").hidden=false
