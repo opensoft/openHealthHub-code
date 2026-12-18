@@ -714,5 +714,45 @@ class DayControl(unittest.TestCase):
         self.assertEqual(load.start, 1000)
         self.assertEqual(load.decisions, 0)
 
+    def test_hold_before_notification_and_fresh_read_until_sample_has_headroom(self):
+        q = self.module()
+        cls = self.runner["Measurement"]
+        for op in ("notification", "begin"):
+            lease = q.Lease()
+            lease.renew(1000, 6000, 30000)
+            guard = Mock(lease=lease)
+            watch = cls(list("abcdef"), 0, lease.live, guard)
+            current = [5950]
+            def next_tick(delay):
+                current[0] = 6100
+                lease.renew(6000, 11000, 30000)
+            with patch.object(q, "elapsed", lambda: current[0]), patch.object(q.time, "sleep", next_tick):
+                self.assertTrue(watch.before({"operation":op}))
+                self.assertEqual(current[0], 6100)
+                self.assertEqual(lease.until, 30000)
+
+    def test_loss_during_headroom_wait_cannot_start_a_new_event(self):
+        q = self.module()
+        lease = q.Lease()
+        cls = self.runner["Measurement"]
+        lease.renew(1000,6000,6000)
+        watch = cls(list("abcdef"),0,lease.live,Mock(lease=lease))
+        with patch.object(q, "elapsed", return_value=5950), patch.object(q.time,"sleep",lambda _: lease.close()):
+            with self.assertRaises(ValueError):
+                watch.before({"operation":"notification"})
+        self.assertIsNone(watch.load.start)
+
+    def test_unexpired_receipt_waits_for_a_fresh_observation_after_verification(self):
+        p = object.__new__(self.runner["Peers"])
+        self.assertTrue(hasattr(p, "observed"))
+        p.observation = Mock(side_effect=[5000, 10000])
+        p.meter = Mock()
+        p.meter.live.return_value = True
+        with patch("persistent.peer_case.now", return_value=5010):
+            self.assertEqual(p.observed(5300), 5300)
+            p.meter.live.assert_called_once()
+            with self.assertRaises(ValueError):
+                p.observed(5000)
+
 if __name__ == "__main__":
     unittest.main()
