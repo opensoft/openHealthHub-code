@@ -33,7 +33,21 @@ class Writer(unittest.TestCase):
     def setup_writer(self):
         self.rig = Rig(self, self.keys, fresh())
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp")))
-        self.api = self.exchange.Session(self.work, self.binding, self.rig.authority, self.keys)
+        class Channel(self.exchange.Session):
+            # Change only frames at the test boundary. Keep arbitrary proof
+            # overrides out of the trusted controller and the Rust binary.
+            omit = None
+            substitute = {}
+            override = {}
+
+            def frame(self, request):
+                value = super().frame(request | self.override)
+                value["signatures"].pop(self.omit, None)
+                for role, key in self.substitute.items():
+                    value["signatures"][role] = key.sign(self.domain + value["payload"].encode()).hex()
+                return value
+
+        self.api = Channel(self.work, self.binding, self.rig.authority, self.keys)
         self.addCleanup(self.dispose)
         self.api.open(initialize=True)
 
