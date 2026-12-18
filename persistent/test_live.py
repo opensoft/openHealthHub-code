@@ -30,6 +30,15 @@ class LaunchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.live.prepare(fresh(), ["f"*40]*3, fleet.keys, {"presence": humans["presence"]})
 
+    def test_isolated_entry_reaches_the_installation_gate(self):
+        from unittest.mock import patch
+        with patch.object(self.live, "cleared", side_effect=ValueError("gate")):
+            try:
+                with self.assertRaisesRegex(ValueError, "gate"):
+                    self.live.run_day(Path("."))
+            except ModuleNotFoundError:
+                self.fail("isolated entry cannot find the installed runner")
+
     def test_public_port_validation(self):
         self.assertTrue(self.live.port({"port": 52000}) == 52000)
         for p in (0, 1000, 65536, True, "52000"):

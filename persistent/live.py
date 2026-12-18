@@ -233,7 +233,7 @@ class ReportingStop:
 
 
 def run_day(source):
-    import qualify
+    from persistent import qualify
     from persistent.guardian import Guardian
     cleared()
     heads, packages, payload, scope = qualify.day_inputs(source)
