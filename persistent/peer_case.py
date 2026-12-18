@@ -50,7 +50,8 @@ class Peers:
         sites.require(not self.retrying and self.current() and self.absent())
         # Wait for the chart's native retry deadline independently of the
         # writer lease and backoff. The fixture authorizes one attempt only.
-        from recovery.schedule import await_ready
+        from runpy import run_path
+        await_ready = run_path(str(sites.CODE / "recovery/schedule.py"))["await_ready"]
         mid = event["message_id"]
         await_ready(lambda _: self.relay.call(self.sites[0], "due", mid=mid, attempt=1))
         sites.require(self.current() and self.absent())

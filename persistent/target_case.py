@@ -59,6 +59,8 @@ def suite(group):
     loader = unittest.defaultTestLoader
     if group.startswith("test_native_"):
         return unittest.TestSuite([Native(group)])
+    if group == "evidence":
+        return loader.loadTestsFromNames(["test_endurance", "test_readiness", "test_recovery"])
     if group == "controls":
         return loader.loadTestsFromNames(["test_profile", "test_custody"])
     slow = {"test_real_deadline_cannot_be_renewed_by_restart": "deadline",

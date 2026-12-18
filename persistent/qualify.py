@@ -24,7 +24,7 @@ from persistent.peer_case import Peers
 NATIVE = ("test_native_commit_and_fresh_review", "test_native_lost_reply",
           "test_native_revoke_during_prepare", "test_native_recovered_reply",
           "test_native_explicit_retry")
-GROUPS = {"controls": 29, "fast": 28, "deadline": 1, "retry": 1}
+GROUPS = {"controls": 29, "evidence": 30, "fast": 28, "deadline": 1, "retry": 1}
 BRANCH = "015-persistent-deployment-profile"
 
 
@@ -57,6 +57,8 @@ def expected_ids(head, group):
     if group in NATIVE:
         return ["native_case.Native." + group]
     sources = ("test_profile", "test_custody") if group == "controls" else ("test_exchange",)
+    if group == "evidence":
+        sources = ("test_readiness", "test_recovery", "test_endurance")
     tests = []
     for name in sources:
         tree = ast.parse(build_release.read(head, "persistent/" + name + ".py"))
@@ -64,7 +66,7 @@ def expected_ids(head, group):
             for method in cls.body:
                 if not isinstance(method, ast.FunctionDef) or not method.name.startswith("test_"):
                     continue
-                if group == "controls" or TIMED.get(method.name, "fast") == group:
+                if group in ("controls", "evidence") or TIMED.get(method.name, "fast") == group:
                     tests.append(f"{name}.{cls.name}.{method.name}")
     return tests
 
@@ -134,8 +136,11 @@ def package(head, binary):
     files = {"persistent": binary, "source-revision": head.encode(),
              "probe.py": build_release.read(head, "recovery/probe.py")}
     sources = ("synthetic.py", "profile.py", "custody.py", "operator.md", "exchange.py",
-               "test_profile.py", "test_custody.py", "test_exchange.py", "native_case.py")
+               "test_profile.py", "test_custody.py", "test_exchange.py", "native_case.py",
+               "test_endurance.py", "test_recovery.py", "test_readiness.py",
+               "readiness.py", "endurance.py", "retention.py", "recovery.py")
     for name in ("distribution/seal.py", "durable-delivery/Cargo.lock", "operations/intake.py",
+                 "operations/telemetry.py", "operations/incidents.py",
                  *("persistent/" + path for path in sources)):
         files["code/" + name] = build_release.read(head, name)
     for path, expected in (("upstreams.lock.json", seal.INPUTS["upstreams"]),
@@ -241,7 +246,7 @@ def main(source):
         for run in runs:
             run.result()
     sites.require(build_release.revision() == head)
-    print("59 isolated checks and five installed drills verified")
+    print("89 isolated checks and five installed drills verified")
 
 
 if __name__ == "__main__":
