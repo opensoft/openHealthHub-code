@@ -402,5 +402,307 @@ class DayControl(unittest.TestCase):
         self.assertRaises(ValueError, q.status, 0,2,True)
 
 
+    def test_no_renewal_while_an_interval_is_overdue(self):
+        q = self.module()
+        from persistent import measurement
+        guard = Mock()
+        guard.day.origin = 0
+        guard.day.intervals = 0
+        pending = Mock()
+        pending.result.side_effect = TimeoutError()
+        pending.done.return_value = False
+        with patch.object(q.time, "sleep"), patch.object(measurement, "collect", return_value=None):
+            with self.assertRaises(ValueError):
+                q.observe(lambda g: pending, guard, 61)
+        self.assertEqual(guard.pulse.call_count, 60)
+
+    def test_no_late_start_or_clock_slew_can_extend_the_window(self):
+        q = self.module()
+        self.assertTrue(hasattr(q.Lease, "bound"))
+        lease = q.Lease()
+        with patch.object(q, "elapsed", return_value=1000), patch.object(q, "utc_ms", return_value=10200):
+            lease.bound(10000, 15000)
+            lease.renew(1000, 6000, 6000)
+            self.assertEqual(lease.until, 5800)
+            self.assertTrue(lease.live())
+        with patch.object(q, "elapsed", return_value=5750), patch.object(q, "utc_ms", return_value=15000):
+            self.assertFalse(lease.live())
+        with patch.object(q, "elapsed", return_value=5800), patch.object(q, "utc_ms", return_value=14999):
+            self.assertFalse(lease.live())
+
+    def test_commit_permit_cannot_outlive_a_lost_sample(self):
+        p = object.__new__(self.runner["Peers"])
+        p.test = "test_native_measured_set"
+        p.sites = [None, "practice"]
+        p.current = lambda: True
+        p.voted = p.waiting = True
+        p.permit_until, p.window_end = 9000, 30000
+        p.observation = lambda: 5010
+        sites = self.runner["sites"]
+        with patch.object(sites.launcher, "send") as send, patch.object(sites, "receive", return_value="committed"):
+            with patch("persistent.peer_case.now", return_value=5000):
+                self.assertTrue(p.commit(8000))
+                send.assert_called_once_with("practice", 5010)
+            p.waiting = True
+            with patch("persistent.peer_case.now", return_value=5010):
+                with self.assertRaises(ValueError):
+                    p.commit(8000)
+                self.assertEqual(send.call_count, 1)
+
+    def test_no_interruption_or_reopen_in_a_measured_workload(self):
+        import ast
+        self.assertIn("MEASURED", self.runner)
+        case = self.runner["MEASURED"]
+        self.assertNotIn(case, self.runner["NATIVE"])
+        src = Path(__file__).with_name("native_case.py").read_text()
+        fn, = [node for node in ast.walk(ast.parse(src)) if isinstance(node, ast.FunctionDef) and node.name == case]
+        calls = {n.func.attr for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
+        self.assertFalse(calls & {"stop", "rotate", "restart", "recover"})
+        self.assertTrue({"deliver", "review", "fenced"} <= calls)
+        self.runner["verify_completion"](case, case)
+
+    def test_unsigned_decision_counts_cannot_replace_the_observed_sequence(self):
+        q = self.module()
+        self.assertTrue(hasattr(q.Load, "accepted"))
+        load = q.Load()
+        load.admit(10)
+        for op in ("admit", "lease", "vote", "settle", "read", "release"):
+            load.accepted(op, 20)
+        load.commit(240)
+        for count, history in ((1, [1]), (5, []), (6, [1]), (7, [])):
+            with self.assertRaises(ValueError):
+                load.fenced(count, history)
+        load.fenced(6, [])
+        self.assertEqual(load.report()["peak_decisions"], 6)
+
+    def test_no_credit_before_writer_confirms_admission_and_settlement(self):
+        q = self.module()
+        load = q.Load()
+        load.admit(1000)
+        load.commit(1240)
+        with self.assertRaises(ValueError):
+            load.fenced(4, [2])
+
+    def test_guard_refuses_preexisting_target_and_replacement(self):
+        from persistent import guardian
+        group, name = "ohh-015-"+"a"*32, "ohh-015-writer-"+"b"*32
+        ids = ["d"*64]
+        child = guardian.Targets()
+        with patch.object(guardian, "engine", return_value=ids[0].encode()):
+            with self.assertRaises(ValueError):
+                child.arm(group, name, "build", "site")
+        self.assertFalse(child.names)
+        child.names = {name: "build"}
+        child.seen = {name: "e"*64}
+        calls = []
+        def engine(*args, **opts):
+            calls.append(args[0])
+            return json.dumps([{"Id":ids[0], "Name":"/"+name, "State":{"Running":True}}]).encode()
+        with patch.object(child, "present", side_effect=[ids, [], []]), patch.object(guardian, "engine", engine):
+            with patch.object(guardian, "subject", return_value=ids[0]):
+                with self.assertRaises(ValueError):
+                    child.stop()
+        self.assertNotIn("kill", calls)
+
+    def test_guard_handles_blocked_inspection_without_losing_stop_authority(self):
+        from persistent import guardian
+        self.assertTrue(hasattr(guardian, "inspect_until"))
+        import threading
+        complete = threading.Event()
+        left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        with left, right:
+            right.close()
+            start = time.monotonic()
+            try:
+                with self.assertRaises(ValueError):
+                    guardian.inspect_until(left, guardian.elapsed()+3500, lambda: complete.wait(3))
+                self.assertLess(time.monotonic()-start, 1)
+            finally:
+                complete.set()
+
+    def test_guard_stops_remaining_targets_even_if_one_is_unreachable(self):
+        from persistent import guardian
+        child = guardian.Targets()
+        ids = ["a"*64, "b"*64]
+        name = "ohh-015-writer-"+"c"*32
+        child.names = {name: "build", "ohh-015-"+"d"*32+"-approval": "site"}
+        child.seen = {name: ids[1]}
+        calls = []
+        def engine(*args, **opts):
+            if args[-1] == ids[0]:
+                raise TimeoutError()
+            if args[0] == "kill":
+                calls.append(args[-1])
+                return b""
+            return json.dumps([{"Id":ids[1], "Name":"/"+name, "State":{"Running":True}}]).encode()
+        with patch.object(child, "present", side_effect=[ids, [], []]), patch.object(guardian, "engine", engine):
+            with patch.object(guardian, "subject", return_value=ids[1]):
+                with self.assertRaises((TimeoutError, ValueError)):
+                    child.stop()
+        self.assertEqual(calls, [ids[1]])
+
+    def test_stalled_eligible_work_trips_independently_of_healthy_signers(self):
+        q = self.module()
+        self.assertTrue(hasattr(q, "Progress"))
+        clock = q.Progress()
+        self.assertTrue(clock.check(50000))
+        clock.change(51000, True)
+        self.assertTrue(clock.check(80999))
+        with self.assertRaises(ValueError):
+            clock.check(81000)
+        clock.change(81001, False)
+        with self.assertRaises(ValueError):
+            clock.check(81002)
+
+    def test_no_start_without_non_authorizing_readiness_from_all_three_windows(self):
+        q, scope, keys, _ = self.fixture()
+        self.assertTrue(hasattr(q.Roster, "ready"))
+        schedule = q.plan(scope, q.utc_ms()+30000, 1, keys)
+        roster = object.__new__(q.Roster)
+        roster.schedule = schedule
+        roster.channels = [Mock() for _ in keys]
+        roster.slot = 0
+        roster.channels[0].exchange.return_value = {}
+        with self.assertRaises(ValueError):
+            roster.ready()
+        req = json.loads(roster.channels[0].exchange.call_args.args[0].body)
+        self.assertEqual(req["request"]["operation"], "readiness")
+        self.assertEqual(roster.slot, 0)
+
+    def test_probe_can_report_last_measurement_but_never_an_extra_pulse(self):
+        from persistent import drill
+        q, scope, keys, _ = self.fixture()
+        schedule = q.plan(scope, 5000, 1, keys)
+        packet = dict(slot=0, operation="measure", tick=120, interval=2, row={})
+        try:
+            check = drill.Probe(schedule, packet)
+            self.assertTrue(drill.permit("backup", check.message("backup"), scope))
+        except ValueError:
+            self.fail("final measurement rejected")
+        for op in ("open", "pulse"):
+            self.assertRaises(ValueError, drill.Probe, schedule, packet | {"operation":op})
+
+    def test_failed_enrollment_does_not_partially_take_over_any_channels(self):
+        q, scope, keys, _ = self.fixture()
+        links = []
+        for window in keys:
+            link = {}
+            for role in window:
+                a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                self.addCleanup(a.close)
+                self.addCleanup(b.close)
+                link[role] = a
+            links.append(link)
+        links[2]["operator"] = links[0]["observer"].dup()
+        self.addCleanup(links[2]["operator"].close)
+        self.assertRaises(ValueError, q.Roster, q.plan(scope, 5000, 1, keys), links)
+        self.assertTrue(all(s.getblocking() for entry in links for s in entry.values()))
+
+    def test_all_windows_close_only_after_witnessed_handoff(self):
+        q, scope, keys, holders = self.fixture()
+        schedule = q.plan(scope, 10000, 1, keys)
+        events = []
+        def sign(challenge, deadline):
+            body = json.loads(challenge.body)
+            slot = body["request"]["slot"]
+            events.append((slot, body["request"]["operation"]))
+            return {r: signer.sign(challenge.message(r)) for r, signer in holders[slot].items()}
+        link, stop = Mock(), Mock()
+        stop.quiet.return_value = stop.close.return_value = True
+        link.exchange.side_effect = sign
+        from persistent import endurance
+        wall, boot = 10000, 1000
+        with patch.object(q, "utc_ms", lambda: wall), patch.object(q, "elapsed", lambda: boot), \
+             patch.object(endurance, "elapsed", lambda: boot):
+            gate = q.Controller(schedule, link, stop)
+            for i in range(3):
+                gate.pulse()
+                old = gate.lease
+                gate.day.intervals = 96*(i+1)
+                gate.cadence.index = gate.day.pulses = 5760*(i+1)
+                wall += q.WINDOW
+                boot += q.WINDOW
+                self.assertFalse(old.live())
+            result = gate.finish()
+            self.assertEqual(events, [(s, op) for s in range(3) for op in ("open","pulse","close")])
+            self.assertIn("observed_closures", result)
+            self.assertEqual(result["observed_closures"], [schedule.end(i) for i in range(3)])
+
+    def test_role_rejection_during_readiness_prevents_any_open(self):
+        q, scope, keys, holders = self.fixture()
+        schedule = q.plan(scope, q.utc_ms()+30000, 1, keys)
+        self.assertTrue(hasattr(q.Roster, "ready"))
+        roster = object.__new__(q.Roster)
+        roster.schedule, roster.slot, roster.channels = schedule, 0, []
+        events = []
+        def reply(challenge, deadline):
+            packet = json.loads(challenge.body)["request"]
+            events.append(packet["operation"])
+            slot = packet["slot"]
+            return {k: signer.sign(challenge.message(k)) for k, signer in holders[slot].items()}
+        for _ in keys:
+            channel = Mock()
+            channel.exchange.side_effect = reply
+            roster.channels.append(channel)
+        self.assertTrue(roster.ready())
+        self.assertEqual(events, ["readiness"]*3)
+        self.assertEqual(roster.slot, 0)
+        roster.channels[2].exchange.side_effect = lambda *_: {}
+        self.assertRaises(ValueError, roster.ready)
+        self.assertNotIn("open", events)
+
+    def test_stall_escalates_out_of_band_after_fencing(self):
+        q, scope, keys, _ = self.fixture()
+        actions = []
+        class Link:
+            def incident(self, slot, cause):
+                actions.append((slot, cause))
+        stop = Mock()
+        stop.trip.side_effect = lambda: actions.append("trip")
+        guard = q.Controller(q.plan(scope, q.utc_ms(), 1, keys), Link(), stop)
+        self.assertTrue(hasattr(guard, "progress"))
+        guard.progress.change(q.elapsed()-30001, True)
+        guard.day.pulses = 1
+        guard.cadence.index = 1
+        guard.day.origin -= q.PERIOD
+        guard.cadence.origin -= q.PERIOD
+        guard.cadence.start -= q.PERIOD
+        guard.opened = 1
+        with self.assertRaises(ValueError):
+            guard.pulse()
+        self.assertEqual(actions, ["trip", (0,"stall")])
+        with self.assertRaises(ValueError):
+            guard.pulse()
+        self.assertEqual(len(actions), 2)
+
+    def test_unacknowledged_stall_calls_backup_with_separate_proof(self):
+        q, scope, keys, holders = self.fixture()
+        self.assertTrue(hasattr(q.Roster, "incident"))
+        roster = object.__new__(q.Roster)
+        roster.schedule = q.plan(scope, q.utc_ms(), 1, keys)
+        roster.slot = 0
+        channel = Mock()
+        roster.channels = [channel]
+        calls = []
+        def ack(role, message, deadline):
+            calls.append(role)
+            return b"" if role == "operator" else holders[0][role].sign(message)
+        channel.notify.side_effect = ack
+        self.assertEqual(roster.incident(0, "stall"), "backup")
+        self.assertEqual(calls, ["operator", "backup"])
+        channel.notify.side_effect = TimeoutError
+        with self.assertRaises(ValueError):
+            roster.incident(0, "stall")
+
+    def test_real_capacity_gate_denies_before_forward_and_preserves_counters(self):
+        q = self.module()
+        self.assertTrue(hasattr(q.Load, "reserve"))
+        load = q.Load()
+        self.assertTrue(load.reserve(1000))
+        self.assertFalse(load.reserve(1010))
+        self.assertEqual(load.refused, 1)
+        self.assertEqual(load.start, 1000)
+        self.assertEqual(load.decisions, 0)
+
 if __name__ == "__main__":
     unittest.main()
