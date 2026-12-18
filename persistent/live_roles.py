@@ -116,6 +116,8 @@ class Policy:
         require(abs(q.suspend_gap()-self.gap) <= 10)
         require(abs(q.elapsed()-stamp-self.base) <= 1000)
         require(due-1000 <= stamp < due+PERIOD+1000)
+        if self.open:
+            require(q.elapsed()-self.origin < due-self.start+PERIOD)
         if not final:
             require(self.start <= stamp < self.start+WINDOW)
 
@@ -150,6 +152,7 @@ class Policy:
             self.timing(due, final=op == "close")
             if op == "open":
                 require(not self.open and due == self.start and row is None)
+                self.origin = q.elapsed()
                 self.open = True
             elif op == "close":
                 require(self.open and due == self.start+WINDOW and count == (self.slot+1)*SETS and row is None)
