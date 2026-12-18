@@ -365,6 +365,67 @@ class Writer(unittest.TestCase):
         self.deny("lease", delivery=self.delivery)
         self.assertNotIn("accepted", self.api.state)
 
+    def test_active_writer_refuses_observed_stop_marker(self):
+        self.start()
+        before = self.api.state["checkpoint"]
+        (self.work / "external-stop").write_bytes(b"hold")
+        with self.assertRaises(ValueError):
+            self.call("admit", item=self.job)
+        self.assertEqual((self.work / "witness").read_text(), before)
+
+    def test_real_escalation_and_independent_stop(self):
+        import os
+        import signal
+        recovery = module(self, "recovery")
+        self.assertTrue(hasattr(recovery, "emergency"))
+        self.start()
+        self.ok("admit", item=self.job)
+        process = self.api.process
+        checkpoint = self.api.state["checkpoint"]
+        notices = []
+        key = bytes.fromhex(fresh())
+        receiver = recovery.Monitor(key, notices.append)
+        origin = receiver.start
+        for step in range(8):
+            due = origin + step*5000
+            time.sleep(max(0, (due-now())/1000))
+            self.assertIsNone(process.poll())
+            self.assertEqual(sql("SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND granted"), "1")
+            self.assertEqual((self.work / "witness").read_text(), checkpoint)
+            row = dict(alive=True, authority=True, storage=True, route="active", authorized=1,
+                       queued=self.api.state["jobs"], held=0, uncertain=0, rejected=0, expired=0,
+                       disposal="pending", progress=self.api.state["settled"])
+            status = receiver.sample(recovery.telemetry.sign(key, step, row))
+            if step == 0:
+                # Anchor to the first completed observation. Query latency is not stall time.
+                origin = now()
+            self.assertEqual("stall" in status["incidents"], step >= 6)
+        self.assertEqual([item["to"] for item in notices], ["primary", "backup"])
+        self.assertTrue(receiver.acknowledge(notices[-1], "backup"))
+        os.kill(process.pid, signal.SIGSTOP)
+        fence = self.keys["fence"]
+        self.assertEqual(recovery.emergency(self.api, fence.sign), "fenced")
+        self.assertIsNotNone(process.poll())
+        self.assertEqual(sql("SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND granted"), "0")
+        self.assertEqual((self.work / "witness").read_text(), checkpoint)
+        with self.assertRaises(ValueError):
+            self.api.open()
+
+    def test_unauthorized_external_stop_cannot_terminate(self):
+        recovery = module(self, "recovery")
+        self.assertTrue(hasattr(recovery, "emergency"))
+        self.start()
+        with self.assertRaises(ValueError):
+            recovery.emergency(self.api, self.keys["worker"].sign)
+        self.ok("check")
+
+    def test_external_stop_marker_cannot_be_reopened(self):
+        self.start()
+        self.api.stop()
+        (self.work / "external-stop").write_bytes(b"hold")
+        with self.assertRaises(ValueError):
+            self.api.open()
+
     def test_disabled_and_no_shared_or_missing_votes(self):
         self.deny("admit", item=self.job)
         self.reject_signed("start", worker=self.keys["source"].public[12:].hex(), until=now()+40000)

@@ -104,6 +104,78 @@ class Continuity(unittest.TestCase):
         self.assertTrue(self.day.fenced)
 
 
+class WindowAuthority(unittest.TestCase):
+    def setUp(self):
+        from contextlib import ExitStack
+        from synthetic import Signer
+        self.api = module(self, "endurance")
+        self.assertTrue(hasattr(self.api, "Watch"))
+        self.clock = self.enterContext(patch.object(self.api, "elapsed", return_value=1000))
+        stack = self.enterContext(ExitStack())
+        self.signers = {k: Signer(stack) for k in ("source", "destination", "approver", "observer",
+                                                  "operator0", "operator1", "operator2")}
+        self.keys = {k: signer.public for k, signer in self.signers.items()}
+        self.calls = []
+        self.scope = fresh()
+        self.watch = self.api.Watch(self.scope, self.keys, 0, self.calls.append)
+        self.provers = {k: signer.sign for k, signer in self.signers.items()}
+
+    def test_missing_party_fences_even_before_first_work(self):
+        for role in ("approver", "source", "destination", "observer", "operator0"):
+            watch = self.api.Watch(self.scope, self.keys, 0, self.calls.append)
+            with self.assertRaisesRegex(ValueError, "^qualification held$"):
+                watch.begin({k: v for k, v in self.provers.items() if k != role})
+            self.assertTrue(watch.day.fenced)
+        self.assertEqual(len(self.calls), 5)
+
+    def test_distinct_roles_and_windows(self):
+        for k in self.keys.keys()-{"operator0"}:
+            with self.assertRaises(ValueError):
+                self.api.Watch(self.scope, self.keys | {k: self.keys["operator0"]}, 0,
+                               self.calls.append)
+
+    def test_no_reuse_of_operator_response_or_standing_decision(self):
+        self.watch.begin(self.provers)
+        replies = []
+        def remember(message):
+            replies.append(self.provers["operator0"](message))
+            return replies[-1]
+        self.watch.pulse(self.provers | {"operator0": remember})
+        self.clock.return_value += 5000
+        with self.assertRaises(ValueError):
+            self.watch.pulse(self.provers | {"operator0": lambda _: replies[0]})
+        self.assertTrue(self.watch.day.fenced)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_rejected_measurement_fences_and_does_not_expose_marker(self):
+        self.watch.begin(self.provers)
+        self.watch.pulse(self.provers)
+        with self.assertRaisesRegex(ValueError, "^qualification held$"):
+            self.watch.measure(outcome() | {"marker": "private-marker"}, self.provers)
+        self.assertNotIn("private-marker", str(self.calls))
+        self.assertEqual(self.watch.day.intervals, 0)
+
+    def test_interval_requires_fresh_observer_and_operating_authority(self):
+        self.watch.begin(self.provers)
+        self.watch.pulse(self.provers)
+        with self.assertRaises(ValueError):
+            self.watch.measure(outcome(), self.provers | {"observer": self.provers["approver"]})
+        self.assertTrue(self.watch.day.fenced)
+        self.assertEqual(self.watch.day.intervals, 0)
+
+    def test_non_attendance_and_no_clock_substitution(self):
+        self.watch.begin(self.provers)
+        self.watch.pulse(self.provers)
+        self.clock.return_value += 5000
+        self.watch.pulse(self.provers)
+        self.watch.measure(outcome(), self.provers)
+        self.assertEqual(self.watch.day.intervals, 1)
+        self.clock.return_value += 10000
+        with self.assertRaises(ValueError):
+            self.watch.pulse(self.provers)
+        self.assertTrue(self.watch.day.fenced)
+        self.assertEqual(len(self.calls), 1)
+
 class Retention(unittest.TestCase):
     def setUp(self):
         self.api = module(self, "retention")
