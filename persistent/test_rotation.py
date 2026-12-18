@@ -97,6 +97,40 @@ class Rotation(unittest.TestCase):
         with self.assertRaises(ValueError):
             peer.handle("length")
 
+    def test_turnover_inherits_current_window_without_renewal(self):
+        from unittest.mock import patch
+        s = SimpleNamespace(bound=20000)
+        c = object.__new__(self.r.Segment)
+        c.series, c.bound, c.origin = s, 40000, object()
+        c.offset, c.plan = 0, self.r.Schedule("trial")
+        with patch.object(self.r.Control, "step", return_value={}):
+            c.step(4,None,None)
+        self.assertEqual(s.bound,40000)
+        with patch.object(self.r.Control, "step", return_value={}):
+            c.step(5,None,None)
+        self.assertEqual(s.bound,40000)
+
+    def test_unverified_simulation_cannot_start(self):
+        with self.assertRaises(ValueError):
+            self.r.Series(((),{},b"","a"*64),"simulation")
+
+    def test_saturation_measured_from_actual_completions(self):
+        self.assertTrue(hasattr(self.r,"measure_load"))
+        plan = self.r.Schedule("trial")
+        rows = [dict(commits=[i*5+j*30 for i in range(6)],peak=200+j,
+                     refused=0,high=1) for j in range(2)]
+        totals = self.r.measure_load(rows,plan)
+        self.assertEqual(totals["peak_commits_per_second"],1)
+        self.assertEqual(totals["overlap_upper_bytes"],401)
+        rows[0]["commits"][1]=0
+        self.assertEqual(self.r.measure_load(rows,plan)["peak_commits_per_second"],2)
+        rows[0]["commits"].pop()
+        with self.assertRaises(ValueError):
+            self.r.measure_load(rows,plan)
+        rows[0]["commits"].append(True)
+        with self.assertRaises(ValueError):
+            self.r.measure_load(rows,plan)
+
     def test_report_cannot_import_passes(self):
         with self.assertRaises((TypeError,ValueError)):
             self.r.qualify({"trial":True,"drills":True,"closed":True})

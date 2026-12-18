@@ -1,4 +1,5 @@
 """One autonomous synthetic timeline, serialized authority and bounded peer sets."""
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
@@ -6,7 +7,6 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
-import time
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -103,6 +103,7 @@ class Segment(Control):
         self.visits = Visits(self.size)
         self.first = True
         self.high = self.refusals = 0
+        self.commits = []
 
     def live(self):
         return not self.series.cancelled.is_set() and super().live()
@@ -123,12 +124,16 @@ class Segment(Control):
                     self.bound = s.bound
             self.entered = elapsed()
         plan = super().step(index, peer, checkpoint)
+        if (self.offset+index)*5000 % self.plan.window == 0:
+            s.bound = self.bound
         if not index:
-            s.origin, s.bound = self.origin, self.bound
+            s.origin = self.origin
             s.opened[self.index].set()
         return plan
 
     def record(self, peer, state):
+        require(len(peer.meter.commits) == 1 and sum(peer.meter.commits.values()) == 1)
+        self.commits.extend(peer.meter.commits)
         self.high = max(self.high, peer.meter.high)
         self.refusals += peer.meter.refused
         require(self.refusals == 0 and self.high == 1)
@@ -182,7 +187,7 @@ class Segment(Control):
                 s.chain.release(self.index, gone)
                 s.results.append(dict(setup_ms=self.entered-self.start,
                     teardown_ms=end-self.verified, transition_ms=end-self.checked,
-                    peak=self.memory, high=self.high, refused=self.refusals,
+                    peak=self.memory, commits=self.commits, high=self.high, refused=self.refusals,
                     services=self.service, times=self.times))
                 if self.index+1 == s.chain.sets:
                     s.actual = self.actual
@@ -201,8 +206,22 @@ class Segment(Control):
                 raise
 
 
+def measure_load(rows, plan):
+    commits = [second for row in rows for second in row["commits"]]
+    require(len(commits) == plan.count and all(type(s) is int and s >= 0 for s in commits))
+    require(len(rows) >= 2 and all(r["high"] == 1 and r["refused"] == 0 for r in rows))
+    return dict(peak_commits_per_second=max(Counter(commits).values()),
+                overlap_upper_bytes=max(a["peak"]+b["peak"] for a,b in zip(rows,rows[1:])),
+                peak_backlog=max(r["high"] for r in rows),refused=sum(r["refused"] for r in rows))
+
+
 class Series:
-    def __init__(self, inputs, kind):
+    def __init__(self, inputs, kind, *, predecessor=None):
+        if kind == "simulation":
+            require(type(predecessor) is Series and predecessor.plan.kind == "trial"
+                    and predecessor.inputs is inputs and predecessor.passed)
+            predecessor.passed = False
+        self.inputs, self.passed = inputs, False
         self.heads, self.packages, self.payload, self.candidate = inputs
         self.plan = Schedule(kind)
         self.chain = Turnover(self.plan)
@@ -268,12 +287,15 @@ class Series:
         require(len(timings) == len(services) == self.plan.count)
         data.update(heads=self.heads,candidate=self.candidate,setup_ms=self.actors.origin-self.start,
                     sets=len(rows),set_transitions_ms=[r["transition_ms"] for r in rows[:-1]],
-                    peak_backlog=max(r["high"] for r in rows),refused=sum(r["refused"] for r in rows),
+                    **measure_load(rows,self.plan),
                     peak_set_bytes=max(r["peak"] for r in rows),service_max_ms=max(services),
                     terminal_ms=self.terminal,removal_ms=rows[-1]["teardown_ms"],
                     total_ms=elapsed()-self.start,approvals=self.actors.slot,
-                    schedule_ms=5000,peak_commits_per_second=1,decision_limit=64,
+                    schedule_ms=5000,decision_limit=64,
+                    stale_denials=sum(row.fenced for row in self.rows),
+                    modeled_window_seconds=[self.plan.modeled_seconds(x) for x in data["windows_ms"]],
                     timing_ms=timings if self.plan.kind == "trial" else timings[::96])
+        self.passed = True
         return data
 
 
@@ -289,10 +311,11 @@ def qualify(source):
     trial.check_clocks()
     inputs = q.day_inputs(source)
     require(heads == inputs[0])
-    timing = Series(inputs,"trial").run()
+    gate = Series(inputs,"trial")
+    timing = gate.run()
     print("Zero credit", json.dumps(timing,sort_keys=True),flush=True)
     require(timing["least_margin_ms"] > 0 and timing["intervals"] == 12 and timing["sets"] == 2)
-    result = Series(inputs,"simulation").run()
+    result = Series(inputs,"simulation",predecessor=gate).run()
     require(q.revisions() == heads and result["candidate"] == timing["candidate"])
     result["job_ms"] = elapsed()-start
     return result
