@@ -43,7 +43,10 @@ class Boundary(unittest.TestCase):
         pending = Mock()
         pending.done.side_effect = [False, True]
         pending.result.return_value = "closed"
-        self.assertEqual(control.supervise(pending), "closed")
+        try:
+            self.assertEqual(control.supervise(pending), "closed")
+        except ValueError:
+            self.fail("expected child retirement tripped the independent stop")
         self.assertFalse(control.failed)
         control.cutoff = lambda:trial.now()-1
         pending.done.side_effect = [False, True]
