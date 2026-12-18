@@ -1,5 +1,10 @@
 """PD6/PD7. Observe from outside the sender. Resume requires separate authority."""
+from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
+import secrets
+import shutil
+import tarfile
 import sys
 
 from persistent.custody import token
@@ -25,7 +30,13 @@ def require(value):
 
 class Monitor:
     """One primary notice per incident. Escalate on the next unacknowledged tick."""
-    def __init__(self, key, alert):
+    def __init__(self, key, alert, primary=None, backup=None):
+        from persistent.custody import valid_key
+        self.responders = {}
+        if primary is not None or backup is not None:
+            require(valid_key(primary) and valid_key(backup) and primary != backup)
+            self.responders = dict(primary=primary, backup=backup)
+        self.epoch = secrets.token_bytes(32)
         self.start = elapsed()
         self.receiver = telemetry.Receiver(key, self.start)
         self.emit = alert
@@ -33,14 +44,22 @@ class Monitor:
         self.notices = {}
         self.acked = set()
 
-    def acknowledge(self, notice, actor):
-        if type(notice) is not dict or actor not in ("primary", "backup"):
+    def receipt(self, notice):
+        return b"openHealthHub/persistent/ack/v1\0" + self.epoch + telemetry.encode(notice)
+
+    def acknowledge(self, notice, proof):
+        from persistent.custody import signed
+        if type(notice) is not dict or type(notice.get("cause")) is not str:
             return False
-        notice_id = notice.get("id")
-        if (not number(notice_id) or notice_id in self.acked or notice.get("to") != actor
-                or notice != self.notices.get(notice.get("cause"))):
+        item = self.notices.get(notice["cause"])
+        if (not item or item != notice or not number(notice.get("id"))
+                or item["id"] in self.acked or not self.responders):
             return False
-        self.acked.add(notice_id)
+        try:
+            signed(self.responders[item["to"]], proof, self.receipt(item))
+        except ValueError:
+            return False
+        self.acked.add(item["id"])
         return True
 
     def sample(self, packet):
@@ -113,3 +132,84 @@ class Drill:
         require(number(pending) and pending == self.expected["pending"] == 0)
         self.confirmed = False
         return "eligible for separate resume review"
+
+
+# One private, in-memory transfer between the two disposable PG15 targets.
+# Never put bootstrap material in the database archive.
+CHUNK = 32 * 1024
+LIMIT = 16 * 1024 * 1024
+
+
+class Transfer:
+    def __init__(self):
+        self.parts = []
+        self.total = self.cursor = 0
+        self.digest = None
+        self.closed = False
+
+    def put(self, index, data):
+        require(not self.closed and not self.digest and number(index) and index == len(self.parts))
+        require(type(data) is bytes and 0 < len(data) <= CHUNK
+                and self.total + len(data) <= LIMIT and index < LIMIT // CHUNK)
+        self.parts.append(data)
+        self.total += len(data)
+
+    def seal(self, digest):
+        require(not self.closed and self.parts and not self.digest)
+        require(sha256(b"".join(self.parts)).hexdigest() == digest)
+        self.digest = digest
+
+    def take(self, index):
+        require(not self.closed and self.digest and number(index)
+                and self.cursor == index < len(self.parts))
+        self.cursor += 1
+        return self.parts[index]
+
+    def discard(self):
+        self.parts.clear()
+        self.closed = True
+
+
+def cold_image(directory):
+    require(directory.resolve() == directory and not (directory / "postmaster.pid").exists())
+    buffer = BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz", compresslevel=1) as archive:
+        for path in sorted(directory.rglob("*")):
+            require(not path.is_symlink() and (path.is_file() or path.is_dir()))
+            archive.add(path, arcname=str(path.relative_to(directory)), recursive=False)
+            require(buffer.tell() <= LIMIT)
+    raw = buffer.getvalue()
+    require(0 < len(raw) <= LIMIT)
+    return raw
+
+
+def install_copy(directory, raw, digest):
+    """Only a bounded, stopped cluster into an absent private directory."""
+    require(directory.resolve() == directory and not directory.exists())
+    require(type(raw) is bytes and 0 < len(raw) <= LIMIT and sha256(raw).hexdigest() == digest)
+    names = set()
+    total = 0
+    try:
+        with tarfile.open(fileobj=BytesIO(raw), mode="r:gz") as archive:
+            for member in archive:
+                path = Path(member.name)
+                require(str(path) == member.name and path.parts and not path.is_absolute()
+                        and ".." not in path.parts and path not in names and len(names) < 10000)
+                require((member.isfile() or member.isdir()) and not member.issparse()
+                        and not member.linkname and number(member.size))
+                total += member.size
+                require(total <= 128*1024*1024)
+                names.add(path)
+            require(Path("postmaster.pid") not in names and Path("global/pg_control") in names)
+            require(archive.extractfile("PG_VERSION").read(8) == b"15\n")
+            directory.mkdir(mode=0o700)
+            for item in archive.getmembers():
+                dest = directory / item.name
+                if item.isdir():
+                    dest.mkdir(mode=0o700)
+                else:
+                    with dest.open("xb") as stream:
+                        shutil.copyfileobj(archive.extractfile(item), stream)
+                    dest.chmod(0o600)
+    except (tarfile.TarError, OSError, EOFError, KeyError) as error:
+        raise ValueError("recovery held") from error

@@ -384,7 +384,9 @@ class Writer(unittest.TestCase):
         checkpoint = self.api.state["checkpoint"]
         notices = []
         key = bytes.fromhex(fresh())
-        receiver = recovery.Monitor(key, notices.append)
+        stack = self.enterContext(ExitStack())
+        primary, backup = Signer(stack), Signer(stack)
+        receiver = recovery.Monitor(key, notices.append, primary.public, backup.public)
         origin = receiver.start
         for step in range(8):
             due = origin + step*5000
@@ -401,7 +403,8 @@ class Writer(unittest.TestCase):
                 origin = now()
             self.assertEqual("stall" in status["incidents"], step >= 6)
         self.assertEqual([item["to"] for item in notices], ["primary", "backup"])
-        self.assertTrue(receiver.acknowledge(notices[-1], "backup"))
+        proof = backup.sign(receiver.receipt(notices[-1]))
+        self.assertTrue(receiver.acknowledge(notices[-1], proof))
         os.kill(process.pid, signal.SIGSTOP)
         fence = self.keys["fence"]
         self.assertEqual(recovery.emergency(self.api, fence.sign), "fenced")

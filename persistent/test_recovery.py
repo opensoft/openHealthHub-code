@@ -18,7 +18,12 @@ class Monitoring(unittest.TestCase):
         self.clock = self.enterContext(patch.object(self.api, "elapsed", return_value=1000))
         self.key = secrets.token_bytes(32)
         self.alerts = []
-        self.pipe = self.api.Monitor(self.key, self.alerts.append)
+        from contextlib import ExitStack
+        from synthetic import Signer
+        stack = self.enterContext(ExitStack())
+        self.first, self.second = Signer(stack), Signer(stack)
+        self.pipe = self.api.Monitor(self.key, self.alerts.append,
+                                     self.first.public, self.second.public)
         self.n = 0
 
     def tick(self, data):
@@ -57,8 +62,9 @@ class Monitoring(unittest.TestCase):
         self.assertIn("stall", self.tick(status())["opened"])
         incident = self.alerts[-1]
         self.assertFalse(self.pipe.acknowledge(incident, "backup"))
-        self.assertTrue(self.pipe.acknowledge(incident, "primary"))
-        self.assertFalse(self.pipe.acknowledge(incident, "primary"))
+        proof = self.first.sign(self.pipe.receipt(incident))
+        self.assertTrue(self.pipe.acknowledge(incident, proof))
+        self.assertFalse(self.pipe.acknowledge(incident, proof))
         self.tick(status(progress=1))
         self.assertIn("stall", self.tick(status(progress=1))["cleared"])
         self.assertEqual(len(self.alerts), 1)
