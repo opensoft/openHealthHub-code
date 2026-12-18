@@ -55,10 +55,33 @@ class Qualification(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check("fast", altered)
 
+    def test_recovery_and_retry_are_required(self):
+        names = ("test_native_recovered_reply", "test_native_explicit_retry")
+        for case in names:
+            with self.subTest(case=case):
+                self.assertIn(case, self.api["NATIVE"])
+                with self.assertRaises(ValueError):
+                    self.api["check_cases"]([name for name in self.api["NATIVE"] if name != case])
+
+    def test_no_inferred_recovery_or_retry(self):
+        from unittest.mock import Mock
+        cls = self.api["Peers"]
+        for operation in ("recovered", "authorize_retry"):
+            with self.subTest(operation=operation):
+                self.assertTrue(hasattr(cls, operation))
+                peer = object.__new__(cls)
+                peer.test = "test_native_lost_reply"
+                peer.completed = None
+                peer.relay = Mock()
+                with self.assertRaises(ValueError):
+                    peer.handle(operation)
+                self.assertFalse(peer.relay.method_calls)
+
     def test_each_installed_drill_required_once(self):
         check = self.api["check_cases"]
         cases = ["test_native_commit_and_fresh_review", "test_native_lost_reply",
-                 "test_native_revoke_during_prepare"]
+                 "test_native_revoke_during_prepare", "test_native_recovered_reply",
+                 "test_native_explicit_retry"]
         check(cases)
         for invalid in (cases[:-1], cases + cases[:1], cases[:-1] + ["unverified"]):
             with self.assertRaises(ValueError):

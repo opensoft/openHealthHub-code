@@ -73,3 +73,39 @@ class Native(Writer):
 
     def test_native_revoke_during_prepare(self):
         self.exercise_interruption(False)
+
+    def test_native_recovered_reply(self):
+        self.start()
+        job = rpc("notification")
+        self.ok("admit", item=job)
+        self.assertTrue(self.exchange.deliver(self.api, job, rpc))
+        self.assertEqual(self.api.state["attempts"], 1)
+        self.assertEqual(self.api.state["settled"], 1)
+        self.restart()
+        self.deny("lease", delivery=job["event"]["delivery_id"])
+        self.assertTrue(rpc("recovered"))
+        nonce = self.exchange.review(self.api, job, rpc)
+        self.assertTrue(rpc("compare", nonce=nonce))
+
+    def test_native_explicit_retry(self):
+        import time
+        self.start()
+        job = rpc("notification")
+        event = job["event"]
+        delivery = event["delivery_id"]
+        self.ok("admit", item=job)
+        token = self.ok("lease", delivery=delivery)["token"]
+        self.assertTrue(rpc("interrupt", event=event, token=token))
+        self.restart()
+        self.deny("lease", delivery=delivery)
+        time.sleep(30.1)
+        self.deny("retry", delivery=delivery, token=token, absent=True)
+        self.assertTrue(rpc("authorize_retry", event=event, token=token))
+        self.ok("retry", delivery=delivery, token=token, absent=True)
+        self.deny("lease", delivery=delivery)
+        time.sleep(2.05)
+        self.assertTrue(self.exchange.deliver(self.api, job, rpc))
+        self.assertEqual(self.api.state["attempts"], 2)
+        self.assertEqual(self.api.state["settled"], 1)
+        nonce = self.exchange.review(self.api, job, rpc)
+        self.assertTrue(rpc("compare", nonce=nonce))
