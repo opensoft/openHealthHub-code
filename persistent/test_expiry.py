@@ -11,6 +11,16 @@ class Deadline(unittest.TestCase):
     def setUp(self):
         self.x = component(self, "expiry")
 
+    def test_target_close_sends_eof_before_waiting(self):
+        from unittest.mock import Mock
+        proc = Mock()
+        proc.stdin.write.return_value = 6
+        proc.wait.side_effect = lambda **kw: 0 if proc.stdin.close.called else 1
+        self.assertTrue(hasattr(self.x, "finish_probe"))
+        self.x.finish_probe(proc)
+        proc.stdin.write.assert_called_once_with(b"close\n")
+        proc.wait.assert_called_once()
+
     def test_only_earlier_elapsed_cutoffs(self):
         for name,limit in (("ledger",86400000),("export",2592000000)):
             for bad in (True, 0, -1, limit+1, 1.0):

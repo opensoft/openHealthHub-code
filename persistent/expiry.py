@@ -88,6 +88,12 @@ def files(identity):
     return engine("exec", identity, "python3", "-IB", "-c", code).decode().split()
 
 
+def finish_probe(proc):
+    require(proc.stdin.write(b"close\n") == 6)
+    proc.stdin.close()
+    require(proc.wait(timeout=3) == 0)
+
+
 def drill(head, mode):
     require(mode in ("normal","disconnect","silence"))
     name = "ohh-015-writer-"+uuid4().hex
@@ -118,8 +124,7 @@ def drill(head, mode):
                 remaining = files(identity)
                 verify(born, elapsed(), remaining, bool(final))
                 stop.beat(elapsed()+5000)
-            proc.stdin.write(b"close\n")
-            require(proc.wait(timeout=3) == 0)
+            finish_probe(proc)
             q.sites.launcher.removed(name)
             stop.trip()
         else:
