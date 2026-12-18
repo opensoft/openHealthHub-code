@@ -1,0 +1,126 @@
+"""Single-process qualification observer. Only the short rehearsal is exposed locally."""
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+import subprocess
+import time
+
+from installed import run as sites
+from persistent.endurance import PERIOD, SLOT, PulseTrain, Watch, elapsed, interval_row
+from persistent.retention import disposal
+from persistent.synthetic import Signer
+
+
+def peak(name):
+    # A cgroup peak is a high-water mark, not a simultaneous RSS snapshot.
+    script = ('from pathlib import Path; root=Path("/sys/fs/cgroup"); '
+              'events=dict(row.split() for row in (root/"memory.events").read_text().splitlines()); '
+              'print(int((root/"memory.peak").read_text()),int(events["max"]),int(events["oom"]))')
+    program = "python3" if name.startswith("ohh-015-writer-") else "env/bin/python"
+    result = subprocess.run(["docker", "exec", name, program, "-IB", "-c", script],
+                            timeout=8, capture_output=True, check=True)
+    size, maximum, oom = map(int, result.stdout.split())
+    sites.require(not result.stderr)
+    return size, maximum, oom
+
+
+def capacity(samples):
+    values = list(samples)
+    sites.require(len(values) == 7)
+    sites.require(all(size > 0 and maximum == oom == 0 for size, maximum, oom in values))
+    return sum(row[0] for row in values), sum(row[1] for row in values)
+
+
+class Measurement:
+    def __init__(self, sites_by_name, birth, live):
+        self.names = list(sites_by_name)
+        self.birth = birth
+        self.live = live
+        self.counts = self.peak = self.fenced = None
+
+    def capture(self, peer, writer):
+        sites.require(self.counts is None and self.live())
+        self.names.append(writer)
+        sites.require(len(set(self.names)) == 7)
+        self.fenced = peer.fence_generation == len(peer.workers) == 2
+        self.counts = peer.counts
+        with ThreadPoolExecutor(max_workers=7) as readers:
+            self.peak, refused = capacity(readers.map(peak, self.names))
+        self.counts = dict(self.counts, refused=refused)
+        sites.require(self.live())
+
+    def close(self):
+        sites.require(self.live() and self.counts is not None and self.counts["backlog"] == 0)
+        removed = {name: not sites.launcher.listed(name) for name in self.names}
+        end = elapsed()
+        closed = disposal(self.names, self.birth, end, removed.get)
+        return interval_row(self.counts, end-self.birth, self.peak, self.fenced, closed)
+
+
+class Rehearsal:
+    """Isolated synthetic key exercise. No attended shift, run resumption or admission."""
+    def __init__(self, stack, scope):
+        holders = {k: Signer(stack) for k in Watch.roster}
+        self.provers = {k: key.sign for k, key in holders.items()}
+        self.watch = Watch(sha256(scope).hexdigest(), {k: v.public for k, v in holders.items()},
+                           attended=2, fence=lambda _: self.stop())
+        self.stopped = False
+        self.watch.begin(self.provers)
+
+    def stop(self):
+        self.stopped = True
+        return True
+
+    def pulse(self):
+        self.watch.pulse(self.provers)
+
+    def measure(self, row):
+        self.watch.measure(row, self.provers)
+
+    def halt(self):
+        self.watch.halt()
+
+
+def rehearse(task, guard):
+    """Require two new cohorts, each within a real five-minute period, and no time credit."""
+    try:
+        guard.pulse()
+        origin = guard.watch.day.origin
+        clock = PulseTrain(origin)
+        clock.sample(elapsed())
+        def live():
+            # A peer can arrive while the next authorization is being checked.
+            # Never act during that gap. A lost pulse still invalidates the run.
+            start = elapsed()
+            while not clock.closed and elapsed()-start < 500:
+                if clock.permits(elapsed()):
+                    return True
+                time.sleep(.01)
+            return False
+
+        rows = []
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            try:
+                for tick in range(2*SLOT//PERIOD):
+                    due = origin+tick*PERIOD
+                    if tick:
+                        time.sleep(max(0, (due-elapsed())/1000))
+                        guard.pulse()
+                        clock.sample(elapsed())
+                    if tick % (SLOT//PERIOD) == 0:
+                        sites.require(len(rows) == tick*PERIOD//SLOT)
+                        pending = workers.submit(task, live)
+                    if pending is not None and pending.done():
+                        row = pending.result()
+                        guard.measure(row)
+                        rows.append(row)
+                        pending = None
+                sites.require(len(rows) == 2)
+                time.sleep(max(0, (origin+2*SLOT-elapsed())/1000))
+                duration = elapsed()-origin
+                sites.require(2*SLOT <= duration < 2*SLOT+PERIOD)
+                return dict(duration_ms=duration, samples=clock.samples, cohorts=rows,
+                            qualification_seconds=0)
+            finally:
+                clock.stop()
+    finally:
+        guard.halt()
