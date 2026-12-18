@@ -181,11 +181,53 @@ class Qualification(unittest.TestCase):
                     peer.handle(operation)
                 self.assertFalse(peer.relay.method_calls)
 
+    def test_host_replacement_requires_retired_target(self):
+        self.assertIn("test_native_failover", self.api["NATIVE"])
+        check = self.api["confirm_target"]
+        tag = "ohh-015-writer-"+"a"*32
+        row = {"Id": "b"*64, "Image": self.api["sandbox"].image("target"),
+               "Name": "/"+tag, "Config": {"Labels": {"ohh.007": tag}},
+               "State": {"Running": True}, "HostConfig": {"AutoRemove": True}}
+        self.assertEqual(check(tag, row), row["Id"])
+        for change in ({"Id": ""}, {"Image": "wrong"}, {"Name": "/other"},
+                       {"State": {"Running": False}}, {"Config": {"Labels": {}}},
+                       {"HostConfig": {"AutoRemove": False}}):
+            with self.assertRaises(ValueError):
+                check(tag, row | change)
+        with self.assertRaises(ValueError):
+            check("other", row | {"Name": "/other", "Config": {"Labels": {"ohh.007": "other"}}})
+
+    def test_no_automatic_rollback_or_forged_turnover(self):
+        self.assertIn("test_native_failover", self.api["NATIVE"])
+        peer = object.__new__(self.api["Peers"])
+        peer.completed = peer.saved = peer.failed_at = None
+        peer.test = "test_native_failover"
+        for operation in ("loss", "witness", "handback"):
+            with self.assertRaises(ValueError):
+                peer.handle(operation)
+        self.assertIsNone(peer.failed_at)
+
+    def test_day_rehearsal_cannot_infer_fence_or_accept_partial_measures(self):
+        self.assertIn("rehearse", self.api)
+        check = self.api["interval_row"]
+        counts = dict(commits=1, receipts=1, reads=1, direct=1, backlog=0, refused=1)
+        from persistent.endurance import METRICS
+        row = check(counts, 50000, 1024, True, True)
+        self.assertEqual(set(row), METRICS | {"fenced", "removed"})
+        for invalid in ((counts, 50000, 1024, False, True), (counts, 50000, 1024, True, False),
+                        (counts, 300000, 1024, True, True), (counts, 50000, 0, True, True),
+                        (counts | {"reads": True}, 50000, 1024, True, True),
+                        (counts | {"direct": 0}, 50000, 1024, True, True),
+                        (counts | {"extra": "private"}, 50000, 1024, True, True)):
+            with self.assertRaises(ValueError):
+                check(*invalid)
+
     def test_each_installed_drill_required_once(self):
         check = self.api["check_cases"]
         cases = ["test_native_commit_and_fresh_review", "test_native_lost_reply",
                  "test_native_revoke_during_prepare", "test_native_recovered_reply",
-                 "test_native_explicit_retry", "test_native_cold_restore"]
+                 "test_native_explicit_retry", "test_native_cold_restore",
+                 "test_native_failover"]
         check(cases)
         for invalid in (cases[:-1], cases + cases[:1], cases[:-1] + ["unverified"]):
             with self.assertRaises(ValueError):
