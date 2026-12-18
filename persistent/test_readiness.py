@@ -24,6 +24,11 @@ class Decisions(unittest.TestCase):
     def report(self, site=None):
         return self.api.report(self.candidate, self.evidence, self.providers, site or {})
 
+    def test_duplicate_receipt_with_both_provider_names_correct(self):
+        self.assertTrue(self.report()["hosted"])
+        self.providers["Sourcery"]["proof"] = self.providers["SonarCloud"]["proof"]
+        self.assertFalse(self.report()["hosted"])
+
     def test_provider_proofs_are_distinct_and_bound(self):
         self.providers["Sourcery"] = self.providers["SonarCloud"].copy()
         self.assertFalse(self.report()["hosted"])

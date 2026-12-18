@@ -116,6 +116,41 @@ class Qualification(unittest.TestCase):
     def test_escalation_requires_its_own_live_clock(self):
         self.assertEqual(self.api["GROUPS"].get("stop"), 1)
 
+    def test_observer_refuses_unverified_writer_replacement(self):
+        from unittest.mock import Mock
+        cls = self.api["Peers"]
+        peer = object.__new__(cls)
+        peer.waiting, peer.packet = False, None
+        peer.attestor = b"previous"
+        peer.attest = Mock(return_value=False)
+        with self.assertRaises(ValueError):
+            peer.opened("ab"*32)
+        self.assertEqual(peer.attestor, b"previous")
+        peer.attest.assert_called_once_with("ab"*32)
+
+    def test_observer_rejects_expired_writer_even_with_fresh_request(self):
+        from persistent.exchange import now, canonical
+        from persistent.synthetic import Signer
+        from contextlib import ExitStack
+        from unittest.mock import Mock
+        peer = object.__new__(self.api["Peers"])
+        signer = Signer(self.enterContext(ExitStack()))
+        peer.attestor = signer.public
+        peer.lease_vote = peer.read_vote = None
+        peer.relay = Mock()
+        from persistent.exchange import ACCEPTED
+        for op in ("read", "lease"):
+            payload = canonical(dict(command=dict(op=op, delivery="a", nonce="n"),
+                                     expires=now()+1000)).decode()
+            peer.pending = payload
+            until = now()-1
+            proof = signer.sign(ACCEPTED + until.to_bytes(8, "big") + payload.encode())
+            with self.assertRaises(ValueError):
+                peer.accepted(proof.hex(), until=until)
+        self.assertIsNone(peer.read_vote)
+        self.assertIsNone(peer.lease_vote)
+        self.assertFalse(peer.relay.method_calls)
+
     def test_exact_results(self):
         check = self.api["check_result"]
         check("fast", [37, 0, 0, 0])

@@ -426,6 +426,30 @@ class Writer(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.api.open()
 
+    def test_writer_authenticates_actual_service_deadline(self):
+        state = self.start(seconds=2)
+        time.sleep(0.35)
+        checked = self.ok("check")
+        self.assertIn("accepted_until", checked)
+        self.assertLessEqual(checked["accepted_until"], state["deadline"])
+
+    def test_witness_change_cannot_reopen_rejected_recovery(self):
+        self.start()
+        self.ok("pause")
+        self.ok("fence")
+        point = self.api.recovery_point()
+        checkpoint = self.api.state["checkpoint"]
+        self.api.stop()
+        self.api = self.new_channel()
+        proof = iter((checkpoint, fresh()))
+        with self.assertRaises(ValueError):
+            self.api.recover(point, lambda: next(proof))
+        with self.assertRaises(ValueError):
+            self.api.open()
+        self.assertIsNone(self.api.state)
+        self.api.recover(point, lambda: checkpoint)
+        self.assertTrue(self.api.state["paused"] and self.api.state["fenced"])
+
     def test_disabled_and_no_shared_or_missing_votes(self):
         self.deny("admit", item=self.job)
         self.reject_signed("start", worker=self.keys["source"].public[12:].hex(), until=now()+40000)
