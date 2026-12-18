@@ -3,6 +3,10 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
+import os
+import re
+import select
+import time
 from pathlib import Path
 import subprocess
 import sys
@@ -14,6 +18,93 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from persistent import expiry, trial
 from persistent.trial import (Control, Holders, Schedule, Warm, capacity, digest, elapsed,
                               live_sites, now, peak, q, require, summary, supervised_io)
+
+
+TRUST = ("key", "link_key", "mapping_key", "chart_signer", "practice_signer")
+
+
+def distinct(seen, rows):
+    values = {digest(row[k]) for row in rows for k in TRUST}
+    require(len(rows) == 3 and len(values) == 15 and seen.isdisjoint(values))
+    seen.update(values)
+
+
+def abort(stop, primary):
+    try:
+        stop.trip()
+    except BaseException as secondary:
+        raise BaseExceptionGroup("qualification and stop failed", [primary, secondary]) from None
+    raise primary
+
+
+class Journal:
+    """Private observer channel. Each nonce causes a new independent psql session."""
+    script = """
+import re, subprocess, sys
+sql = ("SELECT encode(sha256(body),'hex') FROM public.persistent WHERE id=1 "
+       "AND NOT pg_try_advisory_lock(15015)")
+for request in sys.stdin.buffer:
+    if not re.fullmatch(rb'[a-f0-9]{32}\\n',request):
+        raise ValueError("invalid challenge")
+    result = subprocess.run(["/usr/lib/postgresql/15/bin/psql","-XAtq","-h",
+        "/tmp/source/socket","-d","postgres","-v","ON_ERROR_STOP=1","-c",sql],
+        check=True, capture_output=True, timeout=4)
+    if result.stderr or not re.fullmatch(rb'[a-f0-9]{64}\\n',result.stdout):
+        raise ValueError("no exclusive journal")
+    sys.stdout.buffer.write(request[:-1]+result.stdout)
+    sys.stdout.buffer.flush()
+"""
+
+    def __init__(self, target):
+        require(type(target) is str and re.fullmatch("ohh-015-writer-[a-f0-9]{32}",target))
+        self.target = target
+        self.failed = False
+        self.process = None
+
+    def read(self, challenge):
+        p = self.process
+        require(p is not None and p.poll() is None)
+        require(p.stdin.write(challenge+b"\n") == len(challenge)+1)
+        deadline = time.monotonic()+4
+        frame = b""
+        while len(frame) < 97:
+            left = deadline-time.monotonic()
+            require(left > 0 and select.select([p.stdout],[],[],left)[0])
+            chunk = os.read(p.stdout.fileno(),97-len(frame))
+            require(chunk)
+            frame += chunk
+        require(time.monotonic() < deadline)
+        return frame
+
+    def verify(self, target, checkpoint):
+        require(not self.failed)
+        self.failed = True
+        require(target == self.target)
+        challenge = uuid4().hex.encode()
+        answer = self.read(challenge)
+        require(len(answer) == 97 and answer[:32] == challenge and answer.endswith(b"\n")
+                and q.sealed_journal(checkpoint,0,answer[32:-1]))
+        self.failed = False
+        return True
+
+    def open(self):
+        require(self.process is None)
+        self.process = subprocess.Popen(["docker","exec","-i",self.target,"python3","-IBu",
+            "-c",self.script],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,bufsize=0)
+
+    def close(self):
+        if self.process is None:
+            return
+        proc, self.process = self.process, None
+        try:
+            proc.stdin.close()
+            require(proc.wait(timeout=4) == 0 and proc.stdout.read(1) == b"")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=4)
+            proc.stdout.close()
 
 
 class Visits:
@@ -102,6 +193,9 @@ class Segment(Control):
         self.offset = index*self.size
         self.visits = Visits(self.size)
         self.first = True
+        self.reader = Journal(writer)
+        self.journal = self.reader.verify
+        self.inventory = None
         self.high = self.refusals = 0
         self.commits = []
 
@@ -112,11 +206,15 @@ class Segment(Control):
         s = self.series
         if not index:
             self.mark("handover")
+            self.reader.open()
+            require(self.reader.verify(self.writer, checkpoint))
             s.ready[self.index].set()
             if self.index == 0 and self.plan.kind == "trial":
                 s.wait(s.ready[1])
             s.wait(s.released[self.index])
             require(self.live() and len(self.rows) == self.offset)
+            require(self.inventory and not s.trust.intersection(self.inventory))
+            s.trust.update(self.inventory)
             s.chain.acquire(self.index, peer)
             if self.index:
                 self.origin = s.origin
@@ -142,6 +240,7 @@ class Segment(Control):
     def finish(self):
         self.mark("reconcile")
         self.series.chain.reconcile(self.index, self.peer, self.rows)
+        self.reader.close()
         self.checked = elapsed()
         if len(self.rows) == self.plan.count:
             super().finish()
@@ -160,6 +259,7 @@ class Segment(Control):
         s.local.control = self
         sites = q.sites
         with ExitStack() as stack, sites.pool() as active:
+            stack.callback(self.reader.close)
             group, bindings = sites.install(active, self.label, s.packages, supervise=True)
             self.names = live_sites(active, group)+[self.writer]
             self.peer = Warm(group, bindings, stack, self)
@@ -195,15 +295,14 @@ class Segment(Control):
                 s.released[self.index+1].set()
                 print(self.plan.kind,"set removed", self.index+1,"ms after reconciliation",
                       end-self.checked,flush=True)
-            except BaseException:
+            except BaseException as primary:
                 s.cancelled.set()
                 self.failed = True
                 clock = getattr(self, "origin", None)
                 print("Held",self.plan.kind,"set",self.index+1,self.current_stage,
                       "completed",len(self.rows),"cause",self.fault or getattr(clock,"fault",None),
                       "stage ms",elapsed()-self.stage_start,flush=True)
-                self.stop.trip()
-                raise
+                abort(self.stop, primary)
 
 
 def measure_load(rows, plan):
@@ -225,6 +324,7 @@ class Series:
         self.heads, self.packages, self.payload, self.candidate = inputs
         self.plan = Schedule(kind)
         self.chain = Turnover(self.plan)
+        self.trust = set()
         self.cancelled = threading.Event()
         self.local = threading.local()
         self.labels = [("ohh-015-"+uuid4().hex,"ohh-015-writer-"+uuid4().hex)
@@ -254,6 +354,14 @@ class Series:
 
     def run(self):
         send = q.sites.launcher.send
+        check = q.sites.check_sites
+
+        def inventory(rows):
+            check(rows)
+            control = self.local.control
+            require(control.inventory is None)
+            control.inventory = set()
+            distinct(control.inventory,rows[::2])
 
         def witness(proc, value):
             c = self.local.control
@@ -266,6 +374,7 @@ class Series:
         require(q.revisions() == self.heads and not self.results)
         with Holders() as self.actors, q.fixed_uploads(self.heads[-1]), \
              supervised_io(lambda: self.local.control.live()), \
+             patch.object(q.sites, "check_sites", inventory), \
              patch.object(q.sites.launcher, "send", witness), \
              ThreadPoolExecutor(max_workers=2) as pool:
             jobs = [pool.submit(self.launch, i) for i in range(self.chain.sets)]

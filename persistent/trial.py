@@ -32,6 +32,7 @@ class Control:
         self.offset = 0
         self.size = self.plan.count
         self.installation = None
+        self.journal = q.inspect_journal
         self.birth = now()
         self.start = elapsed()
         self.rows, self.times, self.service = [], [], []
@@ -95,7 +96,7 @@ class Control:
         self.mark("health")
         require(left <= self.stamp() < self.right)
         require(all(site.poll() is None for site in peer.sites))
-        require(peer.ledgers() == peer.before and q.inspect_journal(self.writer, checkpoint))
+        require(peer.ledgers() == peer.before and self.journal(self.writer, checkpoint))
         self.sample = self.stamp()
         new = not peer.running
         generation = len(peer.workers)+int(new)
@@ -117,7 +118,7 @@ class Control:
 
     def record(self, peer, state):
         require(self.live() and self.stamp() < self.right)
-        require(q.inspect_journal(self.writer, state["checkpoint"]))
+        require(self.journal(self.writer, state["checkpoint"]))
         self.writer_start = state["started"]
         require(now() < state["deadline"] and self.live())
         self.mark("retirement" if state["fenced"] else "completion")
