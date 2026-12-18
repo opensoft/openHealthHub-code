@@ -1,5 +1,9 @@
 """Fresh synthetic role checks. No route grants, token cache or sending capability."""
+import ctypes as c
 from dataclasses import dataclass
+from functools import lru_cache
+from hashlib import sha256
+from pathlib import Path
 import json
 import secrets
 import subprocess
@@ -80,10 +84,54 @@ class Credential:
             retired.add(prior.key)
 
 
-def attested(read, root, challenge):
+@lru_cache(maxsize=1)
+def roster_library():
+    """Only cache the pinned target provider. No reader result or key survives."""
+    library = Path("/usr/lib/x86_64-linux-gnu/libcrypto.so.3")
+    pin = "aa01e614af634bc7c8b678c9250b5c4f613c61989bacf0a5d6aed6570e7dcabd"
+    require(library.resolve() == library and sha256(library.read_bytes()).hexdigest() == pin)
+    api = c.CDLL(str(library))
+    ptr, buf, size = c.c_void_p, c.c_char_p, c.c_size_t
+
+    def bind(name, result, *args):
+        fn = getattr(api, "EVP_"+name)
+        fn.argtypes = args
+        fn.restype = result
+
+    bind("PKEY_new_raw_public_key_ex", ptr, ptr, buf, ptr, buf, size)
+    bind("PKEY_free", None, ptr)
+    bind("MD_CTX_new", ptr)
+    bind("MD_CTX_free", None, ptr)
+    bind("DigestVerifyInit", c.c_int, ptr, ptr, ptr, ptr, ptr)
+    bind("DigestVerify", c.c_int, ptr, buf, size, buf, size)
+    return api
+
+
+def verify_roster(key, signature, message):
+    require(valid_key(key) and type(signature) is bytes and len(signature) == 64)
+    require(type(message) is bytes and message.startswith(ROSTER))
+    api = roster_library()
+    public = api.EVP_PKEY_new_raw_public_key_ex(None, b"ED25519", None, key[len(DER):], 32)
+    require(public)
+    try:
+        ctx = api.EVP_MD_CTX_new()
+        require(ctx)
+        try:
+            require(api.EVP_DigestVerifyInit(ctx, None, None, None, public) == 1)
+            require(api.EVP_DigestVerify(ctx, signature, len(signature), message, len(message)) == 1)
+        finally:
+            api.EVP_MD_CTX_free(ctx)
+    finally:
+        api.EVP_PKEY_free(public)
+
+
+def attested(read, root, challenge, *, native=False):
     raw, signature = read(challenge)
     require(type(raw) is bytes and 0 < len(raw) <= 16384)
-    signed(root, signature, ROSTER + raw)
+    if native:
+        verify_roster(root, signature, ROSTER + raw)
+    else:
+        signed(root, signature, ROSTER + raw)
     envelope = json.loads(raw.decode("ascii"))
     require(type(envelope) is dict and envelope.keys() == {"challenge", "roles"})
     require(seal.encode(envelope) == raw and envelope["challenge"] == challenge)
@@ -151,7 +199,10 @@ class Authority:
     guard cannot stand in for the durable witness across process restarts.
     """
 
-    def __init__(self, scope, release, vault_key, issuer_key, vault, issuer, *, clock=clock_ns):
+    def __init__(self, scope, release, vault_key, issuer_key, vault, issuer, *,
+                 clock=clock_ns, native_rosters=False):
+        require(type(native_rosters) is bool)
+        self._native_rosters = native_rosters
         roots = release, vault_key, issuer_key
         require(token(scope) and all(valid_key(key) for key in roots))
         require(len(set(roots)) == 3 and vault is not issuer)
@@ -165,7 +216,7 @@ class Authority:
         self._lock = Lock()
 
     def _roster(self, read, key, challenge):
-        rows = attested(read, key, challenge)
+        rows = attested(read, key, challenge, native=self._native_rosters)
         require(type(rows) is dict and rows.keys() == ROLES)
         roster = {r: Credential.read(row, self.scope, r) for r, row in rows.items()}
         # Either authenticated reader can stop a role. A later agreement or

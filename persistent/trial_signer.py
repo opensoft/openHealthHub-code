@@ -44,6 +44,8 @@ def library():
 class TrialSigner:
     """No import, key export or retained signing context. Dispose with the cohort."""
 
+    native_rosters = True
+
     def __init__(self, stack):
         self._lock = Lock()
         self._key = c.c_void_p()

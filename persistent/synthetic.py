@@ -112,7 +112,8 @@ class Rig:
         self.authority = self.api.Authority(
             self.scope, self.signers["release"].public,
             self.signers["vault"].public, self.signers["issuer"].public,
-            self.vault, self.issuer, clock=self.api.clock_ns if self.live else lambda: self.now)
+            self.vault, self.issuer, clock=self.api.clock_ns if self.live else lambda: self.now,
+            native_rosters=self.live and getattr(self.signers["issuer"], "native_rosters", False) is True)
 
     def change(self, principal, **values):
         self.roster[principal].update(values)
