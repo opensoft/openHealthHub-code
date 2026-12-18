@@ -27,6 +27,9 @@ from persistent.standby import Failover
 from persistent.recovery import Handover, observe_round, sealed_journal
 from persistent.exchange import now
 from persistent.synthetic import Signer
+from persistent.measurement import Measurement, Rehearsal, capacity, rehearse
+from persistent.endurance import PulseTrain, interval_row
+from persistent.retention import disposal
 
 NATIVE = ("test_native_commit_and_fresh_review", "test_native_lost_reply",
           "test_native_revoke_during_prepare", "test_native_recovered_reply",
@@ -298,7 +301,7 @@ if (root/"candidate.partial").read_bytes() != (root/"persistent").read_bytes()[:
     peer.outage.lost()
 
 
-def exercise(test, payload, head, peers=None):
+def exercise(test, payload, head, peers=None, meter=None):
     name = "ohh-015-writer-" + uuid4().hex
     if peers is not None:
         with tarfile.open(fileobj=BytesIO(payload), mode="r:") as archive:
@@ -338,11 +341,19 @@ def exercise(test, payload, head, peers=None):
                         print("Observed cold recovery ms", peers.duration, flush=True)
                 break
             sites.require(peers is not None)
-            sites.launcher.send(proc, peers.handle(**result))
+            if meter:
+                sites.require(meter.live())
+            reply = peers.handle(**result)
+            if meter and result["operation"] == "compare":
+                meter.capture(peers, name)
+            sites.launcher.send(proc, reply)
     print(test, "passed", result["counts"][0], flush=True)
 
 
-def installed(test, payload, packages, head):
+def installed(test, payload, packages, head, live=None):
+    birth = now()
+    if live:
+        sites.require(live() and test == "test_native_commit_and_fresh_review")
     with fixed_uploads(head), ExitStack() as stack, sites.pool() as active:
         group, bindings = sites.install(active, "ohh-015-" + uuid4().hex, packages, supervise=True)
         relay = Failover if test == "test_native_failover" else Peers
@@ -351,12 +362,13 @@ def installed(test, payload, packages, head):
             peer.reversal_authority = Signer(stack)
             exercise(test, payload, head, peer)
             sites.require(peer.removed and peer.completed is None)
-        exercise(test, payload, head, peer)
+        meter = Measurement(active, birth, live) if live else None
+        exercise(test, payload, head, peer, meter)
         verify_completion(test, peer.completed)
-    return test
+    return meter.close() if meter else test
 
 
-def main(source):
+def main(source, *, rehearsal=False):
     sites.require(Path.cwd().resolve() == CODE.parent)
     for root in (CODE.parent, CODE, CODE.parent / "spec"):
         selected = subprocess.check_output(["git", "--no-optional-locks", "-C", root,
@@ -370,6 +382,16 @@ def main(source):
     sites.require(binary == compile_writer(head))
     print("Repeated offline writer SHA-256", sha256(binary).hexdigest(), flush=True)
     payload = package(head, binary)
+    if rehearsal:
+        def task(live):
+            sites.require(build_release.revision() == head)
+            return installed("test_native_commit_and_fresh_review", payload, packages, head, live)
+        with ExitStack() as stack:
+            guard = Rehearsal(stack, payload)
+            report = rehearse(task, guard)
+            sites.require(guard.stopped and build_release.revision() == head)
+        print("Rehearsal only", json.dumps(report, sort_keys=True))
+        return
     # The timed groups have independent namespaces, databases, clocks,
     # signing material and watchdogs. Serialize all installed comparisons.
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -382,9 +404,9 @@ def main(source):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) != 2 and not (len(sys.argv) == 3 and sys.argv[2] == "--rehearse"):
         raise SystemExit("Pass only the verified bare peer directory")
     try:
-        main(Path(sys.argv[1]).absolute())
+        main(Path(sys.argv[1]).absolute(), rehearsal=len(sys.argv) == 3)
     except Exception:
         raise SystemExit("qualification held") from None

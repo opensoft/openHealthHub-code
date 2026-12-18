@@ -181,3 +181,36 @@ class Watch:
         except Exception:
             self.halt()
             raise ValueError("qualification held") from None
+
+
+class PulseTrain:
+    """One observer cadence. An absent or late sample cannot authorize an RPC."""
+    def __init__(self, origin):
+        self.origin = self.last = origin
+        self.samples = 0
+        self.closed = False
+
+    def sample(self, current):
+        if (self.closed or not number(current) or current < self.last
+                or (current-self.origin)//PERIOD != self.samples):
+            self.stop()
+            raise ValueError("invalid sample")
+        self.last = current
+        self.samples += 1
+
+    def permits(self, current):
+        return (not self.closed and number(current) and self.samples > 0
+                and self.last <= current < self.origin+self.samples*PERIOD)
+
+    def stop(self):
+        self.closed = True
+
+
+def interval_row(counts, duration, peak, fenced, removed):
+    if (type(counts) is not dict or counts.keys() != METRICS - {"latency_ms", "peak_bytes"}
+            or not all(number(n) for n in counts.values())
+            or any(counts[name] != 1 for name in ("commits", "receipts", "reads", "direct"))
+            or not number(duration) or not 0 < duration < SLOT or not number(peak) or peak < 1
+            or fenced is not True or removed is not True):
+        raise ValueError("incomplete measurement")
+    return dict(counts, latency_ms=duration, peak_bytes=peak, fenced=fenced, removed=removed)

@@ -74,3 +74,14 @@ class Copies:
             verified &= receipt is True and now <= deadline
         self.require(number(pending) and pending == 0 and verified)
         self.closed = True
+
+
+def disposal(names, birth, end, absent):
+    """Six sites and the writer share the earliest birth, before the first launch."""
+    if len(names) != 7 or len(set(names)) != 7:
+        raise ValueError("incomplete cohort")
+    book = Copies()
+    for name in names:
+        book.create(name, birth)
+    book.close(end, 0, absent)
+    return book.closed

@@ -342,7 +342,12 @@ class Peers:
         sites.require(self.relay.handle(2, "deliver") is True)
         sites.require(self.relay.handle(2, "confirm", event=control) == "read_final_facts")
         sites.require(self.relay.handle(2, "finish", accepted=True) == 1)
-        sites.require([self.relay.handle(i, "ledger") for i in (0, 1)] == after[:2])
+        final = [self.relay.handle(i, "ledger") for i in (0, 1, 2)]
+        sites.require(final[:2] == after[:2])
+        self.counts = dict(commits=final[0]["accepted"]-self.before[0]["accepted"],
+                           receipts=len(practice), reads=len(source["reads"]),
+                           direct=final[2]["accepted"]-self.before[2]["accepted"],
+                           backlog=final[0]["outbound"])
         if self.test in ("test_native_failover", "test_native_cold_restore"):
             sites.require(self.duration is not None)
         if self.test in ("test_native_failover", "test_native_commit_and_fresh_review"):
