@@ -32,7 +32,7 @@ class Control:
         self.birth = now()
         self.start = elapsed()
         self.rows, self.times, self.service = [], [], []
-        self.failed = self.measuring = self.closed = False
+        self.failed = self.measuring = self.closed = self.retiring = False
         self.current_stage = "setup"
         self.slot = None
         self.stage_start = self.start
@@ -48,7 +48,10 @@ class Control:
         if self.failed:
             return False
         if self.measuring:
-            return self.actors.current(self.slot) and now() < self.cutoff()
+            return not self.retiring and self.actors.current(self.slot) and now() < self.cutoff()
+        if hasattr(self, "origin") and not self.closed:
+            if elapsed() >= self.actors.origin+(len(self.rows)+1)*5000:
+                return False
         return now()-self.birth < 600000
 
     def mark(self, stage):
@@ -97,6 +100,7 @@ class Control:
             self.bound = q.boot_limit(self.actors.origin+(self.slot+1)*self.plan.window)
         self.mark("pulse")
         self.actors.pulse(index, generation)
+        self.retiring = False
         self.measuring = True
         require(self.live() and peer.current())
         reserve(0 if new else peer.total, now() if new else self.writer_start, now())
@@ -111,6 +115,7 @@ class Control:
         self.writer_start = state["started"]
         require(now() < state["deadline"] and self.live())
         self.mark("retirement" if state["fenced"] else "completion")
+        self.retiring = True
         self.actors.complete(digest([peer.identities, state["checkpoint"]]), state["fenced"])
         end = self.stamp()
         index = len(self.rows)
@@ -140,7 +145,10 @@ class Control:
                 break
             # Stop independently on a lost holder or a missed interval, even if
             # the relay hangs inside a native operation.
-            if self.measuring and not self.live():
+            permitted = self.live()
+            if self.measuring and self.retiring:
+                permitted = not self.failed and now() < self.cutoff()
+            if not permitted:
                 self.failed = True
                 break
             stamp = now()

@@ -34,6 +34,11 @@ def histories(source, practice, prior, mid, reads):
     require(len(source["reads"]) == len(reads) and set(source["reads"]) == reads)
 
 
+class NativeLoad(Load):
+    def accepted(self, op):
+        super().accepted(op, now())
+
+
 class Warm(Peers):
     def __init__(self, group, bindings, stack, control):
         super().__init__(group, bindings, stack, "test_native_trial")
@@ -91,7 +96,7 @@ class Warm(Peers):
     def confirm_return(self, frame):
         require(self.opened_generation and not self.running and frame["command"] == {"op":"resume"})
         self.running, self.total = True, 1
-        self.meter = Load()
+        self.meter = NativeLoad()
 
     def step(self, index, checkpoint):
         require(index == len(self.tasks) and self.pending is None and not self.waiting)
@@ -103,7 +108,7 @@ class Warm(Peers):
         self.permit_until = self.release_until = 0
         require(self.plan["new"] == (not self.running))
         if self.running:
-            self.meter = Load()
+            self.meter = NativeLoad()
         return self.plan
 
     def notification(self):
@@ -206,7 +211,7 @@ class Warm(Peers):
             self.control.finish()
             self.completed = self.test
             return True
-        require(self.control.live())
+        require(self.control.measuring is True and self.control.live())
         if operation in ("started", "compare", "done", "fenced"):
             return getattr(self, operation)(**fields)
         require(operation in ("notification", "prepare", "commit", "current", "read", "end",
