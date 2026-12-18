@@ -37,6 +37,7 @@ class Control:
         self.slot = None
         self.stage_start = self.start
         self.next_beat = 0
+        self.fault = None
 
     def stamp(self):
         return self.origin.inspect(elapsed(), utc_ms(), suspend_gap())
@@ -140,24 +141,32 @@ class Control:
             self.memory, _ = capacity(readers.map(peak, self.names))
 
     def supervise(self, pending):
-        while not pending.done():
-            if self.failed:
-                break
-            # Stop independently on a lost holder or a missed interval, even if
-            # the relay hangs inside a native operation.
-            permitted = self.live()
-            if self.measuring and self.retiring:
-                permitted = not self.failed and now() < self.cutoff()
-            if not permitted:
-                self.failed = True
-                break
-            stamp = now()
-            if stamp >= self.next_beat:
-                self.stop.beat(stamp+5000)
-                self.next_beat = stamp+1000
-            time.sleep(.02)
-        require(not self.failed)
-        return pending.result()
+        monitor = Origin(elapsed(), utc_ms(), suspend_gap())
+        try:
+            while not pending.done():
+                monitor.inspect(elapsed(), utc_ms(), suspend_gap())
+                permitted = self.live()
+                if self.measuring and self.retiring:
+                    permitted = not self.failed and now() < self.cutoff()
+                if not permitted:
+                    if self.measuring and now() >= self.cutoff():
+                        self.fault = "interval-expired"
+                    elif self.measuring:
+                        self.fault = "authority-lost"
+                    else:
+                        self.fault = "overdue"
+                    raise ValueError(self.fault)
+                stamp = now()
+                if stamp >= self.next_beat:
+                    self.stop.beat(stamp+5000)
+                    self.next_beat = stamp+1000
+                time.sleep(.02)
+            monitor.inspect(elapsed(), utc_ms(), suspend_gap())
+            return pending.result()
+        except BaseException:
+            self.failed = True
+            self.fault = monitor.fault or self.fault
+            raise
 
     def run(self, heads, packages, payload, label):
         self.heads = heads
@@ -187,7 +196,20 @@ class Control:
         require(disposal(self.names, self.birth, now(), lambda name: not sites.launcher.listed(name)))
 
 
+def check_clocks():
+    """Observe one trial-length span. No workload, grants or trial credit."""
+    clock = Origin(elapsed(), utc_ms(), suspend_gap())
+    try:
+        while clock.last < 60000:
+            time.sleep(.1)
+            clock.inspect(elapsed(), utc_ms(), suspend_gap())
+    except ValueError:
+        print("Held before installation", clock.fault, "last good offset ms", clock.last, flush=True)
+        raise
+
+
 def trial(source):
+    check_clocks()
     heads, packages, payload, candidate = q.day_inputs(source)
     label = "ohh-015-"+uuid4().hex
     writer = "ohh-015-writer-"+uuid4().hex
@@ -204,7 +226,7 @@ def trial(source):
                 control.failed = True
                 fault = control.origin.fault if hasattr(control, "origin") else None
                 print("Held at", control.current_stage, "after", len(control.rows),
-                      "complete intervals. Clock fault", fault, flush=True)
+                      "complete intervals. Stop category", control.fault or fault or "unclassified", flush=True)
                 stop.trip()
                 raise
     require(q.revisions() == heads and all(p.poll() == 0 for p in actors.children))
