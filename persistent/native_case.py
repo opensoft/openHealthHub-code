@@ -164,6 +164,58 @@ class Native(Writer):
         state = self.api.state
         self.assertTrue(rpc("accepted", proof=state["accepted"], until=state["accepted_until"]))
 
+    def test_native_trial(self):
+        """One real writer and journal throughout the twelve zero-credit intervals."""
+        from contextlib import ExitStack
+        from synthetic import Signer
+        process = self.api.process
+        self.ok("pause")
+        self.assertTrue(self.api.state["paused"])
+        active = None
+        for index in range(12):
+            plan = rpc("step", index=index, checkpoint=self.api.state["checkpoint"])
+            if plan["new"]:
+                if active is not None:
+                    self.assertTrue(self.api.state["paused"] and self.api.state["fenced"])
+                    previous = active
+                    active = Signer(self.enterContext(ExitStack()))
+                    self.rig.change("worker", generation=plan["generation"],
+                                    key=active.public.hex())
+                    self.api.worker = active
+                    # A stale private key cannot even acquire the current delivery duty.
+                    with self.assertRaises(ValueError):
+                        self.api.authority.require("deliver", "e"*64, previous.sign, actors={})
+                else:
+                    active = self.api.worker
+                self.ok("start", until=plan["until"], worker=active.public[12:].hex())
+                self.assertTrue(self.api.state["paused"])
+                self.assertEqual(self.api.state["generation"], plan["generation"])
+                self.assertTrue(rpc("started", proof=self.api.state["accepted"],
+                                    until=self.api.state["accepted_until"]))
+                self.ok("resume")
+            self.assertFalse(self.api.state["paused"] or self.api.state["fenced"])
+            job = rpc("notification")
+            self.ok("admit", item=job)
+            self.acknowledge()
+            self.assertTrue(self.exchange.deliver(self.api, job, rpc))
+            self.acknowledge()
+            nonce = self.exchange.review(self.api, job, rpc)
+            self.assertTrue(nonce)
+            for field in ("jobs", "attempts", "reads", "settled"):
+                self.assertEqual(self.api.state[field], index+1)
+            self.assertTrue(rpc("compare", nonce=nonce))
+            if plan["retire"]:
+                self.fenced()
+                prior = self.api.state["checkpoint"]
+                self.deny("check")
+                self.assertTrue(self.api.state["fenced"])
+                self.assertEqual(self.api.state["checkpoint"], prior)
+            self.assertIs(self.api.process, process)
+            self.assertIsNone(process.poll())
+            self.assertTrue(rpc("done", state=self.snapshot()))
+        self.assertTrue(self.api.state["paused"] and self.api.state["fenced"])
+        self.assertTrue(rpc("closed"))
+
     def test_native_measured_set(self):
         self.ok("start", worker=self.keys["worker"].public[12:].hex(), until=rpc("limit"))
         process = self.api.process

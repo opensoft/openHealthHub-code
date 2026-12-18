@@ -38,7 +38,7 @@ from persistent.retention import disposal
 NATIVE = ("test_native_commit_and_fresh_review", "test_native_lost_reply",
           "test_native_revoke_during_prepare", "test_native_recovered_reply",
           "test_native_explicit_retry", "test_native_cold_restore", "test_native_failover")
-INSTALLED = (*NATIVE, MEASURED)
+INSTALLED = (*NATIVE, MEASURED, "test_native_trial")
 GROUPS = {"controls": 29, "evidence": 47, "fast": 41, "stop": 1, "deadline": 1, "retry": 1}
 BRANCH = "015-persistent-deployment-profile"
 
