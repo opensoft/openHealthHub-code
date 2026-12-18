@@ -1,0 +1,297 @@
+"""Black-box succession checks on an isolated, private PostgreSQL installation."""
+from copy import deepcopy
+from pathlib import Path
+import tempfile
+import time
+import unittest
+
+from synthetic import Rig, keys, fresh, module
+from probe import ident, item, new_route, receipt, sql
+
+
+def now():
+    return time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000
+
+
+def review(job):
+    event = job["event"]
+    return dict(delivery=event["delivery_id"], nonce=ident(), consent=True, finality=True,
+                revision=1, source=event["source_id"], link=event["link_id"],
+                lineage=receipt(job)["event_sha256"], mapping=event["mapping_pin"],
+                facts="2.0", relationship="1.0", purpose="billing")
+
+
+class Writer(unittest.TestCase):
+    def setUp(self):
+        self.exchange = module(self, "exchange")
+        self.keys = keys(self)
+        self.binding = new_route()
+        self.job = item(self.binding)
+        self.delivery = self.job["event"]["delivery_id"]
+        self.setup_writer()
+
+    def setup_writer(self):
+        self.rig = Rig(self, self.keys, fresh())
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp")))
+        self.api = self.exchange.Session(self.work, self.binding, self.rig.authority, self.keys)
+        self.addCleanup(self.dispose)
+        self.api.open(initialize=True)
+
+    def dispose(self):
+        self.api.stop()
+        sql("DROP TABLE IF EXISTS public.persistent")
+
+    def call(self, op, **data):
+        return self.api.send(op, **data)
+
+    def ok(self, op, **data):
+        result = self.call(op, **data)
+        self.assertTrue(result["ok"], op)
+        return result
+
+    def deny(self, op, **data):
+        self.assertFalse(self.call(op, **data)["ok"], op)
+
+    def start(self, seconds=28800, key="worker"):
+        return self.ok("start", worker=self.keys[key].public[12:].hex(),
+                       until=now()+seconds*1000 if not self.api.state["generation"]
+                       else self.api.state["until"])
+
+    def lease(self):
+        self.ok("admit", item=self.job)
+        return self.ok("lease", delivery=self.delivery)["token"]
+
+    def vote(self):
+        token = self.lease()
+        self.ok("vote", delivery=self.delivery, token=token)
+        return token
+
+    def settle(self):
+        token = self.vote()
+        self.ok("settle", proof=receipt(self.job), token=token)
+
+    def rotate(self):
+        self.rig.change("worker", generation=2, key=self.keys["replacement"].public.hex())
+        self.api.worker = self.keys["replacement"]
+
+    def restart(self):
+        self.api.stop()
+        self.api.open()
+
+    def test_disabled_and_no_shared_or_missing_votes(self):
+        self.deny("admit", item=self.job)
+        self.deny("start", worker=self.keys["source"].public[12:].hex(), until=now()+40000)
+        for role in ("source", "destination", "approver", "operator", "observer", "worker"):
+            with self.subTest(role=role):
+                self.api.omit = role
+                self.deny("start", worker=self.keys["worker"].public[12:].hex(), until=now()+40000)
+                self.assertEqual(self.api.state["generation"], 0)
+        self.api.omit = None
+        self.start()
+
+    def test_cannot_open_another_writer_or_reset_count(self):
+        state = self.start()
+        other = self.api.spawn(False)
+        with other:
+            self.assertNotEqual(other.wait(timeout=5), 0)
+        self.ok("admit", item=self.job)
+        before = self.api.state
+        self.restart()
+        self.assertEqual(before["count"], self.api.state["count"])
+        self.assertEqual(state["deadline"], self.api.state["deadline"])
+        self.deny("start", worker=self.keys["replacement"].public[12:].hex(), until=state["until"])
+
+    def test_real_database_restart_and_rollback_refusal(self):
+        self.start()
+        stale = (self.work / "witness").read_bytes()
+        self.ok("admit", item=self.job)
+        self.api.stop()
+        from probe import pg
+        pg("stop")
+        pg("start")
+        self.api.open()
+        self.assertEqual(self.api.state["jobs"], 1)
+        self.api.stop()
+        (self.work / "witness").write_bytes(stale)
+        with self.assertRaises(ValueError):
+            self.api.open()
+
+    def test_missing_witness_holds_after_restart(self):
+        self.start()
+        self.api.stop()
+        (self.work / "witness").unlink()
+        with self.assertRaises(ValueError):
+            self.api.open()
+
+    def test_stale_checkpoint_and_prior_key_fenced(self):
+        self.start()
+        self.ok("admit", item=self.job)
+        before = self.api.state
+        self.ok("fence")
+        self.deny("lease", delivery=self.delivery)
+        self.deny("start", worker=self.keys["worker"].public[12:].hex(), until=before["until"])
+        self.rotate()
+        self.api.override = {"checkpoint": before["checkpoint"]}
+        self.deny("start", worker=self.api.worker.public[12:].hex(), until=before["until"])
+        self.api.override = {}
+        self.restart()
+        new = self.start(key="replacement")
+        self.assertEqual((new["generation"], new["jobs"]), (2, 1))
+        self.api.substitute = {"worker": self.keys["worker"]}
+        self.deny("lease", delivery=self.delivery)
+        self.api.substitute = {}
+        self.ok("lease", delivery=self.delivery)
+
+    def test_budget_retires_across_restart(self):
+        self.start()
+        for _ in range(64):
+            self.ok("check")
+        self.restart()
+        self.assertEqual(self.api.state["count"], 64)
+        self.deny("check")
+        self.deny("admit", item=self.job)
+        self.ok("fence")
+
+    def test_real_deadline_cannot_be_renewed_by_restart(self):
+        state = self.start()
+        self.assertEqual(state["deadline"]-state["started"], 240000)
+        self.ok("check")
+        self.restart()
+        self.assertEqual(self.api.state["deadline"], state["deadline"])
+        time.sleep(max(0, (state["deadline"]-now())/1000)+0.02)
+        self.deny("check")
+        self.restart()
+        self.deny("admit", item=self.job)
+        self.ok("fence")
+
+    def test_window_or_pause_cannot_be_bypassed(self):
+        self.start(seconds=2)
+        self.ok("pause")
+        self.deny("check")
+        self.api.substitute = {"approver": self.keys["operator"]}
+        self.deny("resume")
+        self.api.substitute = {}
+        self.ok("resume")
+        time.sleep(2.05)
+        self.deny("check")
+        self.ok("fence")
+        self.rotate()
+        self.deny("start", worker=self.api.worker.public[12:].hex(), until=now()+20000)
+
+    def test_no_stale_vote_or_rebinding(self):
+        self.start()
+        token = self.lease()
+        for role in ("source", "destination", "operator", "approver", "worker"):
+            self.api.omit = role
+            self.deny("vote", token=token, delivery=self.delivery)
+        self.api.omit = None
+        self.ok("revoke")
+        self.deny("vote", token=token, delivery=self.delivery)
+        self.restart()
+        self.deny("resume")
+        self.deny("admit", item=item(self.binding | {"link_id": ident()}))
+
+    def test_retirement_survives_handoff(self):
+        self.start()
+        token = self.lease()
+        self.ok("retire")
+        self.deny("vote", token=token, delivery=self.delivery)
+        self.ok("fence")
+        self.rotate()
+        self.deny("start", worker=self.api.worker.public[12:].hex(), until=self.api.state["until"])
+
+    def test_wrong_origin_or_contract(self):
+        self.start()
+        for key, value in (("profile", "OpenEMR-8.6.0"), ("facts_pin", "1.0"),
+                           ("mapping_pin", fresh()), ("link_pin", fresh()),
+                           ("tenant_id", ident()), ("source_id", ident()),
+                           ("purpose", "other"), ("destination_id", ident())):
+            self.deny("admit", item=item(self.binding | {key: value}))
+        self.deny("admit", item=self.job | {"facts": "private-marker"})
+        self.assertEqual(self.api.state["jobs"], 0)
+
+    def test_uncertain_vote_and_wrong_receipt_never_resend(self):
+        self.start()
+        token = self.vote()
+        self.deny("vote", token=token, delivery=self.delivery)
+        self.deny("settle", proof=receipt(self.job) | {"recipient_id": ident()}, token=token)
+        self.restart()
+        self.deny("lease", delivery=self.delivery)
+        self.deny("settle", proof=receipt(self.job), token=token)
+        self.assertEqual(self.api.state["settled"], 0)
+
+    def test_no_implicit_retry_after_lost_reply(self):
+        self.start()
+        token = self.vote()
+        self.restart()
+        self.deny("lease", delivery=self.delivery)
+        self.deny("retry", delivery=self.delivery, token=token, absent=False)
+        self.deny("read", **review(self.job))
+        self.assertEqual(self.api.state["attempts"], 1)
+
+    def test_explicit_absence_backoff_and_three_attempts(self):
+        self.start()
+        token = self.lease()
+        for attempt in (1, 2, 3):
+            args = dict(delivery=self.delivery, token=token, absent=True)
+            self.deny("retry", **args)
+            time.sleep(30.1)
+            if attempt == 3:
+                self.deny("retry", **args)
+                break
+            self.api.omit = "destination"
+            self.deny("retry", **args)
+            self.api.omit = None
+            self.ok("retry", **args)
+            self.deny("lease", delivery=self.delivery)
+            time.sleep(2**attempt+0.05)
+            token = self.ok("lease", delivery=self.delivery)["token"]
+        self.assertEqual(self.api.state["attempts"], 3)
+
+    def test_spent_reads_and_delivery_survive_succession(self):
+        self.start()
+        self.settle()
+        request = review(self.job)
+        self.ok("read", **request)
+        self.ok("release", **request)
+        self.deny("release", **request)
+        self.ok("fence")
+        self.rotate()
+        self.start(key="replacement")
+        self.deny("read", **request)
+        self.deny("admit", item=self.job)
+        self.deny("lease", delivery=self.delivery)
+        self.assertEqual(self.api.state["settled"], 1)
+
+    def test_read_requires_fresh_exact_authority_at_release(self):
+        self.start()
+        self.settle()
+        for key, value in (("facts", "1.0"), ("relationship", "2.0"), ("mapping", fresh()),
+                           ("finality", False), ("source", ident()), ("consent", False),
+                           ("lineage", fresh()), ("revision", 2), ("link", ident()),
+                           ("purpose", "other")):
+            self.deny("read", **(review(self.job) | {key: value}))
+        request = review(self.job)
+        self.ok("read", **request)
+        self.deny("release", **(request | {"consent": False}))
+        self.ok("pause")
+        self.deny("release", **request)
+
+    def test_predecessor_and_historical_identity(self):
+        self.start()
+        withdrawal = deepcopy(self.job)
+        event = withdrawal["event"]
+        event.update(source_event_id=ident(), message_id=ident(), delivery_id=ident(),
+                     change=dict(type="withdrawal", reason="withdrawn", targets=event["change"]["targets"]))
+        withdrawal["sequence"] = 2
+        self.deny("admit", item=withdrawal)
+        self.settle()
+        self.ok("revoke")
+        self.deny("admit", item=withdrawal)
+        self.deny("history", item=withdrawal, prior=ident())
+        self.ok("history", item=withdrawal, prior=self.delivery)
+        delivery = event["delivery_id"]
+        token = self.ok("lease", delivery=delivery)["token"]
+        self.ok("pause")
+        self.deny("vote", delivery=delivery, token=token)
+        self.deny("read", **review(self.job))
