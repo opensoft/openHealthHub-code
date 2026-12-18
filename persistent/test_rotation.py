@@ -131,6 +131,56 @@ class Rotation(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.r.measure_load(rows,plan)
 
+    def test_setup_does_not_compete_with_first_writer_or_handoff(self):
+        import threading
+        from unittest.mock import patch
+        s = SimpleNamespace(opened=[threading.Event()],rows=[],bound=0)
+        c = object.__new__(self.r.Segment)
+        c.series, c.index, c.bound, c.origin = s, 0, 480000, object()
+        c.offset, c.plan = 0, self.day
+        c.reader = Mock()
+        c.writer, c.rows = "private", s.rows
+        c.inventory = {"fresh"}
+        c.live = lambda:True
+        s.ready, s.released = [threading.Event()],[threading.Event()]
+        s.wait, s.chain, s.trust = Mock(), Mock(), set()
+        with patch.object(self.r.Control,"step",return_value={}):
+            c.step(0,None,None)
+        self.assertFalse(s.opened[0].is_set())
+
+    def test_next_install_waits_for_first_fenced_generation(self):
+        import threading
+        from unittest.mock import patch
+        c = object.__new__(self.r.Segment)
+        c.series = SimpleNamespace(opened=[threading.Event()],identities=set())
+        c.index, c.offset, c.plan, c.rows = 0, 0, self.day, []
+        c.refusals, c.high, c.commits = 0,0,[]
+        peer = SimpleNamespace(meter=SimpleNamespace(commits={1:1},high=1,refused=0))
+        def complete(peer,state):
+            c.rows.append(SimpleNamespace(**state))
+        with patch.object(self.r.Control,"record",side_effect=complete):
+            c.record(peer,dict(fenced=False,identities=("a",)))
+            self.assertFalse(c.series.opened[0].is_set())
+            c.record(peer,dict(fenced=True,identities=("b",)))
+            self.assertTrue(c.series.opened[0].is_set())
+            with self.assertRaises(ValueError):
+                c.record(peer,dict(fenced=False,identities=("a",)))
+
+    def test_load_samples_must_include_terminal_peak_for_every_subject(self):
+        from unittest.mock import patch
+        self.assertTrue(hasattr(self.r.Segment,"terminal_peak"))
+        c = object.__new__(self.r.Segment)
+        c.reader = Mock()
+        c.names = [str(i) for i in range(7)]
+        with patch.object(self.r,"peak",return_value=(120,0,0)) as poll:
+            c.terminal_peak()
+            self.assertEqual(poll.call_count,7)
+            self.assertEqual(c.memory,840)
+            c.reader.close.assert_called_once()
+        with patch.object(self.r,"peak",return_value=(120,1,0)):
+            with self.assertRaises(ValueError):
+                c.terminal_peak()
+
     def test_report_cannot_import_passes(self):
         with self.assertRaises((TypeError,ValueError)):
             self.r.qualify({"trial":True,"drills":True,"closed":True})

@@ -226,7 +226,6 @@ class Segment(Control):
             s.bound = self.bound
         if not index:
             s.origin = self.origin
-            s.opened[self.index].set()
         return plan
 
     def record(self, peer, state):
@@ -236,18 +235,31 @@ class Segment(Control):
         self.refusals += peer.meter.refused
         require(self.refusals == 0 and self.high == 1)
         super().record(peer, state)
+        row = self.rows[-1]
+        require(self.series.identities.isdisjoint(row.identities))
+        self.series.identities.update(row.identities)
+        if len(self.rows) == self.offset+2:
+            # Preserve the entire opening generation for native work. Begin
+            # inert preparation only after independent retirement has returned.
+            require(row.fenced)
+            self.series.opened[self.index].set()
+
+    def terminal_peak(self):
+        with ThreadPoolExecutor(max_workers=8) as readers:
+            shutdown = readers.submit(self.reader.close)
+            self.memory, _ = capacity(readers.map(peak, self.names))
+            shutdown.result()
 
     def finish(self):
         self.mark("reconcile")
         self.series.chain.reconcile(self.index, self.peer, self.rows)
-        self.reader.close()
         self.checked = elapsed()
         if len(self.rows) == self.plan.count:
+            self.reader.close()
             super().finish()
         else:
             require(not self.measuring and self.rows[-1].fenced)
-            with ThreadPoolExecutor(max_workers=7) as readers:
-                self.memory, _ = capacity(readers.map(peak, self.names))
+            self.terminal_peak()
             self.closed = True
         # Shutdown can overlap the writer's final harness assertions only.
         # Nothing else is activated until BOTH sets of checks are confirmed.
@@ -324,7 +336,7 @@ class Series:
         self.heads, self.packages, self.payload, self.candidate = inputs
         self.plan = Schedule(kind)
         self.chain = Turnover(self.plan)
-        self.trust = set()
+        self.trust, self.identities = set(), set()
         self.cancelled = threading.Event()
         self.local = threading.local()
         self.labels = [("ohh-015-"+uuid4().hex,"ohh-015-writer-"+uuid4().hex)
