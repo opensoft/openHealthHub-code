@@ -1,0 +1,219 @@
+"""Zero-credit installed timing gate. No site authority or attended entry point."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import sys
+import time
+from unittest.mock import patch
+from uuid import uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from persistent import qualify as q
+from persistent.exchange import now, digest
+from persistent.measurement import peak, capacity, live_sites, supervised_io
+from persistent.qualification import elapsed, require, suspend_gap, utc_ms, wait_until
+from persistent.retention import disposal
+from persistent.simulated_roles import Holders
+from persistent.simulation import Schedule, Origin, Interval, summary
+from persistent.warm import Warm, reserve, rotate_after
+
+
+def qualify(evidence):
+    # No public report or combined rehearsal can start a credited qualification.
+    raise ValueError("installed operator drills and exact candidate required")
+
+
+class Control:
+    def __init__(self, stop, actors, candidate, writer):
+        self.stop, self.actors, self.candidate, self.writer = stop, actors, candidate, writer
+        self.guard = self
+        self.plan = Schedule("trial")
+        self.birth = now()
+        self.start = elapsed()
+        self.rows, self.times, self.service = [], [], []
+        self.failed = self.measuring = self.closed = False
+        self.current_stage = "setup"
+        self.slot = None
+        self.stage_start = self.start
+        self.next_beat = 0
+
+    def stamp(self):
+        return self.origin.inspect(elapsed(), utc_ms(), suspend_gap())
+
+    def cutoff(self):
+        return min(self.bound, q.boot_limit(self.actors.origin+self.right))
+
+    def live(self):
+        if self.failed:
+            return False
+        if self.measuring:
+            return self.actors.current(self.slot) and now() < self.cutoff()
+        return now()-self.birth < 600000
+
+    def mark(self, stage):
+        self.current_stage = stage
+        self.stage_start = elapsed()
+
+    def before(self, request):
+        op = request.get("operation")
+        if op in ("step", "notification", "commit", "read", "begin", "end", "confirm",
+                  "finish", "fenced", "compare", "prepare", "done", "closed", "decide",
+                  "opened", "accepted", "public", "binding", "started", "final", "committed"):
+            self.mark(op)
+        if op == "decide":
+            label = json.loads(request["payload"])["command"]["op"]
+            if label in ("start", "admit", "lease", "read", "vote", "release", "settle", "resume"):
+                self.mark(label)
+        require(self.live())
+        return True
+
+    def after(self, request, result):
+        require(self.live())
+
+    def capture(self, peer, writer):
+        require(writer == self.writer and len(peer.tasks) == len(self.rows)+1)
+
+    def step(self, index, peer, checkpoint):
+        require(index == len(self.rows) and not self.measuring and self.live())
+        left, self.right, self.slot = self.plan.bounds(index)
+        if index == 0:
+            require(q.revisions() == self.heads)
+            self.actors.arm(self.candidate, digest([self.writer, peer.bindings]), self.plan.kind)
+            self.origin = Origin(self.actors.origin, utc_ms()-(elapsed()-self.actors.origin),
+                                 suspend_gap())
+        wait_until(self.actors.origin+left)
+        self.mark("health")
+        require(left <= self.stamp() < self.right)
+        require(all(site.poll() is None for site in peer.sites))
+        require(peer.ledgers() == peer.before and q.inspect_journal(self.writer, checkpoint))
+        self.sample = self.stamp()
+        new = not peer.running
+        generation = len(peer.workers)+int(new)
+        if left % self.plan.window == 0:
+            self.mark("opening")
+            require(new and self.actors.slot == self.slot)
+            self.actors.opening(self.slot)
+            self.bound = q.boot_limit(self.actors.origin+(self.slot+1)*self.plan.window)
+        self.mark("pulse")
+        self.actors.pulse(index, generation)
+        self.measuring = True
+        require(self.live() and peer.current())
+        reserve(0 if new else peer.total, now() if new else self.writer_start, now())
+        self.began = self.stamp()
+        require(self.began < self.right)
+        return dict(new=new, generation=generation, until=self.bound,
+                    retire=rotate_after(index, self.plan.count//3))
+
+    def record(self, peer, state):
+        require(self.live() and self.stamp() < self.right)
+        require(q.inspect_journal(self.writer, state["checkpoint"]))
+        self.writer_start = state["started"]
+        require(now() < state["deadline"] and self.live())
+        self.mark("retirement" if state["fenced"] else "completion")
+        self.actors.complete(digest([peer.identities, state["checkpoint"]]), state["fenced"])
+        end = self.stamp()
+        index = len(self.rows)
+        row = Interval(index, self.sample, self.began, end, self.slot, len(peer.workers),
+                       peer.meter.decisions+int(peer.plan["new"]), state["fenced"],
+                       peer.identities, (1, 1, 1, 1, peer.meter.backlog))
+        margin = row.check(self.plan, index)
+        self.service.append(peer.meter.service)
+        self.rows.append(row)
+        self.measuring = False
+        self.times.append([self.sample, self.began, end])
+        print("Trial interval", index+1, "margin ms", margin, flush=True)
+
+    def finish(self):
+        require(self.actors.slot == 3 and len(self.rows) == self.plan.count)
+        wait_until(self.actors.origin+3*self.plan.window)
+        self.actual = self.stamp()
+        require(self.actual >= 60000 and not self.measuring)
+        self.mark("terminal")
+        self.closed = True
+        with ThreadPoolExecutor(max_workers=7) as readers:
+            self.memory, _ = capacity(readers.map(peak, self.names))
+
+    def supervise(self, pending):
+        while not pending.done():
+            if self.failed:
+                break
+            # Stop independently on a lost holder or a missed interval, even if
+            # the relay hangs inside a native operation.
+            if self.measuring and not self.live():
+                self.failed = True
+                break
+            stamp = now()
+            if stamp >= self.next_beat:
+                self.stop.beat(stamp+5000)
+                self.next_beat = stamp+1000
+            time.sleep(.02)
+        require(not self.failed)
+        return pending.result()
+
+    def run(self, heads, packages, payload, label):
+        self.heads = heads
+        head = heads[-1]
+        sites = q.sites
+        with q.fixed_uploads(head), ExitStack() as stack, sites.pool() as active, supervised_io(self.live):
+            send = sites.launcher.send
+            first = True
+
+            def witness(proc, value):
+                nonlocal first
+                if first:
+                    self.stop.observe(True)
+                    first = False
+                require(self.live())
+                return send(proc, value)
+
+            with patch.object(sites.launcher, "send", witness):
+                group, bindings = sites.install(active, label, packages, supervise=True)
+            self.names = live_sites(active, group)+[self.writer]
+            peer = Warm(group, bindings, stack, self)
+            self.mark("writer")
+            q.exercise(peer.test, payload, head, peer, self, self.writer)
+            require(self.closed)
+            self.verified = elapsed()
+        self.end = elapsed()
+        require(disposal(self.names, self.birth, now(), lambda name: not sites.launcher.listed(name)))
+
+
+def trial(source):
+    heads, packages, payload, candidate = q.day_inputs(source)
+    label = "ohh-015-"+uuid4().hex
+    writer = "ohh-015-writer-"+uuid4().hex
+    with Holders() as actors, q.Guardian() as stop:
+        control = Control(stop, actors, candidate, writer)
+        stop.arm(label, writer)
+        with ThreadPoolExecutor(max_workers=1) as runner:
+            pending = runner.submit(control.run, heads, packages, payload, label)
+            try:
+                control.supervise(pending)
+                stop.confirm()
+                require(stop.close())
+            except BaseException:
+                control.failed = True
+                print("Held at", control.current_stage, "after", len(control.rows),
+                      "complete intervals. Stage ms", elapsed()-control.stage_start, flush=True)
+                stop.trip()
+                raise
+    require(q.revisions() == heads and all(p.poll() == 0 for p in actors.children))
+    report = summary(control.plan, control.rows, control.actual, True, control.closed)
+    report.update(candidate=candidate, heads=heads, timing_ms=control.times,
+                  setup_ms=actors.origin-control.start, peak_bytes=control.memory,
+                  terminal_ms=control.verified-actors.origin-control.actual,
+                  removal_ms=elapsed()-control.verified, total_ms=elapsed()-control.start,
+                  service_ms=control.service, peak_backlog=1, refused=0)
+    return report
+
+
+if __name__ == "__main__":
+    try:
+        require(len(sys.argv) == 2)
+        print(json.dumps(trial(Path(sys.argv[1]).absolute()), sort_keys=True))
+    except Exception as exc:
+        import traceback
+        print(type(exc).__name__, [(Path(f.filename).name, f.lineno)
+                                  for f in traceback.extract_tb(exc.__traceback__)[-9:]])
+        raise SystemExit("Held. Zero credit. Verify cleanup.") from None
