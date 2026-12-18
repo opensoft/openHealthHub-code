@@ -78,8 +78,13 @@ class Writer(unittest.TestCase):
                     value["signatures"][role] = key.sign(self.domain + value["payload"].encode()).hex()
                 return value
 
-        self.api = Channel(self.work, self.binding, self.rig.authority, self.keys,
-                           enrollment=(inputs, proof, topology), decision=decision, decide=decide)
+        def channel():
+            return Channel(self.work, self.binding, self.rig.authority, self.keys,
+                           enrollment=(inputs, proof, topology), decision=decision, decide=decide,
+                           observe=getattr(self, "observer", None))
+
+        self.new_channel = channel
+        self.api = channel()
         self.addCleanup(self.dispose)
         self.api.open(initialize=True)
 
@@ -98,6 +103,13 @@ class Writer(unittest.TestCase):
             self.approval = None
         self.assertTrue(result["ok"], op)
         return result
+
+    def reject_signed(self, op, **data):
+        self.approval = dict(op=op, **data)
+        try:
+            self.deny(op, **data)
+        finally:
+            self.approval = None
 
     def deny(self, op, **data):
         self.assertFalse(self.call(op, **data)["ok"], op)
@@ -208,7 +220,7 @@ class Writer(unittest.TestCase):
         event.update(source_event_id=ident(), message_id=ident(), delivery_id=ident(),
                      change=dict(type="withdrawal", reason="withdrawn", targets=event["change"]["targets"]))
         withdrawal["sequence"] = 2
-        self.deny("history", item=withdrawal, prior=self.delivery)
+        self.reject_signed("history", item=withdrawal, prior=self.delivery)
 
     def test_final_effect_check_sees_pause_after_vote(self):
         self.start()
@@ -355,11 +367,11 @@ class Writer(unittest.TestCase):
 
     def test_disabled_and_no_shared_or_missing_votes(self):
         self.deny("admit", item=self.job)
-        self.deny("start", worker=self.keys["source"].public[12:].hex(), until=now()+40000)
+        self.reject_signed("start", worker=self.keys["source"].public[12:].hex(), until=now()+40000)
         for role in ("source", "destination", "approver", "operator", "observer", "worker"):
             with self.subTest(role=role):
                 self.api.omit = role
-                self.deny("start", worker=self.keys["worker"].public[12:].hex(), until=now()+40000)
+                self.reject_signed("start", worker=self.keys["worker"].public[12:].hex(), until=now()+40000)
                 self.assertEqual(self.api.state["generation"], 0)
         self.api.omit = None
         self.start()
@@ -374,7 +386,7 @@ class Writer(unittest.TestCase):
         self.restart()
         self.assertEqual(before["count"], self.api.state["count"])
         self.assertEqual(state["deadline"], self.api.state["deadline"])
-        self.deny("start", worker=self.keys["replacement"].public[12:].hex(), until=state["until"])
+        self.reject_signed("start", worker=self.keys["replacement"].public[12:].hex(), until=state["until"])
 
     def test_real_database_restart_and_rollback_refusal(self):
         self.start()
@@ -404,10 +416,10 @@ class Writer(unittest.TestCase):
         before = self.api.state
         self.ok("fence")
         self.deny("lease", delivery=self.delivery)
-        self.deny("start", worker=self.keys["worker"].public[12:].hex(), until=before["until"])
+        self.reject_signed("start", worker=self.keys["worker"].public[12:].hex(), until=before["until"])
         self.rotate()
         self.api.override = {"checkpoint": before["checkpoint"]}
-        self.deny("start", worker=self.api.worker.public[12:].hex(), until=before["until"])
+        self.reject_signed("start", worker=self.api.worker.public[12:].hex(), until=before["until"])
         self.api.override = {}
         self.restart()
         new = self.start(key="replacement")
@@ -463,7 +475,7 @@ class Writer(unittest.TestCase):
         self.ok("revoke")
         self.deny("vote", token=token, delivery=self.delivery)
         self.restart()
-        self.deny("resume")
+        self.reject_signed("resume")
         self.deny("admit", item=item(self.binding | {"link_id": ident()}))
 
     def test_retirement_survives_handoff(self):
@@ -473,7 +485,7 @@ class Writer(unittest.TestCase):
         self.deny("vote", token=token, delivery=self.delivery)
         self.ok("fence")
         self.rotate()
-        self.deny("start", worker=self.api.worker.public[12:].hex(), until=self.api.state["until"])
+        self.reject_signed("start", worker=self.api.worker.public[12:].hex(), until=self.api.state["until"])
 
     def test_wrong_origin_or_contract(self):
         self.start()
@@ -489,10 +501,10 @@ class Writer(unittest.TestCase):
         self.start()
         token = self.vote()
         self.deny("vote", token=token, delivery=self.delivery)
-        self.deny("settle", proof=receipt(self.job) | {"recipient_id": ident()}, token=token)
+        self.reject_signed("settle", proof=receipt(self.job) | {"recipient_id": ident()}, token=token)
         self.restart()
         self.deny("lease", delivery=self.delivery)
-        self.deny("settle", proof=receipt(self.job), token=token)
+        self.reject_signed("settle", proof=receipt(self.job), token=token)
         self.assertEqual(self.api.state["settled"], 0)
 
     def test_action_alone_cannot_settle_a_native_delivery(self):
@@ -541,13 +553,13 @@ class Writer(unittest.TestCase):
         token = self.lease()
         for attempt in (1, 2, 3):
             args = dict(delivery=self.delivery, token=token, absent=True)
-            self.deny("retry", **args)
+            self.reject_signed("retry", **args)
             time.sleep(30.1)
             if attempt == 3:
-                self.deny("retry", **args)
+                self.reject_signed("retry", **args)
                 break
             self.api.omit = "destination"
-            self.deny("retry", **args)
+            self.reject_signed("retry", **args)
             self.api.omit = None
             self.ok("retry", **args)
             self.deny("lease", delivery=self.delivery)
@@ -596,7 +608,7 @@ class Writer(unittest.TestCase):
         self.ok("unlink")
         self.deny("admit", item=withdrawal)
         self.deny("history", item=withdrawal, prior=self.delivery)
-        self.deny("history", item=withdrawal, prior=ident())
+        self.reject_signed("history", item=withdrawal, prior=ident())
         self.ok("history", item=withdrawal, prior=self.delivery)
         delivery = event["delivery_id"]
         token = self.ok("lease", delivery=delivery)["token"]

@@ -186,12 +186,13 @@ impl State {
                 self.pending.clear();
             }
             Start { worker, until } => {
-                if self.paused
-                    || self.retired
+                let next_window = self.generation != 0 && self.until != until;
+                if self.retired
                     || self.revoked
                     || until <= now
                     || until - now > 28_800_000
-                    || (self.generation != 0 && (!self.fenced || self.until != until))
+                    || (self.generation != 0 && !self.fenced)
+                    || (next_window && now < self.until)
                     || !boot.key_valid(&worker)
                     || boot.roots.values().any(|k| k == &worker)
                     || self
@@ -202,6 +203,9 @@ impl State {
                 {
                     return Ok(denied);
                 }
+                // Only a fresh signed start after expiry can change the
+                // window. A replacement cannot clear an existing pause.
+                self.paused |= next_window;
                 self.generation += 1;
                 self.worker = worker;
                 self.started = now;

@@ -18,7 +18,7 @@ class Decisions(unittest.TestCase):
             reviewer = self.independent if gate == "security" else self.primary
             self.evidence[gate] = dict(scope=self.scope, outcome="passed", reviewer=reviewer,
                                        proof=fresh(), skipped=0, findings=0, threads=0, gaps=0)
-        self.providers = {name: dict(scope=self.scope, outcome="passed", proof=fresh(),
+        self.providers = {name: dict(scope=self.scope, provider=name, outcome="passed", proof=fresh(),
                                      findings=0, required=False) for name in self.api.PROVIDERS}
 
     def report(self, site=None):
@@ -126,9 +126,11 @@ class Decisions(unittest.TestCase):
         self.assertFalse(result["installation_evidence"])
         self.assertFalse(result["activation_evidence"])
         site = {key: dict(scope=self.scope, proof=fresh()) for key in self.api.SITE}
+        site["installation"]["scope"] = self.api.site_scope(self.scope, site)
         self.assertTrue(self.report(site)["installation_evidence"])
         self.assertFalse(self.report(site)["activation_evidence"])
         site.update({key: dict(scope=self.scope, proof=fresh()) for key in self.api.ROUTE})
+        site["activation"]["scope"] = self.api.route_scope(self.scope, site)
         self.assertTrue(self.report(site)["activation_evidence"])
         for key in list(site):
             row = site.pop(key)

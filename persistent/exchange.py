@@ -35,6 +35,8 @@ def require(condition):
         raise ValueError("held")
 
 
+ACCEPTED = b"openHealthHub/persistent/accepted/v1\0"
+RECOVERY = b"openHealthHub/persistent/recovery/v1\0"
 WRITER = Path("/run/openhealthhub/persistent")
 ENROLL = b"openHealthHub/persistent/enrollment/v1\0"
 
@@ -109,6 +111,24 @@ def write_frame(fd, data, deadline):
         view = view[count:]
 
 
+def cold_copy():
+    """Take a physical copy of this stopped synthetic cluster in its private tmpfs."""
+    import probe
+    import shutil
+    import tempfile
+    source = probe.DATA
+    root = WRITER.parent
+    require(source == root / "pg" and source.resolve() == source)
+    probe.pg("stop")
+    try:
+        require(not any(p.is_symlink() for p in source.rglob("*")))
+        folder = Path(tempfile.mkdtemp(dir=root)) / "restored"
+        shutil.copytree(source, folder)
+        probe.DATA = folder
+    finally:
+        probe.pg("start")
+
+
 class Session:
     """Own one private pipe. A restart never creates a new installation."""
     domain = b"openHealthHub/persistent/writer/v1\0"
@@ -117,7 +137,8 @@ class Session:
     votes = ("source", "destination", "operator", "approver", "observer")
 
     def __init__(self, folder, binding, authority, signers, *, enrollment=None,
-                 decision=None, decide=None):
+                 decision=None, decide=None, observe=None):
+        self.observe = observe
         require(callable(decide) and decision not in {key.public for key in signers.values()})
         self.verify = lambda: verify_enrollment(enrollment, authority, binding, decision,
                                                 signers["installer"].sign)
@@ -136,6 +157,37 @@ class Session:
             binding=binding, scope=authority.scope, secret=list(secrets.token_bytes(32)),
             roots={role: signers[role].public[12:].hex() for role in (*self.votes, "fence")}
             | {"decision": decision[12:].hex()}))
+
+    def recovery_point(self):
+        """Custody input for this private same-boot rehearsal. Keep outside the backup."""
+        with self.lock:
+            require(self.process and self.state["paused"] and self.state["fenced"])
+            checkpoint = self.state["checkpoint"]
+            signer = self.signers["observer"]
+            self.authority.require("observe", checkpoint, signer.sign)
+            message = RECOVERY + checkpoint.encode() + self.boot
+            return checkpoint, self.boot, signer.sign(message)
+
+    def recover(self, point, witness):
+        """Require independently retained state before and after opening in pause."""
+        with self.lock:
+            require(self.process is self.state is None)
+            checkpoint, restored, proof = point
+            require(witness() == checkpoint)
+            observer = self.signers["observer"]
+            self.authority.require("observe", checkpoint, observer.sign)
+            require(seal.authentic(observer.public, proof, RECOVERY+checkpoint.encode()+restored))
+            expected = json.loads(self.boot)
+            expected["secret"] = json.loads(restored)["secret"]
+            require(canonical(expected) == restored)
+            self.boot = restored
+            try:
+                self.open()
+                require(self.state["paused"] and self.state["fenced"])
+                require(self.state["checkpoint"] == checkpoint == witness())
+            except Exception:
+                self.stop()
+                raise ValueError("held") from None
 
     def spawn(self, initialize):
         self.verify()
@@ -160,6 +212,8 @@ class Session:
         try:
             fresh = self.receive()
             require(self.state is None or self.state["checkpoint"] == fresh["checkpoint"])
+            if self.observe:
+                require(self.observe("opened", key=fresh["attestor"]) is True)
             self.state = fresh
         except (OSError, ValueError, KeyError):
             self.stop()
@@ -216,6 +270,9 @@ class Session:
             self.expires = request["expires"]
             write_frame(self.process.stdin.fileno(), canonical(frame) + b"\n", self.expires)
             self.state = self.receive()
+            if self.observe and op in ("read", "release", "lease", "retry", "vote"):
+                if self.state["ok"]:
+                    require(self.observe("accepted", proof=self.state["accepted"]) is True)
             return self.state
         except (OSError, ValueError):
             self.stop()

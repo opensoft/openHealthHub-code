@@ -62,7 +62,7 @@ class Qualification(unittest.TestCase):
         peer.relay.call.assert_called_once_with(peer.sites[0], "due", mid="message", attempt=1)
 
     def test_all_evidence_units_are_mandatory(self):
-        self.assertEqual(self.api["GROUPS"].get("evidence"), 30)
+        self.assertEqual(self.api["GROUPS"].get("evidence"), 32)
         with self.assertRaises(ValueError):
             self.api["check_result"]("evidence", [29, 0, 0, 0])
 
@@ -115,9 +115,9 @@ class Qualification(unittest.TestCase):
 
     def test_exact_results(self):
         check = self.api["check_result"]
-        check("fast", [28, 0, 0, 0])
-        for altered in ([15, 0, 0, 0], [29, 0, 0, 0], [28, 1, 0, 0],
-                        [28, 0, 1, 0], [28, 0, 0, 1], [28, False, 0, 0]):
+        check("fast", [34, 0, 0, 0])
+        for altered in ([15, 0, 0, 0], [35, 0, 0, 0], [34, 1, 0, 0],
+                        [34, 0, 1, 0], [34, 0, 0, 1], [34, False, 0, 0]):
             with self.assertRaises(ValueError):
                 check("fast", altered)
 
@@ -147,7 +147,7 @@ class Qualification(unittest.TestCase):
         check = self.api["check_cases"]
         cases = ["test_native_commit_and_fresh_review", "test_native_lost_reply",
                  "test_native_revoke_during_prepare", "test_native_recovered_reply",
-                 "test_native_explicit_retry"]
+                 "test_native_explicit_retry", "test_native_cold_restore"]
         check(cases)
         for invalid in (cases[:-1], cases + cases[:1], cases[:-1] + ["unverified"]):
             with self.assertRaises(ValueError):

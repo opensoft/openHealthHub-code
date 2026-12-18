@@ -23,8 +23,8 @@ from persistent.peer_case import Peers
 
 NATIVE = ("test_native_commit_and_fresh_review", "test_native_lost_reply",
           "test_native_revoke_during_prepare", "test_native_recovered_reply",
-          "test_native_explicit_retry")
-GROUPS = {"controls": 29, "evidence": 30, "fast": 28, "deadline": 1, "retry": 1}
+          "test_native_explicit_retry", "test_native_cold_restore")
+GROUPS = {"controls": 29, "evidence": 32, "fast": 34, "deadline": 1, "retry": 1}
 BRANCH = "015-persistent-deployment-profile"
 
 
@@ -211,6 +211,8 @@ def exercise(test, payload, head, peers=None):
                 successes(expected, result["successes"], result["exceptional"])
                 if test in NATIVE:
                     verify_completion(test, peers.completed)
+                    if peers.duration is not None:
+                        print("Observed cold recovery ms", peers.duration, flush=True)
                 break
             sites.require(peers is not None)
             sites.launcher.send(proc, peers.handle(**result))
@@ -246,7 +248,7 @@ def main(source):
         for run in runs:
             run.result()
     sites.require(build_release.revision() == head)
-    print("89 isolated checks and five installed drills verified")
+    print("97 isolated checks and six installed drills verified")
 
 
 if __name__ == "__main__":

@@ -55,7 +55,9 @@ def cleared(row, scope):
 def provider(row, name, scope, primary):
     if type(row) is not dict or not zero(row, "findings") or not digest(row.get("proof")):
         return False
-    fields = ("outcome", "proof", "required", "findings")
+    if row.get("provider") != name:
+        return False
+    fields = ("provider", "outcome", "proof", "required", "findings")
     if type(row.get("required")) is not bool:
         return False
     if row.get("outcome") == "passed":
@@ -72,6 +74,26 @@ def provider(row, name, scope, primary):
             and len({row["proof"], *(alt[k] for k in proofs)}) == 5)
 
 
+def boundary(scope, site, fields):
+    return sha256(json.dumps([scope, {k: site.get(k) for k in fields}],
+                             sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def site_scope(scope, site):
+    return boundary(scope, site, SITE[:-1])
+
+
+def route_scope(scope, site):
+    return boundary(scope, site, (*SITE, *ROUTE[1:]))
+
+
+def references(provider):
+    yield provider["proof"]
+    if "alternative" in provider:
+        for key in ("diagnostic", "retry", "coverage", "decision"):
+            yield provider["alternative"][key]
+
+
 def report(candidate, evidence, providers, site):
     scope = fingerprint(candidate)
     passed = {k: row for k, row in evidence.items() if k in REQUIRED and cleared(row, scope)}
@@ -82,15 +104,24 @@ def report(candidate, evidence, providers, site):
              and passed["security"]["reviewer"] != primary)
     synthetic = clean and passed.keys() >= set(SYNTHETIC)
     eligible = [name for name in PROVIDERS if provider(providers.get(name), name, scope, primary)]
-    hosted = (clean and passed.keys() >= set(HOSTED) and providers.keys() == set(PROVIDERS)
+    proofs = [row["proof"] for row in passed.values()]
+    for name in eligible:
+        proofs.extend(references(providers[name]))
+    hosted = (clean and len(proofs) == len(set(proofs))
+              and passed.keys() >= set(HOSTED) and providers.keys() == set(PROVIDERS)
               and len(eligible) == len(PROVIDERS))
     limited = [name for name in eligible if providers[name]["outcome"] != "passed"]
     qualified = local and synthetic and hosted
-    seen = {row["proof"] for row in passed.values()}
+    seen = set(proofs)
     gaps = []
     for name in (*SITE, *ROUTE):
         row = site.get(name)
-        if not exact(row, scope, "proof") or not digest(row["proof"]) or row["proof"] in seen:
+        expected = scope
+        if name == "installation":
+            expected = site_scope(scope, site)
+        if name == "activation":
+            expected = route_scope(scope, site)
+        if not exact(row, expected, "proof") or not digest(row["proof"]) or row["proof"] in seen:
             gaps.append(name)
         else:
             seen.add(row["proof"])

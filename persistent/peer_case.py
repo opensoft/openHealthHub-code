@@ -1,15 +1,20 @@
 """Disposable test relay. The native practice votes on its open transaction."""
 import json
 from installed import run as sites
-from persistent.exchange import Session, canonical, digest, now
+from distribution import seal
+from persistent.custody import DER, valid_key
+from persistent.exchange import ACCEPTED, Session, canonical, digest, now
 from persistent.synthetic import Signer
 
 
 class Peers:
     def __init__(self, processes, bindings, stack, test):
         self.test = test
+        self.saved = self.failed_at = self.duration = None
         self.interrupted = self.retry_grant = None
         self.lookup = self.retrying = False
+        self.retry_due = 0
+        self.read_vote = self.lease_vote = self.pending = self.attestor = None
         self.signer = Signer(stack)
         self.completed = self.voted = self.query = None
         self.attempted = self.finished = self.reviewed = False
@@ -24,6 +29,72 @@ class Peers:
         self.job = None
         self.before = [self.relay.handle(i, "ledger") for i in range(3)]
 
+    def opened(self, key):
+        attestor = DER + bytes.fromhex(key)
+        sites.require(valid_key(attestor) and not self.waiting and self.packet is None)
+        sites.require(self.attestor != attestor)
+        self.attestor = attestor
+        self.read_vote = self.lease_vote = self.pending = None
+        self.release_until = self.permit_until = 0
+        return True
+
+    def accepted(self, proof):
+        """Use one writer acknowledgement of this exact signed command."""
+        payload, self.pending = self.pending, None
+        sites.require(payload and seal.authentic(self.attestor, bytes.fromhex(proof),
+                                                ACCEPTED + payload.encode()))
+        frame = json.loads(payload)
+        cmd, deadline = frame["command"], frame["expires"]
+        sites.require(now() < deadline)
+        op = cmd["op"]
+        if op == "retry":
+            self.retrying = True
+            self.retry_due = now()+2000
+        elif op == "lease":
+            self.lease_vote = (cmd["delivery"], deadline)
+        elif op == "read":
+            self.read_vote = (cmd["delivery"], cmd["nonce"], deadline)
+        elif op == "vote":
+            self.voted = cmd["token"]
+            self.permit_until = min(now()+1000, deadline)
+        elif op == "release":
+            self.release_until = min(now()+1000, deadline)
+        else:
+            raise ValueError("unexpected proof")
+        return True
+
+    def consume_lease(self, event):
+        lease, self.lease_vote = self.lease_vote, None
+        sites.require(lease and lease[0] == event["delivery_id"] and now() < lease[1])
+
+    def checkpoint(self, state, nonce):
+        sites.require(self.test == "test_native_cold_restore" and self.reviewed and self.current())
+        sites.require(state["paused"] and state["fenced"] and state["reads"] == 1)
+        sites.require(state["jobs"] == state["settled"] == state["attempts"] == 1)
+        sites.require(self.query["request_id"] == nonce and self.saved is None)
+        self.saved = state, self.histories()
+        return True
+
+    def histories(self):
+        return digest([self.committed(), self.relay.handle(0, "ledger"),
+                       self.relay.call(self.sites[0], "observe", tasks=[self.job], held=[])])
+
+    def loss(self):
+        sites.require(self.saved is not None and self.failed_at is None)
+        self.failed_at = now()
+        return True
+
+    def witness(self):
+        sites.require(self.failed_at is not None and self.saved and self.current())
+        return self.saved[0]["checkpoint"]
+
+    def restored(self, state):
+        sites.require(self.test == "test_native_cold_restore" and self.failed_at is not None)
+        sites.require(self.current() and self.saved == (state, self.histories()))
+        self.duration = now()-self.failed_at
+        sites.require(0 < self.duration <= 3_600_000)
+        return True
+
     def recovered(self):
         sites.require(self.test == "test_native_recovered_reply")
         sites.require(self.lookup and self.finished and self.current())
@@ -32,6 +103,7 @@ class Peers:
     def interrupt(self, event, token):
         sites.require(self.test == "test_native_explicit_retry")
         sites.require(self.job["event"] == event and self.current() and not self.attempted)
+        self.consume_lease(event)
         self.attempted = True
         sites.require(self.relay.handle(0, "start", mid=event["message_id"]) is True)
         reply = self.relay.call(self.sites[1], "crash_receive", frame=self.relay.frames[0],
@@ -63,11 +135,11 @@ class Peers:
                 or self.retry_grant != cmd["token"] or not cmd["absent"]):
             return False
         self.retry_grant = None
-        self.retrying = self.current() and self.absent()
-        return self.retrying
+        return self.current() and self.absent()
 
     def decide(self, payload):
         """The observer holds a separate key. It can authorize only this drill."""
+        self.pending = None
         data = json.loads(payload)
         sites.require(canonical(data).decode() == payload)
         sites.require(data["challenge"] not in self.used and now() < data["expires"])
@@ -89,18 +161,18 @@ class Peers:
             sites.require(cmd["item"] == self.job and self.current())
         elif not self.permitted(cmd):
             return None
+        self.pending = payload
         return self.signer.sign(Session.domain + payload.encode()).hex()
 
     def permitted(self, cmd):
         op, event = cmd["op"], self.job["event"]
         match = cmd.get("delivery") == event["delivery_id"]
         if op == "lease":
-            return match and (not self.attempted or self.retrying) and self.current()
+            eligible = not self.attempted or (self.retrying and now() >= self.retry_due)
+            return match and eligible and self.lease_vote is None and self.current()
         if op == "retry" and match:
             return self.retry_vote(cmd)
         if op == "vote" and self.waiting and match and self.current():
-            self.voted = cmd["token"]
-            self.permit_until = now()+1100
             return True
         if op == "settle":
             return (self.finished and self.voted == cmd["token"] and self.current()
@@ -113,9 +185,8 @@ class Peers:
                             purpose=event["purpose"])
             if cmd == expected:
                 if op == "read":
-                    return self.packet is None
+                    return self.packet is None and self.read_vote is None
                 if self.packet and self.current_source():
-                    self.release_until = now()+1000
                     return True
         # This observer has no authority for resume or history.
         return False
@@ -152,8 +223,9 @@ class Peers:
 
     def prepare(self, event):
         sites.require(event == self.job["event"] and self.current())
+        self.consume_lease(event)
         if self.retrying:
-            sites.require(self.absent())
+            sites.require(now() >= self.retry_due and self.absent())
             self.retrying = False
             self.relay.frames[0] = self.relay.call(self.sites[0], "retry",
                                                    mid=event["message_id"], attempt=1)
@@ -183,6 +255,9 @@ class Peers:
 
     def read(self, event, nonce):
         sites.require(self.query["request_id"] == nonce and event == self.job["event"])
+        vote, self.read_vote = getattr(self, "read_vote", None), None
+        sites.require(vote and vote[:2] == (event["delivery_id"], nonce))
+        sites.require(self.packet is None and self.current() and now() < vote[2])
         result = self.relay.handle(0, "read", event=event, request_id=nonce)
         sites.require(result["request_id"] == nonce)
         self.packet = result["packet"]
@@ -243,7 +318,9 @@ class Peers:
         sites.require(self.relay.handle(2, "confirm", event=control) == "read_final_facts")
         sites.require(self.relay.handle(2, "finish", accepted=True) == 1)
         sites.require([self.relay.handle(i, "ledger") for i in (0, 1)] == after[:2])
-        sites.require(self.test in ("test_native_commit_and_fresh_review",
+        if self.test == "test_native_cold_restore":
+            sites.require(self.duration is not None)
+        sites.require(self.test in ("test_native_commit_and_fresh_review", "test_native_cold_restore",
                                     "test_native_recovered_reply", "test_native_explicit_retry"))
         sites.require((self.test == "test_native_recovered_reply") == self.lookup)
         sites.require((self.test == "test_native_explicit_retry") == bool(self.interrupted))
@@ -265,7 +342,10 @@ class Peers:
         return True
 
     def handle(self, operation, **fields):
-        actions = {"interrupt": self.interrupt, "authorize_retry": self.authorize_retry,
+        actions = {"loss": self.loss, "checkpoint": self.checkpoint,
+                   "restored": self.restored, "witness": self.witness,
+                   "opened": self.opened, "accepted": self.accepted,
+                   "interrupt": self.interrupt, "authorize_retry": self.authorize_retry,
                    "recovered": self.recovered, "current": self.current, "notification": self.notification,
                    "binding": lambda: self.bindings[0], "prepare": self.prepare,
                    "commit": self.commit, "read": self.read, "end": self.authorize_end,

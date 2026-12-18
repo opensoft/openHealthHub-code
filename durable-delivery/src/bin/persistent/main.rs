@@ -6,7 +6,7 @@ use journal::Journal;
 use openhealthhub_route_authorization::Binding;
 use ring::{
     rand::{SecureRandom, SystemRandom},
-    signature::{UnparsedPublicKey, ED25519},
+    signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -188,11 +188,16 @@ fn run() -> Result<()> {
         _ => return Err("mode".into()),
     };
     let mut journal = Journal::connect(&boot, init)?;
+    // The independent observer pins this process key when the pipe opens.
+    // A decision to sign a request is never evidence that it was accepted.
+    let material = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).map_err(|_| "entropy")?;
+    let attestor = Ed25519KeyPair::from_pkcs8(material.as_ref()).map_err(|_| "attestor")?;
     let mut outcome = json!({"ok":true});
     loop {
         let (state, checkpoint) = journal.read()?;
         let challenge = nonce()?;
         let mut reply = state.report();
+        reply["attestor"] = json!(hex(attestor.public_key().as_ref()));
         reply["challenge"] = json!(challenge);
         reply["checkpoint"] = json!(checkpoint);
         reply
@@ -209,14 +214,22 @@ fn run() -> Result<()> {
         require(current == checkpoint)?;
         let now = clock()?;
         outcome = json!({"ok":false});
+        let message = [
+            b"openHealthHub/persistent/accepted/v1\0".as_slice(),
+            env.payload.as_bytes(),
+        ]
+        .concat();
         if let Some(req) = boot.verify(env, &state, &challenge, &checkpoint, now) {
             let deadline = state.limit(&req.command, req.expires);
             let (changed, result) = state.apply(req.command, &boot, now, &checkpoint)?;
             if changed {
                 journal.commit(state, &checkpoint, deadline)?;
             }
-            if changed || clock()? < deadline {
+            if clock()? < deadline {
                 outcome = result;
+                if changed && outcome["ok"] == true {
+                    outcome["accepted"] = json!(hex(attestor.sign(&message).as_ref()));
+                }
             }
         }
     }

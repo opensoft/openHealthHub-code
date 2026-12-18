@@ -12,6 +12,8 @@ def rpc(operation, **fields):
 
 
 class Native(Writer):
+    observer = staticmethod(rpc)
+
     def decisions(self):
         def decide(message):
             self.assertTrue(message.startswith(self.exchange.Session.domain))
