@@ -1,0 +1,101 @@
+"""PD9 evidence reconciliation for trusted reviewers. No site operation or grant.
+
+The collector verifies signatures, reviewer independence and provider receipts
+before calling this reducer. Digest references identify that external evidence.
+A structurally complete report alone is never proof of its authenticity.
+"""
+from hashlib import sha256
+import json
+import re
+
+ARTIFACTS = ("binary", "configuration", "signer", "guide", "trust", "profile",
+             "distribution", "contracts", "dependencies", "mapping")
+REVISIONS = ("assembly", "spec", "code", "chart", "practice", "chart_spec", "practice_spec")
+SCENARIOS = tuple(f"PD{group}.{i}" for group, n in enumerate((3, 3, 4, 6, 3, 3, 3, 3, 3), 1)
+                  for i in range(1, n+1))
+LOCAL = ("inherited_1075", "strict", "assembly_gate", "build", "review", "security")
+SYNTHETIC = (*SCENARIOS, "installed", "controlled", "endurance", "retention", "recovery")
+HOSTED = ("spec_ci", "code_ci", "assembly_ci", "private_pins", "heads", "protections")
+REQUIRED = (*LOCAL, *SYNTHETIC, *HOSTED)
+PROVIDERS = ("SonarCloud", "Sourcery")
+SITE = ("site", "region", "target", "parties", "nominee", "custodians", "operations",
+        "policies", "reversal", "independent_review", "change_window", "installation")
+ROUTE = ("activation", "source_grant", "destination_grant", "publication", "link",
+         "consent", "stop", "route_window", "monitoring")
+COUNTS = ("skipped", "gaps", "findings", "threads")
+
+
+def digest(value, size=64):
+    return (type(value) is str and len(value) == size and value != "0"*size
+            and re.fullmatch("[0-9a-f]+", value) is not None)
+
+
+def fingerprint(candidate):
+    if (type(candidate) is not dict or candidate.keys() != {*ARTIFACTS, *REVISIONS}
+            or not all(digest(candidate[k]) for k in ARTIFACTS)
+            or not all(digest(candidate[k], 40) for k in REVISIONS)):
+        raise ValueError("incomplete candidate")
+    return sha256(json.dumps(candidate, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def zero(row, *keys):
+    return all(type(row.get(k)) is int and row[k] == 0 for k in keys)
+
+
+def exact(row, scope, *fields):
+    return type(row) is dict and row.keys() == {"scope", *fields} and row["scope"] == scope
+
+
+def cleared(row, scope):
+    return (exact(row, scope, "reviewer", "outcome", "proof", *COUNTS)
+            and digest(row["reviewer"]) and digest(row["proof"])
+            and row["outcome"] == "passed" and zero(row, *COUNTS))
+
+
+def provider(row, name, scope, primary):
+    if type(row) is not dict or not zero(row, "findings") or not digest(row.get("proof")):
+        return False
+    fields = ("outcome", "proof", "required", "findings")
+    if type(row.get("required")) is not bool:
+        return False
+    if row.get("outcome") == "passed":
+        return exact(row, scope, *fields)
+    if (row["required"] or row.get("outcome") not in ("cancelled", "skipped", "unavailable")
+            or not exact(row, scope, *fields, "alternative")):
+        return False
+    alt = row["alternative"]
+    proofs = ("diagnostic", "retry", "coverage", "decision")
+    return (exact(alt, scope, "provider", "reviewer", "outcome", "gaps", "findings", *proofs)
+            and alt["provider"] == name and alt["reviewer"] != primary and digest(alt["reviewer"])
+            and alt["outcome"] == "equivalent" and zero(alt, "gaps", "findings")
+            and all(digest(alt[k]) for k in proofs)
+            and len({row["proof"], *(alt[k] for k in proofs)}) == 5)
+
+
+def report(candidate, evidence, providers, site):
+    scope = fingerprint(candidate)
+    passed = {k: row for k, row in evidence.items() if k in REQUIRED and cleared(row, scope)}
+    primary = passed.get("review", {}).get("reviewer")
+    clean = (len({row["proof"] for row in passed.values()}) == len(passed)
+             and not evidence.keys() - set(REQUIRED))
+    local = (clean and passed.keys() >= set(LOCAL)
+             and passed["security"]["reviewer"] != primary)
+    synthetic = clean and passed.keys() >= set(SYNTHETIC)
+    eligible = [name for name in PROVIDERS if provider(providers.get(name), name, scope, primary)]
+    hosted = (clean and passed.keys() >= set(HOSTED) and providers.keys() == set(PROVIDERS)
+              and len(eligible) == len(PROVIDERS))
+    limited = [name for name in eligible if providers[name]["outcome"] != "passed"]
+    qualified = local and synthetic and hosted
+    seen = {row["proof"] for row in passed.values()}
+    gaps = []
+    for name in (*SITE, *ROUTE):
+        row = site.get(name)
+        if not exact(row, scope, "proof") or not digest(row["proof"]) or row["proof"] in seen:
+            gaps.append(name)
+        else:
+            seen.add(row["proof"])
+    installed = qualified and not set(SITE).intersection(gaps)
+    return dict(local=local, synthetic=synthetic, hosted=hosted, qualified=qualified,
+                limited=limited, site_gaps=gaps, installation_evidence=installed,
+                activation_evidence=installed and not gaps, authorized=False,
+                open_gates=sorted(set(REQUIRED)-passed.keys()))
