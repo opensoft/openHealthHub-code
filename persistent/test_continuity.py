@@ -53,36 +53,78 @@ class Continuity(unittest.TestCase):
         self.assertTrue(live.acknowledge(backup, proof))
         self.assertFalse(live.acknowledge(backup, proof))
 
+    def archive(self, extra=None):
+        buf = BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+            for name, data in (("PG_VERSION", b"15\n"), ("global", b""),
+                               ("global/pg_control", b"control")):
+                if extra == "missing" and name.endswith("/pg_control"):
+                    continue
+                member = tarfile.TarInfo(name)
+                member.size = len(data)
+                if not data:
+                    member.type = tarfile.DIRTYPE
+                archive.addfile(member, BytesIO(data))
+            if extra not in (None, "missing"):
+                member = tarfile.TarInfo(extra)
+                if extra == "link":
+                    member.type, member.linkname = tarfile.SYMTYPE, "../other"
+                archive.addfile(member)
+        return buf.getvalue()
+
     def test_cold_image_confined_to_virgin_target(self):
-        self.assertTrue(hasattr(self.api, "install_copy"))
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        archive = BytesIO()
-        with tarfile.open(fileobj=archive, mode="w:gz") as stream:
-            stream.addfile(tarfile.TarInfo("../other"))
-        raw = archive.getvalue()
+        target = root/"new"
+        raw = self.archive()
+        self.api.install_copy(target, raw, sha256(raw).hexdigest())
+        (target/"sentinel").write_bytes(b"keep")
         with self.assertRaises(ValueError):
-            self.api.install_copy(root/"new", raw, sha256(raw).hexdigest())
+            self.api.install_copy(target, raw, sha256(raw).hexdigest())
+        self.assertEqual((target/"sentinel").read_bytes(), b"keep")
+        raw = self.archive("../other")
+        with self.assertRaises(ValueError):
+            self.api.install_copy(root/"second", raw, sha256(raw).hexdigest())
         self.assertFalse((root/"other").exists())
-        with self.assertRaises(ValueError):
-            self.api.install_copy(root, raw, fresh())
+        self.assertFalse((root/"second").exists())
 
     def test_reject_corrupt_duplicate_links_and_missing_control(self):
-        self.assertTrue(hasattr(self.api, "install_copy"))
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        for i, mode in enumerate(("digest", "duplicate", "link", "missing")):
-            archive = BytesIO()
-            with tarfile.open(fileobj=archive, mode="w:gz") as stream:
-                item = tarfile.TarInfo("PG_VERSION")
-                if mode == "link":
-                    item.type, item.linkname = tarfile.SYMTYPE, "/tmp"
-                stream.addfile(item)
-                if mode == "duplicate":
-                    stream.addfile(item)
-            raw = archive.getvalue()
-            expected = fresh() if mode == "digest" else sha256(raw).hexdigest()
+        for i, mode in enumerate((None, "PG_VERSION", "link", "missing")):
+            raw = self.archive(mode)
+            expected = fresh() if mode is None else sha256(raw).hexdigest()
             with self.assertRaises(ValueError):
                 self.api.install_copy(root/str(i), raw, expected)
             self.assertFalse((root/str(i)).exists())
+
+    def test_interrupted_install_publishes_nothing_and_permits_clean_retry(self):
+        import shutil
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source = root / "src"
+        (source/"global").mkdir(parents=True)
+        (source/"PG_VERSION").write_bytes(b"15\n")
+        (source/"global/pg_control").write_bytes(b"control")
+        raw = self.api.cold_image(source)
+        digest = sha256(raw).hexdigest()
+        dest = root/"cluster"
+        real = shutil.copyfileobj
+        def interrupt(stream, out, *args, **kw):
+            if Path(out.name).name == "pg_control":
+                raise OSError()
+            return real(stream, out, *args, **kw)
+        with patch.object(shutil, "copyfileobj", side_effect=interrupt):
+            with self.assertRaises(ValueError):
+                self.api.install_copy(dest, raw, digest)
+        self.assertFalse(dest.exists())
+        self.assertEqual(list(root.iterdir()), [source])
+        self.api.install_copy(dest, raw, digest)
+        self.assertEqual((dest/"global/pg_control").read_bytes(), b"control")
+
+    def test_writer_crash_is_not_a_lock_refusal(self):
+        self.assertTrue(hasattr(self.api, "exclusive"))
+        for code, refused in ((-9, True), (1, False), (127, True), (True, True), (0, True)):
+            with self.assertRaises(ValueError):
+                self.api.exclusive(code, refused)
+        self.api.exclusive(1, True)
 
     def test_recovery_rejects_changed_or_replayed_transfer(self):
         self.assertTrue(hasattr(self.api, "Transfer"))

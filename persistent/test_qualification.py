@@ -256,6 +256,139 @@ class Qualification(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify({"paused": True, "fenced": True}, None)
 
+    def test_observer_cannot_report_healthy_from_only_a_marker(self):
+        from unittest.mock import Mock
+        cls = self.api["Failover"]
+        peer = object.__new__(cls)
+        peer.removed = True
+        peer.attestor = b"replacement"
+        peer.former = b"prior"
+        peer.saved = ({"checkpoint": "a"*64}, "peers")
+        peer.current = lambda: True
+        peer.histories = lambda: "peers"
+        peer.attest = Mock(return_value=True)
+        peer.inspect_journal = Mock(return_value=False)
+        self.assertFalse(peer.verified())
+        peer.inspect_journal.assert_called_once()
+
+    def test_stalled_writer_cannot_reuse_recovery_observation(self):
+        self.assertIn("observe_round", self.api)
+        verify = self.api["observe_round"]
+        challenge = "b"*64
+        check = dict(checkpoint="a"*64, paused=True, fenced=True, generation=2)
+        for change in ({"paused": False}, {"generation": True}, {"checkpoint": "c"*64}):
+            with self.assertRaises(ValueError):
+                verify(check, check | change, challenge, "d"*64)
+        with self.assertRaises(ValueError):
+            verify(check, check, challenge, challenge)
+
+    def test_indeterminate_or_later_state_blocks_cut_and_return(self):
+        self.assertIn("sealed_journal", self.api)
+        check = self.api["sealed_journal"]
+        for code, digest in ((1, "a"*64), (0, "b"*64), (0, "")):
+            self.assertFalse(check("a"*64, code, digest.encode()))
+        self.assertTrue(check("a"*64, 0, b"a"*64))
+
+    def test_stop_does_not_depend_on_participant_availability(self):
+        from contextlib import ExitStack
+        from persistent.exchange import Session, canonical, now
+        from persistent.synthetic import Signer
+        stack = self.enterContext(ExitStack())
+        peer = object.__new__(self.api["Failover"])
+        peer.roles = {r: Signer(stack) for r in ("operator", "fence", "source")}
+        peer.current = lambda: False
+        peer.point = None
+        for role, action in (("operator", "pause"), ("fence", "fence"), ("source", "start")):
+            request = Session.domain + canonical(dict(expires=now()+1000, command={"op": action}))
+            if role == "source":
+                with self.assertRaises(ValueError):
+                    peer.sign_role(role, request.hex())
+            else:
+                proof = peer.sign_role(role, request.hex())
+                self.assertEqual(len(bytes.fromhex(proof)), 64)
+
+    def test_emergency_role_survives_availability_loss(self):
+        from contextlib import ExitStack
+        from persistent.custody import ExternalStop
+        from persistent.synthetic import Signer, fresh
+        signer = Signer(self.enterContext(ExitStack()))
+        peer = object.__new__(self.api["Failover"])
+        peer.roles = {"fence": signer}
+        peer.current = lambda: False
+        peer.scope = fresh()
+        seen = []
+        def request(scope):
+            ability = ExternalStop(scope, signer.public, lambda: 2, 1, 3, lambda: seen.append(1))
+            ability.fence(lambda msg: bytes.fromhex(peer.sign_role("fence", msg.hex())))
+        request(peer.scope)
+        self.assertEqual(seen, [1])
+        with self.assertRaises(ValueError):
+            request(fresh())
+        self.assertEqual(seen, [1])
+
+    def test_ready_peer_does_not_approve_its_own_return(self):
+        peer = object.__new__(self.api["Failover"])
+        peer.duration, peer.approved, peer.grant = 100, False, None
+        peer.ready = lambda: True
+        with self.assertRaises(ValueError):
+            peer.handback()
+        self.assertFalse(peer.approved)
+
+    def test_external_handover_expiry_scope_and_replay(self):
+        from contextlib import ExitStack
+        from persistent.synthetic import Signer, fresh
+        from persistent.exchange import now
+        self.assertIn("Handover", self.api)
+        kind = self.api["Handover"]
+        stack = self.enterContext(ExitStack())
+        signer, other = Signer(stack), Signer(stack)
+        row = dict(scope=fresh(), checkpoint=fresh(), worker=fresh(),
+                   generation=2, path="persistent", origin=fresh())
+        for change in ({"generation": 3}, {"path": "direct"}, {"checkpoint": fresh()},
+                       {"worker": fresh()}, {"scope": fresh()}, {"origin": fresh()}):
+            grant = kind(signer.public, row, now()+9000)
+            proof = signer.sign(grant.request)
+            with self.assertRaises(ValueError):
+                grant.consume(row | change, proof)
+        for key, delta in ((other, 8000), (signer, -1)):
+            with self.assertRaises(ValueError):
+                grant = kind(signer.public, row, now()+delta)
+                grant.consume(row, key.sign(grant.request))
+        grant = kind(signer.public, row, now()+9000)
+        proof = signer.sign(grant.request)
+        self.assertTrue(grant.consume(row, proof))
+        with self.assertRaises(ValueError):
+            grant.consume(row, proof)
+
+    def test_fence_only_consumes_fresh_correct_signed_pair(self):
+        from contextlib import ExitStack
+        from persistent.synthetic import Signer, fresh
+        from persistent.exchange import ACCEPTED, now, canonical
+        stack = self.enterContext(ExitStack())
+        signer, other = Signer(stack), Signer(stack)
+        peer = object.__new__(self.api["Peers"])
+        peer.attestor, peer.used, peer.workers = signer.public, set(), ["one"]
+        peer.fence_generation = None
+        verify = self.api["verify_fence"]
+        def entry(op, key=signer, generation=1, age=1500, challenge=None):
+            until = now()+age
+            msg = canonical(dict(command=dict(op=op), challenge=challenge or fresh(),
+                                 generation=generation, expires=until, checkpoint=fresh()))
+            proof = key.sign(ACCEPTED+until.to_bytes(8, "big")+msg)
+            return [msg.decode(), proof.hex(), until]
+        ch = fresh()
+        pause = entry("pause", challenge=ch)
+        for bad in (entry("pause"), entry("fence", generation=True), entry("fence", generation=2),
+                    entry("fence", age=-1), entry("fence", other), entry("fence", challenge=ch)):
+            with self.assertRaises(ValueError):
+                verify([pause, bad], peer)
+            self.assertFalse(peer.used)
+            self.assertIsNone(peer.fence_generation)
+        pair = [pause, entry("fence")]
+        self.assertTrue(verify(pair, peer))
+        with self.assertRaises(ValueError):
+            verify(pair, peer)
+
     def test_each_installed_drill_required_once(self):
         check = self.api["check_cases"]
         cases = ["test_native_commit_and_fresh_review", "test_native_lost_reply",

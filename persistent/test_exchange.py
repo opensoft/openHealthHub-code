@@ -478,6 +478,19 @@ class Writer(unittest.TestCase):
         self.assertEqual(state["deadline"], self.api.state["deadline"])
         self.reject_signed("start", worker=self.keys["replacement"].public[12:].hex(), until=state["until"])
 
+    def test_sealed_checkpoint_excludes_a_newer_revocation(self):
+        recovery = module(self, "recovery")
+        self.start()
+        self.ok("pause")
+        self.ok("fence")
+        point = self.api.recovery_point()
+        self.restart()
+        self.ok("revoke")
+        self.assertNotEqual(self.api.state["checkpoint"], point[0])
+        self.assertTrue(hasattr(recovery, "sealed_journal"))
+        live = sql("SELECT encode(sha256(body),'hex') FROM public.persistent")
+        self.assertFalse(recovery.sealed_journal(point[0], 0, live.encode()))
+
     def test_real_database_restart_and_rollback_refusal(self):
         self.start()
         stale = (self.work / "witness").read_bytes()
