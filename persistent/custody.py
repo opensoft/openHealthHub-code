@@ -1,5 +1,5 @@
 """Fresh synthetic role checks. No route grants, token cache or sending capability."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import json
 import secrets
 import subprocess
@@ -75,12 +75,9 @@ class Credential:
         require(self.valid_from >= prior.valid_from and self.expires <= prior.expires)
         if self.generation == prior.generation:
             require(self.key == prior.key)
-            # Revocation survives an attempted reversal without disabling
-            # unrelated principals such as the independent fencing role.
-            return replace(self, revoked=prior.revoked or self.revoked)
-        require(self.generation == prior.generation + 1 and self.key != prior.key)
-        retired.add(prior.key)
-        return replace(self, revoked=prior.revoked or self.revoked)
+        else:
+            require(self.generation == prior.generation + 1 and self.key != prior.key)
+            retired.add(prior.key)
 
 
 def attested(read, root, challenge):
@@ -163,25 +160,33 @@ class Authority:
         self._readers = ((vault, vault_key), (issuer, issuer_key))
         self._reserved = set(roots)
         self._seen = {}
+        self._revoked = set()
         self._clock = BootClock(clock)
         self._lock = Lock()
 
+    def _roster(self, read, key, challenge):
+        rows = attested(read, key, challenge)
+        require(type(rows) is dict and rows.keys() == ROLES)
+        roster = {r: Credential.read(row, self.scope, r) for r, row in rows.items()}
+        # Either authenticated reader can stop a role. A later agreement or
+        # key rotation must never clear that denial in this trust context.
+        self._revoked.update(r for r, item in roster.items() if item.revoked)
+        return roster
+
     def _current(self, role):
         challenge = secrets.token_hex(32)
-        left, right = (attested(read, key, challenge) for read, key in self._readers)
-        require(type(left) is dict and left.keys() == ROLES)
-        require(seal.encode(left) == seal.encode(right))
-        roster = {r: Credential.read(row, self.scope, r) for r, row in left.items()}
+        roster, other = (self._roster(read, key, challenge) for read, key in self._readers)
+        require(roster == other)
         require(len({item.subject for item in roster.values()}) == len(ROLES))
         keys = {item.key for item in roster.values()}
         blocked = self._reserved.copy()
         for r, prior in self._seen.items():
-            roster[r] = roster[r].follows(prior, blocked)
+            roster[r].follows(prior, blocked)
         require(len(keys) == len(ROLES) and not blocked.intersection(keys))
         self._seen, self._reserved = roster, blocked
         current = roster[role]
         self._clock.check(current.valid_from, current.expires)
-        require(not current.revoked)
+        require(role not in self._revoked)
         return current
 
     def require(self, action, context, prove):
