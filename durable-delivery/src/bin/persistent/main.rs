@@ -14,6 +14,8 @@ use sha2::{Digest, Sha256};
 use state::{Command, State};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Read, Write};
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::net::{SocketAddr, UnixDatagram};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Keys = BTreeMap<String, String>;
@@ -192,6 +194,11 @@ fn run() -> Result<()> {
     // A decision to sign a request is never evidence that it was accepted.
     let material = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).map_err(|_| "entropy")?;
     let attestor = Ed25519KeyPair::from_pkcs8(material.as_ref()).map_err(|_| "attestor")?;
+    // A non-listening, never-read socket exposes the public key's owning
+    // process to the independent local observer for this writer's lifetime.
+    let name = format!("ohh15-{}", hex(attestor.public_key().as_ref()));
+    let address = SocketAddr::from_abstract_name(name.as_bytes())?;
+    let _marker = UnixDatagram::bind_addr(&address)?;
     let mut outcome = json!({"ok":true});
     loop {
         let (state, checkpoint) = journal.read()?;
@@ -214,11 +221,7 @@ fn run() -> Result<()> {
         require(current == checkpoint)?;
         let now = clock()?;
         outcome = json!({"ok":false});
-        let message = [
-            b"openHealthHub/persistent/accepted/v1\0".as_slice(),
-            env.payload.as_bytes(),
-        ]
-        .concat();
+        let payload = env.payload.clone();
         if let Some(req) = boot.verify(env, &state, &challenge, &checkpoint, now) {
             let deadline = state.limit(&req.command, req.expires);
             let (changed, result) = state.apply(req.command, &boot, now, &checkpoint)?;
@@ -228,6 +231,17 @@ fn run() -> Result<()> {
             if clock()? < deadline {
                 outcome = result;
                 if changed && outcome["ok"] == true {
+                    let until = outcome["expires"]
+                        .as_u64()
+                        .unwrap_or(deadline)
+                        .min(deadline);
+                    let message = [
+                        b"openHealthHub/persistent/accepted/v1\0".as_slice(),
+                        &until.to_be_bytes(),
+                        payload.as_bytes(),
+                    ]
+                    .concat();
+                    outcome["accepted_until"] = json!(until);
                     outcome["accepted"] = json!(hex(attestor.sign(&message).as_ref()));
                 }
             }

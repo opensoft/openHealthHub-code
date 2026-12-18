@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
+from io import BytesIO
 from uuid import uuid4
 
 HERE = Path(__file__).resolve().parent
@@ -24,7 +26,7 @@ from persistent.peer_case import Peers
 NATIVE = ("test_native_commit_and_fresh_review", "test_native_lost_reply",
           "test_native_revoke_during_prepare", "test_native_recovered_reply",
           "test_native_explicit_retry", "test_native_cold_restore")
-GROUPS = {"controls": 29, "evidence": 38, "fast": 37, "stop": 1, "deadline": 1, "retry": 1}
+GROUPS = {"controls": 29, "evidence": 39, "fast": 39, "stop": 1, "deadline": 1, "retry": 1}
 BRANCH = "015-persistent-deployment-profile"
 
 
@@ -188,8 +190,50 @@ def preflight(head):
         sites.require(result.returncode == (137 if abandon else 0) and result.stdout == b"ready\n")
 
 
+def owns_marker(target, expected, key):
+    """Check the exact executable and its live, unambiguous kernel-owned marker.
+
+    Run through the host's private container control channel. The worker pipe
+    is not accepted as evidence of launch. The marker contains only a public key.
+    """
+    check = """
+from pathlib import Path
+from hashlib import sha256
+import os, sys
+expected, key = sys.argv[1:]
+markers = {}
+for line in Path("/proc/net/unix").read_text().splitlines():
+    fields = line.split()
+    if len(fields) == 8 and fields[7].startswith("@ohh15-"):
+        markers["socket:["+fields[6]+"]"] = fields[7]
+owners = []
+for proc in Path("/proc").iterdir():
+    if not proc.name.isdecimal():
+        continue
+    try:
+        binary = proc / "exe"
+        if os.readlink(binary) != "/run/openhealthhub/persistent":
+            continue
+        if sha256(binary.read_bytes()).hexdigest() != expected:
+            sys.exit(1)
+        owned = [os.readlink(p) for p in (proc/"fd").iterdir()]
+        owners.append([markers[fd] for fd in owned if fd in markers])
+    except FileNotFoundError:
+        continue
+if owners != [["@ohh15-"+key]]:
+    sys.exit(1)
+"""
+    result = subprocess.run(["docker", "exec", target, "python3", "-IB", "-c", check,
+                             expected, key], capture_output=True, timeout=6)
+    return result.returncode == 0 and not result.stdout and not result.stderr
+
+
 def exercise(test, payload, head, peers=None):
     name = "ohh-015-writer-" + uuid4().hex
+    if peers is not None:
+        with tarfile.open(fileobj=BytesIO(payload), mode="r:") as archive:
+            binary = sha256(archive.extractfile("persistent").read()).hexdigest()
+        peers.attest = lambda key: owns_marker(name, binary, key)
     expected = expected_ids(head, test)
     script = target_code(head) + target_program(head)
     script += f"\nexercise({test!r},{len(payload)},{sha256(payload).hexdigest()!r})"
@@ -249,7 +293,7 @@ def main(source):
         for run in runs:
             run.result()
     sites.require(build_release.revision() == head)
-    print("107 isolated checks and six installed drills verified")
+    print("110 isolated checks and six installed drills verified")
 
 
 if __name__ == "__main__":

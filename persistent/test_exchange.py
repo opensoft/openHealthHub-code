@@ -359,7 +359,7 @@ class Writer(unittest.TestCase):
         result = self.ok("lease", delivery=self.delivery)
         public = DER + bytes.fromhex(result["attestor"])
         proof = bytes.fromhex(result["accepted"])
-        message = self.exchange.ACCEPTED + requests[0]
+        message = self.exchange.ACCEPTED + result["accepted_until"].to_bytes(8, "big") + requests[0]
         self.assertTrue(seal.authentic(public, proof, message))
         self.assertFalse(seal.authentic(public, proof, message+b"x"))
         self.deny("lease", delivery=self.delivery)
@@ -541,7 +541,7 @@ class Writer(unittest.TestCase):
         self.ok("pause")
         self.deny("check")
         self.api.substitute = {"approver": self.keys["operator"]}
-        self.deny("resume")
+        self.reject_signed("resume")
         self.api.substitute = {}
         self.ok("resume")
         time.sleep(2.05)

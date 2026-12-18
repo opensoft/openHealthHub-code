@@ -15,6 +15,7 @@ class Peers:
         self.lookup = self.retrying = False
         self.retry_due = 0
         self.read_vote = self.lease_vote = self.pending = self.attestor = None
+        self.attest = lambda _: False
         self.signer = Signer(stack)
         self.completed = self.voted = self.query = None
         self.attempted = self.finished = self.reviewed = False
@@ -33,19 +34,21 @@ class Peers:
         attestor = DER + bytes.fromhex(key)
         sites.require(valid_key(attestor) and not self.waiting and self.packet is None)
         sites.require(self.attestor != attestor)
+        sites.require(self.attest(key) is True)
         self.attestor = attestor
         self.read_vote = self.lease_vote = self.pending = None
         self.release_until = self.permit_until = 0
         return True
 
-    def accepted(self, proof):
+    def accepted(self, proof, until):
         """Use one writer acknowledgement of this exact signed command."""
         payload, self.pending = self.pending, None
-        sites.require(payload and seal.authentic(self.attestor, bytes.fromhex(proof),
-                                                ACCEPTED + payload.encode()))
+        sites.require(payload and type(until) is int and 0 < until < 2**63)
+        message = ACCEPTED + until.to_bytes(8, "big") + payload.encode()
+        sites.require(seal.authentic(self.attestor, bytes.fromhex(proof), message))
         frame = json.loads(payload)
-        cmd, deadline = frame["command"], frame["expires"]
-        sites.require(now() < deadline)
+        cmd, deadline = frame["command"], until
+        sites.require(now() < deadline <= frame["expires"])
         op = cmd["op"]
         if op == "retry":
             self.retrying = True
@@ -66,6 +69,7 @@ class Peers:
     def consume_lease(self, event):
         lease, self.lease_vote = self.lease_vote, None
         sites.require(lease and lease[0] == event["delivery_id"] and now() < lease[1])
+        return lease[1]
 
     def checkpoint(self, state, nonce):
         sites.require(self.test == "test_native_cold_restore" and self.reviewed and self.current())
@@ -223,9 +227,9 @@ class Peers:
 
     def prepare(self, event):
         sites.require(event == self.job["event"] and self.current())
-        self.consume_lease(event)
+        deadline = self.consume_lease(event)
         if self.retrying:
-            sites.require(now() >= self.retry_due and self.absent())
+            sites.require(now() >= self.retry_due and self.absent() and now() < deadline)
             self.retrying = False
             self.relay.frames[0] = self.relay.call(self.sites[0], "retry",
                                                    mid=event["message_id"], attempt=1)

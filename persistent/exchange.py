@@ -203,13 +203,19 @@ class Session:
             expected = json.loads(self.boot)
             expected["secret"] = json.loads(restored)["secret"]
             require(canonical(expected) == restored)
+            previous = self.boot
             self.boot = restored
             try:
                 self.open()
                 require(self.state["paused"] and self.state["fenced"])
                 require(self.state["checkpoint"] == checkpoint == witness())
-            except Exception:
+            except BaseException as error:
+                # An unverified checkpoint must never become a normal restart.
+                self.boot = previous
+                self.state = None
                 self.stop()
+                if not isinstance(error, Exception):
+                    raise
                 raise ValueError("held") from None
 
     def spawn(self, initialize):
@@ -297,7 +303,8 @@ class Session:
             self.state = self.receive()
             if self.observe and op in ("read", "release", "lease", "retry", "vote"):
                 if self.state["ok"]:
-                    require(self.observe("accepted", proof=self.state["accepted"]) is True)
+                    require(self.observe("accepted", proof=self.state["accepted"],
+                                         until=self.state["accepted_until"]) is True)
             return self.state
         except (OSError, ValueError):
             self.stop()
