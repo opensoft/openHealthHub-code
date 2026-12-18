@@ -24,11 +24,12 @@ from persistent.peer_case import Peers
 NATIVE = ("test_native_commit_and_fresh_review", "test_native_lost_reply",
           "test_native_revoke_during_prepare", "test_native_recovered_reply",
           "test_native_explicit_retry", "test_native_cold_restore")
-GROUPS = {"controls": 29, "evidence": 32, "fast": 34, "deadline": 1, "retry": 1}
+GROUPS = {"controls": 29, "evidence": 38, "fast": 37, "stop": 1, "deadline": 1, "retry": 1}
 BRANCH = "015-persistent-deployment-profile"
 
 
-TIMED = {"test_real_deadline_cannot_be_renewed_by_restart": "deadline",
+TIMED = {"test_real_escalation_and_independent_stop": "stop",
+         "test_real_deadline_cannot_be_renewed_by_restart": "deadline",
          "test_explicit_absence_backoff_and_three_attempts": "retry"}
 
 
@@ -248,7 +249,7 @@ def main(source):
         for run in runs:
             run.result()
     sites.require(build_release.revision() == head)
-    print("97 isolated checks and six installed drills verified")
+    print("107 isolated checks and six installed drills verified")
 
 
 if __name__ == "__main__":

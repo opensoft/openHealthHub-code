@@ -63,7 +63,8 @@ def suite(group):
         return loader.loadTestsFromNames(["test_endurance", "test_readiness", "test_recovery"])
     if group == "controls":
         return loader.loadTestsFromNames(["test_profile", "test_custody"])
-    slow = {"test_real_deadline_cannot_be_renewed_by_restart": "deadline",
+    slow = {"test_real_escalation_and_independent_stop": "stop",
+            "test_real_deadline_cannot_be_renewed_by_restart": "deadline",
             "test_explicit_absence_backoff_and_three_attempts": "retry"}
     return unittest.TestSuite(test for test in loader.loadTestsFromTestCase(Writer)
                               if slow.get(test._testMethodName, "fast") == group)

@@ -212,6 +212,13 @@ class Authority:
         finally:
             self._lock.release()
 
+    def stop_identity(self):
+        require(self._lock.acquire(blocking=False))
+        try:
+            return self._current("fence")
+        finally:
+            self._lock.release()
+
     def recheck(self, actors):
         """A final joint observation prevents mixing different roster generations."""
         require(actors and self._lock.acquire(blocking=False))

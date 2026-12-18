@@ -29,6 +29,7 @@ fn publish(body: &[u8]) -> Result<()> {
 
 impl Journal {
     pub fn connect(boot: &Boot, init: bool) -> Result<Self> {
+        require(!Path::new("external-stop").try_exists()?)?;
         let mut db = Client::connect(
             "host=/tmp/source/socket user=nobody dbname=postgres connect_timeout=3",
             NoTls,
@@ -92,7 +93,8 @@ impl Journal {
             body.len() > 28
                 && fs::read_to_string("witness")? == hash
                 && !Path::new("pending").try_exists()?
-                && !Path::new("publishing").try_exists()?,
+                && !Path::new("publishing").try_exists()?
+                && !Path::new("external-stop").try_exists()?,
         )?;
         let iv = Nonce::try_assume_unique_for_key(&body[..12]).map_err(|_| "iv")?;
         let data = self
@@ -125,8 +127,10 @@ impl Journal {
         marker.sync_all()?;
         let directory = File::open(".")?;
         directory.sync_all()?;
+        require(!Path::new("external-stop").try_exists()?)?;
         tx.commit()?;
         publish(&body)?;
+        require(!Path::new("external-stop").try_exists()?)?;
         require(clock()? < deadline)?;
         fs::remove_file("publishing")?;
         directory.sync_all()?;

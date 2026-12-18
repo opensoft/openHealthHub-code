@@ -75,6 +75,13 @@ def stop(pause, fence, observe):
     return "fenced"
 
 
+def emergency(session, prove):
+    """Invoke only the independently provisioned stop capability."""
+    session.external_stop.fence(prove)
+    require(session.process is None and (session.folder / "external-stop").is_file())
+    return "fenced"
+
+
 class Drill:
     """Start at the first independent fault observation, before recovery work."""
     resumed = False

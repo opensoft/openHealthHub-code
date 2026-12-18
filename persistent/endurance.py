@@ -86,3 +86,98 @@ class Day:
         self.fenced = True
         return dict(intervals=self.intervals, attended=self.attended, refused=self.refusals,
                     **{"max_"+k: v for k, v in self.peaks.items()})
+
+class Watch:
+    """Verify separately supplied shift grants, presence and interval attestations.
+
+    The trusted caller must provision each holder independently. The observer
+    verifies human presence out of band before countersigning the attended
+    shift. Cryptographic possession alone cannot prove human attendance.
+    """
+    authorities = ("source", "destination", "approver", "observer")
+    roster = {*authorities, "operator0", "operator1", "operator2"}
+
+    def __init__(self, scope, keys, attended, fence):
+        from persistent.custody import valid_key
+        if not (token(scope) and number(attended) and attended < 3 and callable(fence)
+                and type(keys) is dict and keys.keys() == self.roster
+                and all(valid_key(k) for k in keys.values())
+                and len(set(keys.values())) == len(self.roster)):
+            raise ValueError("qualification held")
+        self.day = Day()
+        self.keys = keys.copy()
+        self.attended = attended
+        self.scope = scope
+        self.fence = fence
+        self.current = -1
+        self.closed = False
+
+    def halt(self):
+        self.day.fenced = True
+        if not self.closed:
+            self.closed = True
+            try:
+                self.fence(self.current)
+            except Exception:
+                raise ValueError("qualification held") from None
+
+    def verify(self, operation, provers, row=None):
+        from hashlib import sha256
+        import secrets
+        from distribution import seal
+        from persistent.custody import signed
+        try:
+            self.day.check(not self.closed)
+            start = self.day.tick()
+            slot = start//WINDOW
+            operator = f"operator{slot}"
+            self.day.check(slot < 3 and slot == self.current + int(operation == "open"))
+            if operation == "open" and self.current >= 0:
+                self.day.check(self.fence(self.current) is True)
+            if row is not None:
+                self.day.check(type(row) is dict and row.keys() == METRICS | {"fenced", "removed"})
+                self.day.check(all(number(row[key]) for key in METRICS))
+                self.day.check(row["removed"] is row["fenced"] is True)
+            body = seal.encode(dict(scope=self.scope, start=self.day.origin, role=operator,
+                                    operation=operation, window=slot, attended=slot == self.attended,
+                                    sample=self.day.pulses, interval=self.day.intervals,
+                                    deadline=self.day.origin+(slot+1)*WINDOW, row=row,
+                                    challenge=secrets.token_hex(32)))
+            for role in (*self.authorities, operator):
+                message = b"openHealthHub/persistent/window/v1\0" + role.encode() + b"\0" + body
+                signed(self.keys[role], provers[role](message), message)
+            self.day.check(self.day.tick()//PERIOD == start//PERIOD)
+            if operation == "open":
+                self.day.open(slot, sha256(self.keys[operator]).hexdigest(),
+                              attended=slot == self.attended)
+                self.current = slot
+            elif operation == "pulse":
+                self.day.pulse(True)
+            elif operation == "measure":
+                self.day.check(self.day.pulses > start//PERIOD)
+                self.day.record(self.day.intervals, row)
+            else:
+                self.day.check(False)
+        except Exception:
+            self.halt()
+            raise ValueError("qualification held") from None
+
+    def begin(self, provers):
+        self.verify("open", provers)
+
+    def pulse(self, provers):
+        self.verify("pulse", provers)
+
+    def measure(self, row, provers):
+        self.verify("measure", provers, row)
+
+    def finish(self):
+        try:
+            result = self.day.finish()
+            self.closed = True
+            if self.fence(self.current) is not True:
+                raise ValueError("qualification held")
+            return result
+        except Exception:
+            self.halt()
+            raise ValueError("qualification held") from None

@@ -15,7 +15,7 @@ import time
 
 from distribution import seal
 from persistent import profile
-from persistent.custody import valid_key
+from persistent.custody import ExternalStop, clock_ns, valid_key
 
 
 def canonical(data):
@@ -140,6 +140,7 @@ class Session:
                  decision=None, decide=None, observe=None):
         self.observe = observe
         require(callable(decide) and decision not in {key.public for key in signers.values()})
+        self.stopped = False
         self.verify = lambda: verify_enrollment(enrollment, authority, binding, decision,
                                                 signers["installer"].sign)
         self.verify()
@@ -150,6 +151,12 @@ class Session:
         self.folder = folder
         self.authority = authority
         self.signers = signers
+        # A synthetic stop-only capability is provisioned at enrollment.
+        # It can outlast delivery and needs neither Frappe nor a live issuer.
+        fence = authority.stop_identity()
+        require(signers["fence"].public == fence.key)
+        self.external_stop = ExternalStop(authority.scope, fence.key, clock_ns,
+                                          fence.valid_from, fence.expires, self._terminate)
         self.worker = signers["worker"]
         self.process = None
         self.state = None
@@ -157,6 +164,22 @@ class Session:
             binding=binding, scope=authority.scope, secret=list(secrets.token_bytes(32)),
             roots={role: signers[role].public[12:].hex() for role in (*self.votes, "fence")}
             | {"decision": decision[12:].hex()}))
+
+    def _terminate(self):
+        # Do not wait on the RPC lock or ask an unresponsive writer to stop.
+        self.stopped = True
+        try:
+            with (self.folder / "external-stop").open("xb") as stream:
+                stream.write(b"hold")
+                stream.flush()
+                os.fsync(stream.fileno())
+            fd = os.open(self.folder, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            self.stop()
 
     def recovery_point(self):
         """Custody input for this private same-boot rehearsal. Keep outside the backup."""
@@ -190,6 +213,7 @@ class Session:
                 raise ValueError("held") from None
 
     def spawn(self, initialize):
+        require(not self.stopped and not os.path.lexists(self.folder / "external-stop"))
         self.verify()
         proc = subprocess.Popen(
             [WRITER, "init" if initialize else "open"],
@@ -211,6 +235,7 @@ class Session:
         self.process = self.spawn(initialize)
         try:
             fresh = self.receive()
+            require(not self.stopped and not os.path.lexists(self.folder / 'external-stop'))
             require(self.state is None or self.state["checkpoint"] == fresh["checkpoint"])
             if self.observe:
                 require(self.observe("opened", key=fresh["attestor"]) is True)
@@ -250,7 +275,7 @@ class Session:
         return {"payload": payload.decode(), "signatures": signatures}
 
     def permit(self, result):
-        if self.process is None or self.state is not result or not result["ok"]:
+        if self.stopped or self.process is None or self.state is not result or not result["ok"]:
             return False
         self.authority.recheck(self.actors)
         end = min(result.get("expires", self.expires), self.expires, result["deadline"])
