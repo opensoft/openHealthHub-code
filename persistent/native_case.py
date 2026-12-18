@@ -35,3 +35,34 @@ class Native(Writer):
         self.assertTrue(nonce)
         self.assertEqual(self.api.state["reads"], 1)
         self.assertTrue(rpc("compare", nonce=nonce))
+
+    def exercise_interruption(self, lost):
+        self.start()
+        job = rpc("notification")
+        self.ok("admit", item=job)
+        steps = []
+
+        def transport(operation, **fields):
+            steps.append(operation)
+            result = rpc(operation, **fields)
+            if operation == "prepare" and not lost:
+                self.ok("revoke")
+            if operation == "commit" and lost:
+                self.assertIs(result, True)
+                raise ConnectionError("reply lost")
+            return result
+
+        with self.assertRaises(ConnectionError if lost else ValueError):
+            self.exchange.deliver(self.api, job, transport)
+        self.assertEqual(steps, ["current", "prepare", "current", "commit"])
+        self.restart()
+        self.assertEqual(self.api.state["settled"], 0)
+        self.deny("lease", delivery=job["event"]["delivery_id"])
+        self.assertEqual(self.api.state["attempts"], 1)
+        self.assertTrue(rpc("held", lost=lost))
+
+    def test_native_lost_reply(self):
+        self.exercise_interruption(True)
+
+    def test_native_revoke_during_prepare(self):
+        self.exercise_interruption(False)
