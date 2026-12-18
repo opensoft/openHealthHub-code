@@ -239,6 +239,9 @@ def install_copy(directory, raw, digest):
                 require(total <= 128*1024*1024)
                 names.add(path)
             require(Path("postmaster.pid") not in names and Path("global/pg_control") in names)
+            for member in ("PG_VERSION", "global/pg_control"):
+                entry = archive.getmember(member)
+                require(entry.isfile() and entry.size > 0)
             require(archive.extractfile("PG_VERSION").read(8) == b"15\n")
             with tempfile.TemporaryDirectory(dir=directory.parent) as temp:
                 stage = Path(temp) / "cluster"

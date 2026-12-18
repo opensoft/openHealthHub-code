@@ -79,11 +79,16 @@ class Peers:
         elif op == "vote":
             self.voted = cmd["token"]
             self.permit_until = min(now()+1000, deadline)
+        elif op == "resume":
+            self.confirm_return(frame)
         elif op == "release":
             self.release_until = min(now()+1000, deadline)
         else:
             raise ValueError("unexpected proof")
         return True
+
+    def confirm_return(self, frame):
+        raise ValueError("return is unavailable")
 
     def consume_lease(self, event):
         lease, self.lease_vote = self.lease_vote, None

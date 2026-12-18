@@ -301,7 +301,7 @@ class Session:
             self.expires = request["expires"]
             write_frame(self.process.stdin.fileno(), canonical(frame) + b"\n", self.expires)
             self.state = self.receive()
-            if self.observe and op in ("read", "release", "lease", "retry", "vote"):
+            if self.observe and op in ("read", "release", "lease", "retry", "vote", "resume"):
                 if self.state["ok"]:
                     require(self.observe("accepted", proof=self.state["accepted"],
                                          until=self.state["accepted_until"]) is True)

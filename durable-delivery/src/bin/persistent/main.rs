@@ -200,6 +200,7 @@ fn run() -> Result<()> {
     let address = SocketAddr::from_abstract_name(name.as_bytes())?;
     let _marker = UnixDatagram::bind_addr(&address)?;
     let mut outcome = json!({"ok":true});
+    let mut request_hash = String::new();
     loop {
         let (state, checkpoint) = journal.read()?;
         let challenge = nonce()?;
@@ -207,6 +208,27 @@ fn run() -> Result<()> {
         reply["attestor"] = json!(hex(attestor.public_key().as_ref()));
         reply["challenge"] = json!(challenge);
         reply["checkpoint"] = json!(checkpoint);
+        // This is a signed observation of a freshly read journal. It carries
+        // no acceptance, no patient data and no authority to resume.
+        if !request_hash.is_empty() {
+            reply["observed_at"] = json!(clock()?);
+            reply["request_hash"] = json!(request_hash);
+            let mut status = json!({});
+            for name in [
+                "checkpoint",
+                "generation",
+                "paused",
+                "fenced",
+                "challenge",
+                "observed_at",
+                "request_hash",
+            ] {
+                status[name] = reply[name].clone();
+            }
+            let mut message = b"openHealthHub/persistent/status/v1\0".to_vec();
+            message.extend(serde_json::to_vec(&status)?);
+            reply["observation"] = json!(hex(attestor.sign(&message).as_ref()));
+        }
         reply
             .as_object_mut()
             .unwrap()
@@ -222,6 +244,7 @@ fn run() -> Result<()> {
         let now = clock()?;
         outcome = json!({"ok":false});
         let payload = env.payload.clone();
+        request_hash = digest(payload.as_bytes());
         if let Some(req) = boot.verify(env, &state, &challenge, &checkpoint, now) {
             let deadline = state.limit(&req.command, req.expires);
             let (changed, result) = state.apply(req.command, &boot, now, &checkpoint)?;

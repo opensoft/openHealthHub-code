@@ -23,18 +23,19 @@ import seal
 import service
 from installed import run as sites
 from persistent.peer_case import Peers, verify_fence
-from persistent.standby import Failover
+from persistent.standby import Failover, verify_status
 from persistent.recovery import Handover, observe_round, sealed_journal
 from persistent.exchange import now
 from persistent.synthetic import Signer
-from persistent.measurement import Measurement, Rehearsal, capacity, rehearse
+from persistent.measurement import (Measurement, Rehearsal, capacity, check_live, collect,
+                                    live_sites, rehearse, run_tasks, supervised_io)
 from persistent.endurance import PulseTrain, interval_row
 from persistent.retention import disposal
 
 NATIVE = ("test_native_commit_and_fresh_review", "test_native_lost_reply",
           "test_native_revoke_during_prepare", "test_native_recovered_reply",
           "test_native_explicit_retry", "test_native_cold_restore", "test_native_failover")
-GROUPS = {"controls": 29, "evidence": 46, "fast": 40, "stop": 1, "deadline": 1, "retry": 1}
+GROUPS = {"controls": 29, "evidence": 47, "fast": 41, "stop": 1, "deadline": 1, "retry": 1}
 BRANCH = "015-persistent-deployment-profile"
 
 
@@ -350,19 +351,25 @@ def exercise(test, payload, head, peers=None, meter=None):
     print(test, "passed", result["counts"][0], flush=True)
 
 
+def control_scope(head):
+    from persistent.exchange import controls, profile
+    return sha256(profile.inventory(head, controls())).hexdigest()
+
+
 def installed(test, payload, packages, head, live=None):
     birth = now()
     if live:
         sites.require(live() and test == "test_native_commit_and_fresh_review")
-    with fixed_uploads(head), ExitStack() as stack, sites.pool() as active:
+    with fixed_uploads(head), ExitStack() as stack, sites.pool() as active, supervised_io(live):
         group, bindings = sites.install(active, "ohh-015-" + uuid4().hex, packages, supervise=True)
         relay = Failover if test == "test_native_failover" else Peers
-        peer = relay(group, bindings, stack, test)
+        extra = (control_scope(head),) if relay is Failover else ()
+        peer = relay(group, bindings, stack, test, *extra)
         if relay is Failover:
             peer.reversal_authority = Signer(stack)
             exercise(test, payload, head, peer)
             sites.require(peer.removed and peer.completed is None)
-        meter = Measurement(active, birth, live) if live else None
+        meter = Measurement(live_sites(active, group), birth, live) if live else None
         exercise(test, payload, head, peer, meter)
         verify_completion(test, peer.completed)
     return meter.close() if meter else test
@@ -400,7 +407,7 @@ def main(source, *, rehearsal=False):
         for run in runs:
             run.result()
     sites.require(build_release.revision() == head)
-    print("118 isolated checks and seven installed drills verified")
+    print("120 isolated checks and seven installed drills verified")
 
 
 if __name__ == "__main__":

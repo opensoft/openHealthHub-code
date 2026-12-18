@@ -131,7 +131,10 @@ class Native(Writer):
             self.assertTrue(rpc("await_sample"))
             prior = self.api.state["challenge"]
             self.deny("check")
-            self.assertTrue(rpc("observe", state=self.snapshot(), prior=prior,
+            keys = ("checkpoint", "generation", "paused", "fenced", "challenge",
+                    "observed_at", "request_hash", "observation")
+            status = {k: self.api.state[k] for k in keys}
+            self.assertTrue(rpc("observe", state=self.snapshot(), status=status, prior=prior,
                                 challenge=self.api.state["challenge"]))
         self.assertTrue(rpc("restored", state=self.snapshot()))
         self.start()

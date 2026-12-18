@@ -62,7 +62,7 @@ class Qualification(unittest.TestCase):
         peer.relay.call.assert_called_once_with(peer.sites[0], "due", mid="message", attempt=1)
 
     def test_all_evidence_units_are_mandatory(self):
-        self.assertEqual(self.api["GROUPS"].get("evidence"), 46)
+        self.assertEqual(self.api["GROUPS"].get("evidence"), 47)
         with self.assertRaises(ValueError):
             self.api["check_result"]("evidence", [29, 0, 0, 0])
 
@@ -153,9 +153,9 @@ class Qualification(unittest.TestCase):
 
     def test_exact_results(self):
         check = self.api["check_result"]
-        check("fast", [40, 0, 0, 0])
-        for altered in ([15, 0, 0, 0], [39, 0, 0, 0], [40, 1, 0, 0],
-                        [40, 0, 1, 0], [40, 0, 0, 1], [40, False, 0, 0]):
+        check("fast", [41, 0, 0, 0])
+        for altered in ([15, 0, 0, 0], [39, 0, 0, 0], [41, 1, 0, 0],
+                        [41, 0, 1, 0], [41, 0, 0, 1], [41, False, 0, 0]):
             with self.assertRaises(ValueError):
                 check("fast", altered)
 
@@ -199,8 +199,9 @@ class Qualification(unittest.TestCase):
 
     def test_no_automatic_rollback_or_forged_turnover(self):
         self.assertIn("test_native_failover", self.api["NATIVE"])
-        peer = object.__new__(self.api["Peers"])
-        peer.completed = peer.saved = peer.failed_at = None
+        peer = object.__new__(self.api["Failover"])
+        peer.completed = peer.failed_at = peer.duration = peer.grant = None
+        peer.saved = ({"checkpoint": "a"*64}, "peers")
         peer.test = "test_native_failover"
         for operation in ("loss", "witness", "handback"):
             with self.assertRaises(ValueError):

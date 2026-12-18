@@ -1,6 +1,9 @@
 """Single-process qualification observer. Only the short rehearsal is exposed locally."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from hashlib import sha256
+import selectors
+from unittest.mock import patch
 import subprocess
 import time
 
@@ -80,13 +83,72 @@ class Rehearsal:
         self.watch.halt()
 
 
+def live_sites(active, group):
+    sites.require(len(group) == len(set(group)) == 6 and len(active) == 7)
+    names = []
+    for name, process in active.items():
+        if process in group:
+            sites.require(process.poll() is None)
+            names.append(name)
+        else:
+            sites.require(name.endswith("-approval") and process.poll() == 0)
+    sites.require(len(names) == 6)
+    return names
+
+
+def check_live(live):
+    sites.require(live() is True)
+
+
+@contextmanager
+def supervised_io(live):
+    if live is None:
+        yield
+        return
+
+    def wait(stream, event, deadline):
+        with selectors.DefaultSelector() as selector:
+            selector.register(stream, event)
+            while True:
+                check_live(live)
+                left = deadline-time.monotonic()
+                sites.require(left > 0)
+                if selector.select(min(.25, left)):
+                    check_live(live)
+                    return
+
+    with patch.object(sites.launcher, "wait", wait):
+        yield
+
+
+@contextmanager
+def run_tasks(guard):
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        try:
+            yield workers
+        finally:
+            guard.halt()
+
+
+def collect(pending, due):
+    try:
+        row = pending.result(timeout=max(0, due-elapsed())/1000)
+    except TimeoutError:
+        if not pending.done():
+            return None
+        row = pending.result()
+    sites.require(elapsed() < due)
+    return row
+
+
 def rehearse(task, guard):
     """Require two new cohorts, each within a real five-minute period, and no time credit."""
-    try:
+    with run_tasks(guard) as workers:
         guard.pulse()
         origin = guard.watch.day.origin
         clock = PulseTrain(origin)
         clock.sample(elapsed())
+
         def live():
             # A peer can arrive while the next authorization is being checked.
             # Never act during that gap. A lost pulse still invalidates the run.
@@ -98,29 +160,28 @@ def rehearse(task, guard):
             return False
 
         rows = []
-        with ThreadPoolExecutor(max_workers=1) as workers:
-            try:
-                for tick in range(2*SLOT//PERIOD):
-                    due = origin+tick*PERIOD
-                    if tick:
-                        time.sleep(max(0, (due-elapsed())/1000))
-                        guard.pulse()
-                        clock.sample(elapsed())
-                    if tick % (SLOT//PERIOD) == 0:
-                        sites.require(len(rows) == tick*PERIOD//SLOT)
-                        pending = workers.submit(task, live)
-                    if pending is not None and pending.done():
-                        row = pending.result()
+        pending = None
+        try:
+            for tick in range(2*SLOT//PERIOD):
+                due = origin+tick*PERIOD
+                if tick:
+                    time.sleep(max(0, (due-elapsed())/1000))
+                    guard.pulse()
+                    clock.sample(elapsed())
+                if tick % (SLOT//PERIOD) == 0:
+                    sites.require(len(rows) == tick*PERIOD//SLOT)
+                    pending = workers.submit(task, live)
+                if pending is not None:
+                    row = collect(pending, due+PERIOD)
+                    if row is not None:
                         guard.measure(row)
                         rows.append(row)
                         pending = None
-                sites.require(len(rows) == 2)
-                time.sleep(max(0, (origin+2*SLOT-elapsed())/1000))
-                duration = elapsed()-origin
-                sites.require(2*SLOT <= duration < 2*SLOT+PERIOD)
-                return dict(duration_ms=duration, samples=clock.samples, cohorts=rows,
-                            qualification_seconds=0)
-            finally:
-                clock.stop()
-    finally:
-        guard.halt()
+            sites.require(len(rows) == 2)
+            time.sleep(max(0, (origin+2*SLOT-elapsed())/1000))
+            duration = elapsed()-origin
+            sites.require(2*SLOT <= duration < 2*SLOT+PERIOD)
+            return dict(duration_ms=duration, samples=clock.samples, cohorts=rows,
+                        qualification_seconds=0)
+        finally:
+            clock.stop()
