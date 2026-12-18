@@ -326,5 +326,81 @@ class DayControl(unittest.TestCase):
             stop.assert_called_once()
 
 
+    def test_approval_and_running_population_must_be_seen_before_removal_credit(self):
+        from persistent.guardian import Targets
+        child = Targets()
+        with patch.object(child, "present", return_value=[]):
+            child.arm("ohh-015-"+"a"*32, "ohh-015-writer-"+"b"*32, "writer", "site")
+            with self.assertRaises(ValueError):
+                child.confirm()
+        self.assertTrue(hasattr(child, "observe"))
+
+    def test_participant_cannot_be_moved_silently_to_another_roster(self):
+        q, scope, keys, _ = self.fixture()
+        from persistent.synthetic import Signer
+        stack = self.enterContext(ExitStack())
+        first = q.plan(scope, 5000, 1, keys)
+        keys[2]["operator"] = Signer(stack).public
+        second = q.plan(scope, 5000, 1, keys)
+        with patch.object(q.secrets, "token_hex", return_value="a"*64):
+            msg = lambda p: q.Challenge(p, dict(slot=0, operation="open")).message("source")
+            self.assertNotEqual(msg(first), msg(second))
+
+    def test_rehearsal_keys_cannot_sign_day_challenges_or_attendance(self):
+        self.assertIn("check_day", self.runner)
+        from persistent import drill
+        q, scope, keys, _ = self.fixture()
+        schedule = q.plan(scope, 5000, 1, keys)
+        request = dict(slot=0, operation="open", tick=0, interval=0, row=None)
+        day = q.Challenge(schedule, request)
+        probe = drill.Probe(schedule, request)
+        self.assertRaises(ValueError, drill.permit, "operator", day.message("operator"), scope)
+        self.assertRaises(ValueError, drill.permit, "presence", probe.message("operator"), scope)
+        self.assertRaises(ValueError, drill.permit, "operator", probe.message("operator"), "f"*64)
+        self.assertTrue(drill.permit("operator", probe.message("operator"), scope))
+        self.assertRaises(ValueError, drill.Probe, schedule, request | {"slot":1})
+        self.assertRaises(ValueError, drill.Probe, schedule, request | {"tick":120})
+
+    def test_rehearsal_cannot_finish_as_a_day(self):
+        self.assertIn("check_day", self.runner)
+        from persistent import drill
+        q, scope, keys, _ = self.fixture()
+        check = drill.Drill(q.plan(scope, 5000, 1, keys), Mock(), Mock())
+        with self.assertRaises(ValueError):
+            check.finish()
+        self.assertFalse(check.finished)
+
+    def test_record_stays_inside_the_proven_interval_when_receipt_is_due(self):
+        q = self.module()
+        self.assertTrue(hasattr(q, "record_due"))
+        guard = Mock()
+        guard.day.origin = 1000
+        guard.day.intervals = 0
+        with patch.object(q, "elapsed", return_value=5999):
+            self.assertFalse(q.record_due(guard, 6000, ("row", "load")))
+            guard.measure.assert_not_called()
+        with patch.object(q, "elapsed", return_value=6500):
+            self.assertTrue(q.record_due(guard, 11000, ("row", "load")))
+            guard.measure.assert_called_once()
+        with patch.object(q, "elapsed", return_value=300999):
+            self.assertRaises(ValueError, q.record_due, guard, 301000, ("row", "load"))
+
+    def test_real_day_refuses_a_schedule_with_separate_clocks_at_start(self):
+        q, scope, keys, _ = self.fixture()
+        control = Mock()
+        with patch.object(q, "utc_ms", return_value=12000):
+            guard = q.Controller(q.plan(scope, 10000, 1, keys), control, Mock())
+            self.assertRaises(ValueError, guard.pulse)
+        control.exchange.assert_not_called()
+
+    def test_witnessed_counts_are_required_even_if_removal_is_reported(self):
+        q = self.module()
+        self.assertTrue(hasattr(q, "status"))
+        self.assertEqual(q.status(0,0,False), dict(readiness="paused", backlog=0, window=0))
+        self.assertEqual(q.status(1,1,True), dict(readiness="measuring", backlog=1, window=1))
+        self.assertRaises(ValueError, q.status, 3,0,False)
+        self.assertRaises(ValueError, q.status, 0,2,True)
+
+
 if __name__ == "__main__":
     unittest.main()
