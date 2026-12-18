@@ -6,7 +6,10 @@ from persistent.synthetic import Signer
 
 
 class Peers:
-    def __init__(self, processes, bindings, stack):
+    def __init__(self, processes, bindings, stack, test):
+        self.test = test
+        self.interrupted = self.retry_grant = None
+        self.lookup = self.retrying = False
         self.signer = Signer(stack)
         self.completed = self.voted = self.query = None
         self.attempted = self.finished = self.reviewed = False
@@ -20,6 +23,47 @@ class Peers:
         self.packet = None
         self.job = None
         self.before = [self.relay.handle(i, "ledger") for i in range(3)]
+
+    def recovered(self):
+        sites.require(self.test == "test_native_recovered_reply")
+        sites.require(self.lookup and self.finished and self.current())
+        return True
+
+    def interrupt(self, event, token):
+        sites.require(self.test == "test_native_explicit_retry")
+        sites.require(self.job["event"] == event and self.current() and not self.attempted)
+        self.attempted = True
+        sites.require(self.relay.handle(0, "start", mid=event["message_id"]) is True)
+        reply = self.relay.call(self.sites[1], "crash_receive", frame=self.relay.frames[0],
+                                event=event, boundary="before")
+        sites.require(reply == "stopped" and self.absent())
+        sites.require(self.relay.handle(0, "finish", accepted=False) == 0)
+        self.interrupted = token
+        return True
+
+    def absent(self):
+        return self.relay.call(self.sites[1], "absent", event=self.job["event"]) is True
+
+    def authorize_retry(self, event, token):
+        sites.require(self.test == "test_native_explicit_retry")
+        sites.require(token and self.interrupted == token and self.job["event"] == event)
+        sites.require(not self.retrying and self.current() and self.absent())
+        # Wait for the chart's native retry deadline independently of the
+        # writer lease and backoff. The fixture authorizes one attempt only.
+        from recovery.schedule import await_ready
+        mid = event["message_id"]
+        await_ready(lambda _: self.relay.call(self.sites[0], "due", mid=mid, attempt=1))
+        sites.require(self.current() and self.absent())
+        self.retry_grant = token
+        return True
+
+    def retry_vote(self, cmd):
+        if (self.test != "test_native_explicit_retry" or not self.retry_grant
+                or self.retry_grant != cmd["token"] or not cmd["absent"]):
+            return False
+        self.retry_grant = None
+        self.retrying = self.current() and self.absent()
+        return self.retrying
 
     def decide(self, payload):
         """The observer holds a separate key. It can authorize only this drill."""
@@ -50,7 +94,9 @@ class Peers:
         op, event = cmd["op"], self.job["event"]
         match = cmd.get("delivery") == event["delivery_id"]
         if op == "lease":
-            return match and not self.attempted and self.current()
+            return match and (not self.attempted or self.retrying) and self.current()
+        if op == "retry" and match:
+            return self.retry_vote(cmd)
         if op == "vote" and self.waiting and match and self.current():
             self.voted = cmd["token"]
             self.permit_until = now()+1100
@@ -70,7 +116,7 @@ class Peers:
                 if self.packet and self.current_source():
                     self.release_until = now()+1000
                     return True
-        # This observer has no authority for retries, resume or history.
+        # This observer has no authority for resume or history.
         return False
 
     def begin(self):
@@ -105,8 +151,16 @@ class Peers:
 
     def prepare(self, event):
         sites.require(event == self.job["event"] and self.current())
-        sites.require(self.relay.handle(0, "start", mid=event["message_id"]) is True)
-        sites.launcher.send(self.sites[1], {"action": "crash_receive", "boundary": "ordinary",
+        if self.retrying:
+            sites.require(self.absent())
+            self.retrying = False
+            self.relay.frames[0] = self.relay.call(self.sites[0], "retry",
+                                                   mid=event["message_id"], attempt=1)
+        else:
+            sites.require(not self.attempted)
+            sites.require(self.relay.handle(0, "start", mid=event["message_id"]) is True)
+        boundary = "after" if self.test == "test_native_recovered_reply" else "ordinary"
+        sites.launcher.send(self.sites[1], {"action": "crash_receive", "boundary": boundary,
                                            "frame": self.relay.frames[0], "event": event})
         sites.require(sites.receive(self.sites[1], 6) == {"vote": "effect"})
         self.waiting = self.attempted = True
@@ -120,7 +174,11 @@ class Peers:
             sites.require(now() < permit)
         self.waiting = False
         sites.launcher.send(self.sites[1], permit)
-        return sites.receive(self.sites[1], 6) == "committed"
+        reply = sites.receive(self.sites[1], 6)
+        if self.test == "test_native_recovered_reply":
+            self.lookup = reply == "recovered"
+            return self.lookup
+        return reply == "committed"
 
     def read(self, event, nonce):
         sites.require(self.query["request_id"] == nonce and event == self.job["event"])
@@ -184,7 +242,11 @@ class Peers:
         sites.require(self.relay.handle(2, "confirm", event=control) == "read_final_facts")
         sites.require(self.relay.handle(2, "finish", accepted=True) == 1)
         sites.require([self.relay.handle(i, "ledger") for i in (0, 1)] == after[:2])
-        self.completed = "test_native_commit_and_fresh_review"
+        sites.require(self.test in ("test_native_commit_and_fresh_review",
+                                    "test_native_recovered_reply", "test_native_explicit_retry"))
+        sites.require((self.test == "test_native_recovered_reply") == self.lookup)
+        sites.require((self.test == "test_native_explicit_retry") == bool(self.interrupted))
+        self.completed = self.test
         return True
 
     def held(self, lost):
@@ -202,7 +264,8 @@ class Peers:
         return True
 
     def handle(self, operation, **fields):
-        actions = {"current": self.current, "notification": self.notification,
+        actions = {"interrupt": self.interrupt, "authorize_retry": self.authorize_retry,
+                   "recovered": self.recovered, "current": self.current, "notification": self.notification,
                    "binding": lambda: self.bindings[0], "prepare": self.prepare,
                    "commit": self.commit, "read": self.read, "end": self.authorize_end,
                    "compare": self.compare, "held": self.held,
@@ -212,4 +275,6 @@ class Peers:
                    "final": lambda event, nonce: self.relay.handle(0, "current", event=event,
                                                                   request_id=nonce)}
         sites.require(type(operation) is str and operation in actions and self.completed is None)
+        if operation in ("interrupt", "authorize_retry"):
+            sites.require(self.test == "test_native_explicit_retry")
         return actions[operation](**fields)

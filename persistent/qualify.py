@@ -22,7 +22,8 @@ from installed import run as sites
 from persistent.peer_case import Peers
 
 NATIVE = ("test_native_commit_and_fresh_review", "test_native_lost_reply",
-          "test_native_revoke_during_prepare")
+          "test_native_revoke_during_prepare", "test_native_recovered_reply",
+          "test_native_explicit_retry")
 GROUPS = {"controls": 29, "fast": 28, "deadline": 1, "retry": 1}
 BRANCH = "015-persistent-deployment-profile"
 
@@ -214,7 +215,7 @@ def exercise(test, payload, head, peers=None):
 def installed(test, payload, packages, head):
     with fixed_uploads(head), ExitStack() as stack, sites.pool() as active:
         group, bindings = sites.install(active, "ohh-015-" + uuid4().hex, packages, supervise=True)
-        exercise(test, payload, head, Peers(group, bindings, stack))
+        exercise(test, payload, head, Peers(group, bindings, stack, test))
     return test
 
 
@@ -240,7 +241,7 @@ def main(source):
         for run in runs:
             run.result()
     sites.require(build_release.revision() == head)
-    print("59 isolated checks and three installed drills verified")
+    print("59 isolated checks and five installed drills verified")
 
 
 if __name__ == "__main__":
