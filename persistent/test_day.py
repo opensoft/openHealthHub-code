@@ -754,5 +754,88 @@ class DayControl(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.observed(5000)
 
+    def test_elapsed_credit_uses_raw_observation_and_never_accelerated_sender_time(self):
+        q = self.module()
+        values = {time.CLOCK_BOOTTIME: 201000, time.CLOCK_MONOTONIC_RAW: 198500}
+        with patch.object(time, "clock_gettime_ns", lambda clock: values[clock]*1000000):
+            self.assertEqual(q.elapsed(),198500)
+            self.assertTrue(hasattr(q,"ObservedDay"))
+            day = q.ObservedDay()
+            self.assertEqual(day.origin,198500)
+            values[time.CLOCK_BOOTTIME] += 5001
+            values[time.CLOCK_MONOTONIC_RAW] += 4920
+            self.assertEqual(day.tick(),4920)
+            self.assertEqual(day.pulses,0)
+
+    def test_boottime_deadlines_are_capped_without_transferring_clock_epochs(self):
+        q = self.module()
+        self.assertTrue(hasattr(q, "boot_limit"))
+        with patch.object(q, "elapsed", return_value=50000), patch.object(q, "boot", return_value=9654321):
+            self.assertEqual(q.boot_limit(49999), 0)
+            self.assertEqual(q.boot_limit(50000), 0)
+            self.assertEqual(q.boot_limit(53000), 9657321)
+            lease = q.Lease()
+            lease.renew(50000,55000,60000)
+            self.assertEqual(lease.writer_cutoff(),9659321)
+            with patch.object(q, "boot", return_value=9659321):
+                self.assertEqual(lease.writer_cutoff(),0)
+            lease.close()
+            self.assertEqual(lease.writer_cutoff(),0)
+
+    def test_wait_rechecks_early_timer_and_never_sleeps_through_clock_loss(self):
+        q = self.module()
+        self.assertTrue(hasattr(q, "wait_until"))
+        with patch.object(q,"elapsed",side_effect=[1000,5930,6000]), patch.object(q.time,"sleep") as sleep:
+            q.wait_until(6000)
+            self.assertEqual([c.args[0] for c in sleep.call_args_list],[5,0.07])
+        with patch.object(q,"elapsed",side_effect=[1000,999]), patch.object(q.time,"sleep"):
+            self.assertRaises(ValueError,q.wait_until,6000)
+
+    def test_suspend_and_utc_discontinuity_both_remain_fatal(self):
+        q = self.module()
+        self.assertTrue(hasattr(q, "suspend_gap"))
+        with patch.object(q, "suspend_gap",return_value=10000):
+            clock=q.Cadence(1000,1000)
+            clock.check(0,1000,1000)
+        with patch.object(q, "suspend_gap",return_value=10500):
+            self.assertRaises(ValueError,clock.check,1,6000,6000)
+        second=q.Cadence(1000,1000)
+        second.check(0,1000,1000)
+        self.assertRaises(ValueError,second.check,1,7200,6000)
+
+    def test_collect_uses_same_observation_as_the_day_schedule(self):
+        q = self.module()
+        from persistent import measurement
+        self.assertTrue(hasattr(q, "observed_result"))
+        future = Mock()
+        future.result.return_value = {"done":True}
+        with patch.object(q, "elapsed",return_value=1000), patch.object(measurement,"elapsed",return_value=90000):
+            self.assertEqual(q.observed_result(future,4500),{"done":True})
+            future.result.assert_called_once_with(timeout=3.5)
+
+    def test_measured_application_time_and_disposal_have_distinct_clocks(self):
+        q = self.module()
+        from persistent import measurement
+        cls = self.runner["Measurement"]
+        self.assertTrue(hasattr(cls,"observed"))
+        with patch.object(q,"elapsed",return_value=1500), patch.object(measurement,"elapsed",return_value=32000):
+            item = cls(list("abcdef"),31000,lambda:True,Mock(),1000)
+            self.assertEqual(item.observed(),1500)
+            self.assertEqual(item.birth,31000)
+            self.assertEqual(item.observed_birth,1000)
+            self.assertEqual(cls([],31000,lambda:True).observed(),32000)
+
+    def test_lease_cannot_extend_the_same_writer_permit_when_boot_runs_fast(self):
+        q = self.module()
+        self.assertTrue(hasattr(q.Lease, "writer_cutoff"))
+        lease = q.Lease()
+        with patch.object(q, "elapsed", return_value=1000), patch.object(q, "boot", return_value=50000):
+            lease.renew(1000,6000,10000)
+            self.assertEqual(lease.writer_cutoff(),55000)
+        with patch.object(q, "elapsed", return_value=5000), patch.object(q, "boot",return_value=54200):
+            self.assertEqual(lease.writer_cutoff(),55000)
+        with patch.object(q, "elapsed", return_value=5900), patch.object(q, "boot",return_value=55000):
+            self.assertFalse(lease.live())
+
 if __name__ == "__main__":
     unittest.main()
