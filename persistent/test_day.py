@@ -176,6 +176,142 @@ class DayControl(unittest.TestCase):
                 control.check(*args)
         self.assertTrue(control.check(names, 7000, True, True))
 
+    def test_unarmed_day_cannot_run_or_substitute_a_fixture(self):
+        self.assertIn("qualify_day", self.runner)
+        with self.assertRaises(ValueError):
+            self.runner["qualify_day"](None, None, None)
+        with self.assertRaises(ValueError):
+            self.runner["qualify_day"](None, Mock(), self.runner["Rehearsal"])
+
+    def test_separate_guardian_fences_on_lost_controller(self):
+        self.assertIn("Guardian", self.runner)
+        cls = self.runner["Guardian"]
+        with cls() as child:
+            self.assertNotEqual(child.process.pid, __import__("os").getpid())
+            self.assertTrue(child.quiet())
+            child.channel.close()
+            self.assertNotEqual(child.process.wait(timeout=8), 0)
+            with self.assertRaises(ValueError):
+                child.beat(500)
+
+    def test_guardian_never_stops_unregistered_or_mismatched_target(self):
+        self.assertIn("Guardian", self.runner)
+        from persistent.guardian import subject
+        tag = "ohh-015-writer-"+"f"*32
+        image = "sha256:"+"e"*64
+        row = dict(Id="d"*64, Name="/"+tag, Image=image, Config={"Labels":{"ohh.007":tag}},
+                   HostConfig={"AutoRemove":True, "NetworkMode":"none", "ReadonlyRootfs":True})
+        self.assertEqual(subject(tag, image, row), row["Id"])
+        for change in ({"Image":"different"}, {"Id":""}, {"Name":"/unrelated"},
+                       {"Config":{"Labels":{}}}, {"HostConfig":{"NetworkMode":"bridge"}}):
+            with self.assertRaises(ValueError):
+                subject(tag, image, row | change)
+
+    def test_each_grant_requires_fresh_scope_and_preapproved_public_roster(self):
+        q, scope, keys, _ = self.fixture()
+        self.assertTrue(hasattr(q, "Roster"))
+        with self.assertRaises(ValueError):
+            q.Roster(q.plan(scope, 5000, 1, keys), [])
+        self.assertIn("installation_scope", self.runner)
+        build = self.runner["installation_scope"]
+        args = ["a"*40, "b"*40, "c"*40, b"installed", "d"*64]
+        expected = build(*args)
+        for index, value in enumerate(["e"*40, "f"*40, "1"*40, b"changed", "2"*64]):
+            altered = args.copy()
+            altered[index] = value
+            self.assertNotEqual(build(*altered), expected)
+
+    def test_live_meter_uses_peer_acks_actual_decision_cost_and_authority(self):
+        cls = self.runner["Measurement"]
+        self.assertTrue(hasattr(cls, "before") and hasattr(cls, "after"))
+        live = Mock(return_value=True)
+        watch = cls(list("abcdef"), 0, live)
+        command = {"operation":"decide", "payload":json.dumps({"command":{"op":"admit"}})}
+        with patch("persistent.measurement.elapsed", side_effect=[100, 240]):
+            watch.before(command)
+            watch.after({"operation":"finish"}, True)
+        watch.after({"operation":"fenced","budget":{"count":6,"prior_counts":[1]}}, True)
+        self.assertEqual(watch.load.report()["service_ms"], 140)
+        self.assertEqual(watch.load.report()["peak_decisions"], 6)
+        live.return_value = False
+        with self.assertRaises(ValueError):
+            watch.before({"operation":"commit"})
+
+    def test_no_sender_can_claim_a_longer_window(self):
+        peer = object.__new__(self.runner["Peers"])
+        peer.test, peer.completed = "test_native_commit_and_fresh_review", None
+        peer.window_end, peer.workers = 10000, []
+        peer.used = set()
+        peer.current = lambda: True
+        peer.signer = Mock()
+        from persistent.exchange import canonical
+        self.assertTrue(hasattr(peer, "limit"))
+        with patch("persistent.peer_case.now", return_value=5000):
+            payload = canonical(dict(command=dict(op="start",worker="fresh",until=20000),
+                                     generation=0, challenge="challenge",expires=6000))
+            with self.assertRaises(ValueError):
+                peer.decide(payload.decode())
+        self.assertFalse(peer.workers)
+        peer.signer.sign.assert_not_called()
+
+    def test_measurements_cannot_cross_into_the_next_five_minute_slot(self):
+        q = self.module()
+        self.assertTrue(hasattr(q, "record_before"))
+        guard = Mock()
+        guard.day.intervals = 0
+        with patch.object(q, "elapsed", return_value=301000):
+            with self.assertRaises(ValueError):
+                q.record_before(guard, 301000, ({}, {}))
+        guard.measure.assert_not_called()
+
+    def test_each_process_requires_real_distinct_role_pipes_and_positive_closure(self):
+        q, scope, keys, holders = self.fixture()
+        self.assertTrue(hasattr(q, "Roster"))
+        streams, response = [], []
+        for window in keys:
+            clients, servers = {}, {}
+            for role in window:
+                a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                self.addCleanup(a.close)
+                self.addCleanup(b.close)
+                clients[role], servers[role] = a,b
+            streams.append(clients)
+            response.append(servers)
+        schedule = q.plan(scope, 5000, 1, keys)
+        duplicate = [s.copy() for s in streams]
+        duplicate[2]["source"] = streams[0]["source"]
+        with self.assertRaises(ValueError):
+            q.Roster(schedule, duplicate)
+        roster = q.Roster(schedule, streams)
+        check = q.Challenge(schedule, dict(slot=0, operation="open", tick=0))
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(roster.exchange, check, q.elapsed()+3500)
+            for role, server in response[0].items():
+                server.settimeout(2)
+                server.send(holders[0][role].sign(server.recv(8192)))
+            self.assertTrue(check.verify(future.result(timeout=4)))
+        roster.retire(0)
+        with self.assertRaises(ValueError):
+            roster.exchange(check, q.elapsed()+1000)
+
+    def test_stale_or_unproven_turnover_and_late_admission_are_held(self):
+        q = self.module()
+        self.assertTrue(hasattr(q, "Transition"))
+        with self.assertRaises(ValueError):
+            q.Transition().finish()
+        with self.assertRaises(ValueError):
+            q.Transition().observe(None)
+        from persistent.synthetic import Signer
+        stack = self.enterContext(ExitStack())
+        signer = Signer(stack)
+        check = q.Transition()
+        check.observe(signer)
+        with self.assertRaises(ValueError):
+            check.finish()
+        stack.close()
+        self.assertTrue(check.finish())
+
     def test_loss_of_supervisor_or_late_heartbeat_trips_once(self):
         q = self.module()
         for event in (None, 12001, 999):

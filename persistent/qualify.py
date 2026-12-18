@@ -27,6 +27,7 @@ from persistent.standby import Failover, verify_status
 from persistent.recovery import Handover, observe_round, sealed_journal
 from persistent.exchange import now
 from persistent.synthetic import Signer
+from persistent.qualification import full_day
 from persistent.measurement import (Measurement, Rehearsal, capacity, check_live, collect,
                                     live_sites, rehearse, run_tasks, supervised_io)
 from persistent.endurance import PulseTrain, interval_row
