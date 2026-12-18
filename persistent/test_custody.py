@@ -137,3 +137,62 @@ class Duties(unittest.TestCase):
         self.denied("deliver", "replacement")
         self.rig.change("worker", expires=300, subject=fresh())
         self.denied("deliver", "replacement")
+
+    def test_rotation_does_not_erase_revocation(self):
+        self.check("deliver")
+        self.rig.change("worker", revoked=True)
+        self.denied()
+        self.rig.change("worker", revoked=False, generation=2,
+                        key=self.signers["replacement"].public.hex())
+        self.denied("deliver", "replacement")
+
+    def test_stop_uses_separate_live_proof_when_custody_is_offline(self):
+        self.assertTrue(hasattr(self.rig.api, "ExternalStop"), "no independent stop path")
+        self.check("deliver")
+        stop_key = self.signers["fence"]
+        effects = []
+        stop = self.rig.api.ExternalStop(self.rig.scope, stop_key.public,
+                                         lambda: self.rig.now, 100, 300,
+                                         lambda: effects.append("fenced"))
+        def unavailable(_):
+            raise OSError("private-marker")
+        self.rig.issuer.signer.sign = unavailable
+        self.denied()
+        self.denied("fence", "fence")
+        saved = []
+        def respond(request):
+            signed = stop_key.sign(request)
+            saved.append(signed)
+            return signed
+        stop.fence(respond)
+        self.assertEqual(effects, ["fenced"])
+        for other in (lambda _: saved[0], self.signers["release"].sign,
+                      self.signers["operator"].sign, unavailable):
+            with self.assertRaisesRegex(ValueError, "^authority$"):
+                stop.fence(other)
+        self.rig.now = 300
+        with self.assertRaisesRegex(ValueError, "^authority$"):
+            stop.fence(respond)
+        self.assertEqual(effects, ["fenced"])
+        self.assertFalse(hasattr(stop, "resume"))
+
+    def test_stop_rechecks_deadline_after_signing(self):
+        self.assertTrue(hasattr(self.rig.api, "ExternalStop"), "no independent stop path")
+        key = self.signers["fence"]
+        stop = self.rig.api.ExternalStop(self.rig.scope, key.public, lambda: self.rig.now,
+                                         100, 300, lambda: self.fail("late stop authority"))
+        def slow(challenge):
+            self.rig.now = 300
+            return key.sign(challenge)
+        with self.assertRaisesRegex(ValueError, "^authority$"):
+            stop.fence(slow)
+        self.rig.now = 200
+        with self.assertRaisesRegex(ValueError, "^authority$"):
+            stop.fence(key.sign)
+
+    def test_observed_issuer_generation_cannot_reset_on_clock_jump(self):
+        self.check("deliver")
+        self.rig.now = 99
+        self.denied()
+        self.rig.now = 201
+        self.denied()

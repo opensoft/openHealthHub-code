@@ -130,3 +130,9 @@ class Intake(unittest.TestCase):
         rows = iter([self.observation, target()])
         with self.assertRaisesRegex(ValueError, "^target$"):
             self.start(observe=lambda: next(rows))
+
+    def test_guide_swap_while_installer_is_signing(self):
+        def substitute(request):
+            self.members["operator.md"] = b"unapproved instructions"
+            return self.signers["installer"].sign(request)
+        self.refuse(installer=substitute)
