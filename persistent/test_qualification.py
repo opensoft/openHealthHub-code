@@ -47,6 +47,25 @@ class Qualification(unittest.TestCase):
         self.assertFalse(peers.end(True))
         peers.relay.handle.assert_called_with(0, "status", visit=0, revision="a"*64)
 
+    def test_native_retry_wait_uses_inherited_schedule(self):
+        from unittest.mock import Mock
+        peer = object.__new__(self.api["Peers"])
+        peer.test = "test_native_explicit_retry"
+        peer.sites = [object()]
+        peer.interrupted = "original"
+        peer.job = dict(event=dict(message_id="message"))
+        peer.retrying = False
+        peer.current = peer.absent = lambda: True
+        peer.relay = Mock()
+        peer.relay.call.return_value = 0
+        self.assertTrue(peer.authorize_retry(peer.job["event"], "original"))
+        peer.relay.call.assert_called_once_with(peer.sites[0], "due", mid="message", attempt=1)
+
+    def test_all_evidence_units_are_mandatory(self):
+        self.assertEqual(self.api["GROUPS"].get("evidence"), 30)
+        with self.assertRaises(ValueError):
+            self.api["check_result"]("evidence", [29, 0, 0, 0])
+
     def test_exact_results(self):
         check = self.api["check_result"]
         check("fast", [28, 0, 0, 0])
