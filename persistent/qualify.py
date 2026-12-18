@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 import subprocess
 import sys
+import time
 import tarfile
 from io import BytesIO
 from uuid import uuid4
@@ -27,7 +28,8 @@ from persistent.standby import Failover, verify_status
 from persistent.recovery import Handover, observe_round, sealed_journal
 from persistent.exchange import now
 from persistent.synthetic import Signer
-from persistent.qualification import full_day
+from persistent.qualification import Plan, Roster, full_day, plan, utc_ms
+from persistent.guardian import Guardian
 from persistent.measurement import (Measurement, Rehearsal, capacity, check_live, collect,
                                     live_sites, rehearse, run_tasks, supervised_io)
 from persistent.endurance import PulseTrain, interval_row
@@ -303,8 +305,8 @@ if (root/"candidate.partial").read_bytes() != (root/"persistent").read_bytes()[:
     peer.outage.lost()
 
 
-def exercise(test, payload, head, peers=None, meter=None):
-    name = "ohh-015-writer-" + uuid4().hex
+def exercise(test, payload, head, peers=None, meter=None, name=None):
+    name = name or "ohh-015-writer-" + uuid4().hex
     if peers is not None:
         with tarfile.open(fileobj=BytesIO(payload), mode="r:") as archive:
             binary = sha256(archive.extractfile("persistent").read()).hexdigest()
@@ -344,8 +346,10 @@ def exercise(test, payload, head, peers=None, meter=None):
                 break
             sites.require(peers is not None)
             if meter:
-                sites.require(meter.live())
+                meter.before(result)
             reply = peers.handle(**result)
+            if meter:
+                meter.after(result, reply)
             if meter and result["operation"] == "compare":
                 meter.capture(peers, name)
             sites.launcher.send(proc, reply)
@@ -357,12 +361,17 @@ def control_scope(head):
     return sha256(profile.inventory(head, controls())).hexdigest()
 
 
-def installed(test, payload, packages, head, live=None):
+def installed(test, payload, packages, head, live=None, guard=None):
     birth = now()
+    label = "ohh-015-" + uuid4().hex
+    writer = "ohh-015-writer-" + uuid4().hex
+    if guard:
+        sites.require(live and live())
+        guard.stop.arm(label, writer)
     if live:
         sites.require(live() and test == "test_native_commit_and_fresh_review")
     with fixed_uploads(head), ExitStack() as stack, sites.pool() as active, supervised_io(live):
-        group, bindings = sites.install(active, "ohh-015-" + uuid4().hex, packages, supervise=True)
+        group, bindings = sites.install(active, label, packages, supervise=True)
         relay = Failover if test == "test_native_failover" else Peers
         extra = (control_scope(head),) if relay is Failover else ()
         peer = relay(group, bindings, stack, test, *extra)
@@ -371,9 +380,87 @@ def installed(test, payload, packages, head, live=None):
             exercise(test, payload, head, peer)
             sites.require(peer.removed and peer.completed is None)
         meter = Measurement(live_sites(active, group), birth, live) if live else None
-        exercise(test, payload, head, peer, meter)
+        if meter:
+            meter.transition.observe(peer.signer)
+        if guard:
+            peer.window_end = guard.lease.until
+        exercise(test, payload, head, peer, meter, writer)
         verify_completion(test, peer.completed)
-    return meter.close() if meter else test
+    if not meter:
+        return test
+    row = meter.close()
+    return (row, meter.load.report()) if guard else row
+
+
+def installation_scope(assembly, spec, code, payload, profile):
+    from persistent.exchange import canonical
+    return sha256(canonical(["openHealthHub/015/day/v1", assembly, spec, code,
+                             sha256(payload).hexdigest(), profile])).hexdigest()
+
+
+def revisions():
+    sites.require(Path.cwd().resolve() == CODE.parent)
+    heads = []
+    for root in (CODE.parent, CODE.parent / "spec", CODE):
+        def git(*args):
+            return subprocess.check_output(["git", "--no-optional-locks", "-C", root, *args],
+                                           text=True, timeout=5).strip()
+        sites.require(git("branch", "--show-current") == BRANCH)
+        sites.require(not git("status", "--porcelain", "--ignore-submodules=all"))
+        heads.append(git("rev-parse", "HEAD"))
+    return tuple(heads)
+
+
+def day_inputs(source):
+    heads = revisions()
+    head = heads[-1]
+    sites.require(build_release.revision() == head)
+    packages = sites.inputs(source)
+    preflight(head)
+    sites.verify_abandonment(sites.launcher, sites.WEB, sites.GATE)
+    binary = compile_writer(head)
+    sites.require(binary == compile_writer(head))
+    payload = package(head, binary)
+    scope = installation_scope(*heads, payload, control_scope(head))
+    sites.require(revisions() == heads)
+    return heads, packages, payload, scope
+
+
+def cohort(guard, heads, packages, payload):
+    lease = guard.lease
+
+    def live():
+        # A pulse in flight cannot authorize work. Await renewal on this lease only.
+        start = now()
+        while not lease.closed and now()-start < 750:
+            if lease.live():
+                return True
+            time.sleep(.01)
+        return False
+
+    sites.require(revisions() == heads and live())
+    return installed(NATIVE[0], payload, packages, heads[-1], live, guard)
+
+
+def qualify_day(source, schedule, streams):
+    """Entry for a trusted local coordinator supplying preconnected holder channels."""
+    from types import SimpleNamespace
+    sites.require(type(schedule) is Plan and type(streams) is list)
+    schedule = plan(schedule.scope, schedule.start, schedule.attended, schedule.keys)
+    roster = Roster(schedule, streams)
+    try:
+        heads, packages, payload, scope = day_inputs(source)
+        sites.require(scope == schedule.scope and utc_ms() < schedule.start)
+        while utc_ms() < schedule.start:
+            time.sleep(min(1, max(0, schedule.start-utc_ms())/1000))
+        sites.require(0 <= utc_ms()-schedule.start < 250)
+        with Guardian() as stop:
+            control = SimpleNamespace(link=roster, stop=stop)
+            report = full_day(lambda guard: cohort(guard, heads, packages, payload), schedule, control)
+        sites.require(revisions() == heads)
+        return report
+    finally:
+        roster.close()
 
 
 def main(source, *, rehearsal=False):

@@ -333,8 +333,65 @@ def full_day(task, schedule, control):
             if pending is not None:
                 report = collect(pending, due+PERIOD)
                 if report is not None:
-                    guard.measure(report)
+                    record_before(guard, due+PERIOD, report)
                     pending = None
         require(pending is None)
         time.sleep(max(0, (guard.day.origin+DAY-elapsed())/1000))
         return guard.finish()
+
+
+class Roster:
+    """Each pre-enrolled holder has an independent pipe, retired at shift closure."""
+    def __init__(self, schedule, streams):
+        import os
+        require(len(streams) == 3)
+        self.schedule = schedule
+        seen = set()
+        self.channels = []
+        for keys, pipes in zip(schedule.keys, streams, strict=True):
+            channel = Channels(keys, pipes)
+            for endpoint in channel.pipes:
+                inode = os.fstat(endpoint.fileno()).st_ino
+                require(inode not in seen)
+                seen.add(inode)
+            self.channels.append(channel)
+        self.slot = 0
+
+    def exchange(self, challenge, deadline):
+        require(self.slot < 3 and challenge.keys is self.schedule.keys[self.slot])
+        return self.channels[self.slot].exchange(challenge, deadline)
+
+    def retire(self, slot):
+        require(self.slot == slot < 3)
+        self.channels[slot].close()
+        self.slot += 1
+
+    def close(self):
+        for item in self.channels:
+            item.close()
+
+
+class Transition:
+    """Verify that the per-set decision signer cannot act after teardown."""
+    holder = None
+
+    def observe(self, holder):
+        require(self.holder is None and holder is not None and not holder.key.closed)
+        challenge = secrets.token_bytes(32)
+        signed(holder.public, holder.sign(challenge), challenge)
+        self.holder = holder
+
+    def finish(self):
+        require(self.holder is not None and self.holder.key.closed)
+        try:
+            self.holder.sign(b"retired")
+        except (OSError, ValueError, RuntimeError):
+            self.holder = None
+            return True
+        raise ValueError("old signer remains usable")
+
+
+def record_before(guard, deadline, report):
+    require(elapsed() < deadline)
+    guard.measure(report)
+    require(elapsed() < deadline)

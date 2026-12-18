@@ -3,6 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from hashlib import sha256
 import selectors
+import json
+from persistent.qualification import Load, Transition
 from unittest.mock import patch
 import subprocess
 import time
@@ -39,6 +41,23 @@ class Measurement:
         self.birth = birth
         self.live = live
         self.counts = self.peak = self.fenced = None
+        self.load = Load()
+        self.transition = Transition()
+
+    def before(self, request):
+        check_live(self.live)
+        if request["operation"] == "decide":
+            if json.loads(request["payload"])["command"]["op"] == "admit":
+                self.load.admit(elapsed())
+
+    def after(self, request, result):
+        op = request["operation"]
+        if op == "finish" and result is True:
+            self.load.commit(elapsed())
+        if op == "fenced" and result is True:
+            budget = request["budget"]
+            sites.require(budget.keys() == {"count", "prior_counts"})
+            self.load.fenced(budget["count"], budget["prior_counts"])
 
     def capture(self, peer, writer):
         sites.require(self.counts is None and self.live())
@@ -47,12 +66,15 @@ class Measurement:
         self.fenced = peer.fence_generation == len(peer.workers) == 2
         self.counts = peer.counts
         with ThreadPoolExecutor(max_workers=7) as readers:
-            self.peak, refused = capacity(readers.map(peak, self.names))
-        self.counts = dict(self.counts, refused=refused)
+            self.peak, _ = capacity(readers.map(peak, self.names))
+        application = self.load.report()
+        sites.require(self.counts["commits"] == application["commits"])
+        self.counts = dict(self.counts, refused=application["refused"])
         sites.require(self.live())
 
     def close(self):
         sites.require(self.live() and self.counts is not None and self.counts["backlog"] == 0)
+        sites.require(self.transition.finish())
         removed = {name: not sites.launcher.listed(name) for name in self.names}
         end = elapsed()
         closed = disposal(self.names, self.birth, end, removed.get)

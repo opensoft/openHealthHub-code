@@ -58,7 +58,11 @@ class Native(Writer):
             row = self.ok(action)
             receipts.append([self.api.last_payload, row["accepted"], row["accepted_until"]])
         self.assertTrue(self.api.state["paused"] and self.api.state["fenced"])
-        self.assertTrue(rpc("fenced", receipts=receipts))
+        budget = {key: self.api.state[key] for key in ("count", "prior_counts")}
+        # Fence stores this generation's count as the first history entry.
+        self.assertEqual(budget["prior_counts"][0], budget["count"])
+        budget["prior_counts"] = budget["prior_counts"][1:]
+        self.assertTrue(rpc("fenced", receipts=receipts, budget=budget))
 
     def test_native_failover(self):
         if not self.replacing:
@@ -157,7 +161,7 @@ class Native(Writer):
         self.assertTrue(rpc("compare", nonce=nonce))
 
     def test_native_commit_and_fresh_review(self):
-        self.start()
+        self.ok("start", worker=self.keys["worker"].public[12:].hex(), until=rpc("limit"))
         job = rpc("notification")
         self.ok("admit", item=job)
         self.ok("fence")

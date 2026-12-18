@@ -41,6 +41,7 @@ class Peers:
         self.used = set()
         self.workers = []
         self.fence_generation = None
+        self.window_end = None
         self.sites = processes
         self.bindings = bindings
         self.relay = sites.Handoff(processes)
@@ -167,6 +168,9 @@ class Peers:
         self.retry_grant = None
         return self.current() and self.absent()
 
+    def limit(self):
+        return min(now()+28_800_000, self.window_end) if self.window_end else now()+28_800_000
+
     def decide(self, payload):
         """The observer holds a separate key. It can authorize only this drill."""
         self.pending = None
@@ -182,7 +186,7 @@ class Peers:
             if self.workers:
                 sites.require(self.job and cmd["until"] == self.window)
             else:
-                sites.require(now() < cmd["until"] <= now()+28_800_000)
+                sites.require(now() < cmd["until"] <= self.limit())
                 self.window = cmd["until"]
             self.workers.append(cmd["worker"])
         elif not self.job or not self.workers or now() >= self.window:
@@ -381,7 +385,8 @@ class Peers:
 
     def handle(self, operation, **fields):
         actions = {"loss": self.loss, "checkpoint": self.checkpoint,
-                   "fenced": lambda receipts: verify_fence(receipts, self),
+                   "fenced": lambda receipts, budget: verify_fence(receipts, self),
+                   "limit": self.limit,
                    "restored": self.restored, "witness": self.witness,
                    "opened": self.opened, "accepted": self.accepted,
                    "interrupt": self.interrupt, "authorize_retry": self.authorize_retry,
