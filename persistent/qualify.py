@@ -39,7 +39,7 @@ NATIVE = ("test_native_commit_and_fresh_review", "test_native_lost_reply",
           "test_native_revoke_during_prepare", "test_native_recovered_reply",
           "test_native_explicit_retry", "test_native_cold_restore", "test_native_failover")
 INSTALLED = (*NATIVE, MEASURED, "test_native_trial")
-GROUPS = {"controls": 29, "evidence": 47, "fast": 41, "stop": 1, "deadline": 1, "retry": 1,
+GROUPS = {"controls": 34, "evidence": 47, "fast": 41, "stop": 1, "deadline": 1, "retry": 1,
           "trial_signer": 6}
 BRANCH = "015-persistent-deployment-profile"
 
@@ -73,7 +73,7 @@ def target_program(head):
 def expected_ids(head, group):
     if group in INSTALLED:
         return ["native_case.Native." + group]
-    sources = ("test_profile", "test_custody") if group == "controls" else ("test_exchange",)
+    sources = ("test_profile", "test_custody", "test_roster") if group == "controls" else ("test_exchange",)
     if group == "evidence":
         sources = ("test_readiness", "test_recovery", "test_endurance", "test_continuity")
     if group == "trial_signer":
@@ -156,7 +156,7 @@ def package(head, binary):
              "probe.py": build_release.read(head, "recovery/probe.py")}
     sources = ("synthetic.py", "profile.py", "custody.py", "operator.md", "exchange.py",
                "trial_signer.py", "test_trial_signer.py",
-               "test_profile.py", "test_custody.py", "test_exchange.py", "native_case.py",
+               "test_profile.py", "test_custody.py", "test_roster.py", "test_exchange.py", "native_case.py",
                "test_endurance.py", "test_recovery.py", "test_readiness.py", "test_continuity.py",
                "readiness.py", "endurance.py", "retention.py", "recovery.py")
     for name in ("distribution/seal.py", "durable-delivery/Cargo.lock", "operations/intake.py",

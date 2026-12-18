@@ -64,7 +64,7 @@ def suite(group):
     if group == "evidence":
         return loader.loadTestsFromNames(["test_endurance", "test_readiness", "test_recovery", "test_continuity"])
     if group == "controls":
-        return loader.loadTestsFromNames(["test_profile", "test_custody"])
+        return loader.loadTestsFromNames(["test_profile", "test_custody", "test_roster"])
     slow = {"test_real_escalation_and_independent_stop": "stop",
             "test_real_deadline_cannot_be_renewed_by_restart": "deadline",
             "test_explicit_absence_backoff_and_three_attempts": "retry"}
