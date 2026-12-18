@@ -389,6 +389,54 @@ class Qualification(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify(pair, peer)
 
+    def test_measurement_requires_live_tick_and_deadline(self):
+        self.assertIn("PulseTrain", self.api)
+        train = self.api["PulseTrain"](5000)
+        self.assertFalse(train.permits(5000))
+        train.sample(5000)
+        self.assertTrue(train.permits(9999))
+        self.assertFalse(train.permits(10000))
+        train.sample(10100)
+        self.assertFalse(train.permits(10099))
+        train.stop()
+        self.assertFalse(train.permits(10101))
+        with self.assertRaises(ValueError):
+            train.sample(15000)
+
+    def test_measured_cohort_requires_all_seven_absences(self):
+        self.assertIn("disposal", self.api)
+        close = self.api["disposal"]
+        names = ["site"+str(n) for n in range(6)] + ["writer"]
+        for bad in (names[:-1], names[:-1]+names[:1]):
+            with self.assertRaises(ValueError):
+                close(bad, 0, 1000, lambda _: True)
+        for end in (86400001, -1):
+            with self.assertRaises(ValueError):
+                close(names, 0, end, lambda _: True)
+        with self.assertRaises(ValueError):
+            close(names, 0, 1000, lambda tag: tag != "site2")
+        self.assertTrue(close(names, 0, 1000, lambda _: True))
+
+    def test_measured_set_needs_live_supplied_authority_before_work(self):
+        self.assertIn("rehearse", self.api)
+        from unittest.mock import Mock
+        guards = Mock()
+        guards.pulse.side_effect = ValueError("no grant")
+        task = Mock()
+        with self.assertRaises(ValueError):
+            self.api["rehearse"](task, guards)
+        guards.halt.assert_called_once()
+        task.assert_not_called()
+
+    def test_measurement_must_hold_on_observed_saturation(self):
+        self.assertIn("capacity", self.api)
+        check = self.api["capacity"]
+        self.assertEqual(check([(1024, 0, 0)]*7), (7168, 0))
+        for bad in ([(123, 0, 0)]*6, [(1024, 1, 0)]*7,
+                    [(1024, 0, 1)]*7, [(0, 0, 0)]*7):
+            with self.assertRaises(ValueError):
+                check(bad)
+
     def test_each_installed_drill_required_once(self):
         check = self.api["check_cases"]
         cases = ["test_native_commit_and_fresh_review", "test_native_lost_reply",
