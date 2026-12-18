@@ -177,6 +177,15 @@ class Lease:
     def live(self):
         return not self.closed and self.bounds[0] <= elapsed() < self.cutoff()
 
+    def before_request(self):
+        # Wait before taking a new job or read. Never wait here with a transaction open.
+        limit = elapsed()+PERIOD
+        while not self.closed and elapsed() < min(limit, self.until):
+            if self.live() and self.cutoff()-elapsed() >= 3800:
+                return
+            time.sleep(.01)
+        raise ValueError("no complete observation available")
+
     def close(self):
         self.closed = True
 

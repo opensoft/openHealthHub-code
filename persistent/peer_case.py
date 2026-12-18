@@ -69,6 +69,17 @@ class Peers:
         self.release_until = self.permit_until = 0
         return True
 
+    def observed(self, until):
+        # Verification can straddle a pulse. Require a live observation on this
+        # same lease. Never extend the writer's original signed deadline.
+        sites.require(now() < until)
+        deadline = self.cutoff(until)
+        if deadline <= now() < until and self.meter is not None:
+            sites.require(self.meter.live())
+            deadline = self.cutoff(until)
+        sites.require(now() < deadline <= until)
+        return deadline
+
     def accepted(self, proof, until):
         """Use one writer acknowledgement of this exact signed command."""
         payload, self.pending = self.pending, None
@@ -76,8 +87,8 @@ class Peers:
         message = ACCEPTED + until.to_bytes(8, "big") + payload.encode()
         sites.require(seal.authentic(self.attestor, bytes.fromhex(proof), message))
         frame = json.loads(payload)
-        cmd, deadline = frame["command"], self.cutoff(until)
-        sites.require(now() < deadline <= until <= frame["expires"])
+        sites.require(until <= frame["expires"])
+        cmd, deadline = frame["command"], self.observed(until)
         op = cmd["op"]
         if self.meter is not None:
             self.meter.accepted(op)

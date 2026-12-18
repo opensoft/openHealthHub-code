@@ -47,6 +47,9 @@ class Measurement:
 
     def before(self, request):
         check_live(self.live)
+        if self.guard and request["operation"] in ("notification", "begin"):
+            self.guard.lease.before_request()
+            check_live(self.live)
         if request["operation"] == "decide":
             if json.loads(request["payload"])["command"]["op"] == "admit":
                 return self.load.reserve(elapsed())
