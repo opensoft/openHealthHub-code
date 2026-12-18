@@ -36,6 +36,17 @@ class Qualification(unittest.TestCase):
         with patch.object(Path, "read_text", return_value="private-marker"):
             self.assertNotIn("private-marker", self.api["target_program"]("4359534"))
 
+    def test_relay_refuses_stale_practice_revision(self):
+        from unittest.mock import Mock
+        cls = self.api["Peers"]
+        peers = object.__new__(cls)
+        peers.packet = object()
+        peers.relay = Mock()
+        peers.relay.handle.side_effect = [
+            {"diagnosis_count": 1, "revision": "a"*64}, "hold_for_review"]
+        self.assertFalse(peers.end(True))
+        peers.relay.handle.assert_called_with(0, "status", visit=0, revision="a"*64)
+
     def test_exact_results(self):
         check = self.api["check_result"]
         check("fast", [17, 0, 0, 0])
