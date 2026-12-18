@@ -1,0 +1,88 @@
+"""Disposable test relay. The native practice votes on its open transaction."""
+from installed import run as sites
+
+
+class Peers:
+    def __init__(self, processes, bindings):
+        self.sites = processes
+        self.bindings = bindings
+        self.relay = sites.Handoff(processes)
+        self.waiting = False
+        self.packet = None
+        self.job = None
+        self.before = [self.relay.handle(i, "ledger") for i in range(3)]
+
+    def current(self):
+        if self.waiting:
+            # Practice is inside receive and waiting for a single answer on
+            # this same pipe. Its own authority was checked in that transaction.
+            return self.relay.call(self.sites[0], "authority", binding=self.bindings[0])
+        return sites.authority(self.sites, self.bindings, self.bindings[0])
+
+    def notification(self):
+        sites.require(self.current() and self.job is None)
+        event = self.bindings[0] | self.relay.handle(0, "sign", visit=0)
+        row, = self.relay.call(self.sites[0], "sweep")
+        self.job = dict(sequence=row["sequence"], event=self.bindings[0] | row["event"])
+        sites.require(self.job["event"] == event)
+        return self.job
+
+    def prepare(self, event):
+        sites.require(event == self.job["event"] and self.current())
+        sites.require(self.relay.handle(0, "start", mid=event["message_id"]) is True)
+        sites.launcher.send(self.sites[1], {"action": "crash_receive", "boundary": "ordinary",
+                                           "frame": self.relay.frames[0], "event": event})
+        sites.require(sites.receive(self.sites[1], 6) == {"vote": "effect"})
+        self.waiting = True
+        return True
+
+    def commit(self, permit):
+        sites.require(self.waiting)
+        self.waiting = False
+        sites.launcher.send(self.sites[1], permit)
+        return sites.receive(self.sites[1], 6) == "committed"
+
+    def read(self, event, nonce):
+        result = self.relay.handle(0, "read", event=event, request_id=nonce)
+        sites.require(result["request_id"] == nonce)
+        self.packet = result["packet"]
+        return True
+
+    def end(self, release):
+        packet, self.packet = self.packet, None
+        result = self.relay.handle(0, "end_review", packet=packet if release else None)
+        return release and result["diagnosis_count"] == 1
+
+    def compare(self, nonce):
+        source, practice = (self.relay.call(p, "observe", tasks=[self.job], held=[])
+                            for p in self.sites[:2])
+        sites.require(source["receipts"] == practice and len(practice) == 1)
+        sites.require(source["reads"] == [nonce])
+        after = [self.relay.handle(i, "ledger") for i in range(3)]
+        sites.require(after[1:] == self.before[1:])
+        for key in ("billing", "batches"):
+            sites.require(after[0][key] == self.before[0][key])
+        for key in ("accepted", "receipts", "deliveries", "events"):
+            sites.require(after[0][key] == self.before[0][key] + 1)
+        sites.require(after[0]["outbound"] == 0)
+        # Independently commit a different notification on the direct pair.
+        control = self.bindings[2] | self.relay.handle(2, "sign", visit=0)
+        sites.require(control["message_id"] != self.job["event"]["message_id"])
+        sites.require(self.relay.handle(2, "start", mid=control["message_id"]) is True)
+        sites.require(self.relay.handle(2, "deliver") is True)
+        sites.require(self.relay.handle(2, "confirm", event=control) == "read_final_facts")
+        sites.require(self.relay.handle(2, "finish", accepted=True) == 1)
+        sites.require([self.relay.handle(i, "ledger") for i in (0, 1)] == after[:2])
+        return True
+
+    def handle(self, operation, **fields):
+        actions = {"current": self.current, "notification": self.notification,
+                   "binding": lambda: self.bindings[0], "prepare": self.prepare,
+                   "commit": self.commit, "read": self.read, "end": self.end,
+                   "compare": self.compare,
+                   "begin": lambda: self.relay.handle(0, "begin_review", visit=0),
+                   "finish": lambda: self.relay.handle(0, "finish", accepted=True) == 1,
+                   "confirm": lambda event: self.relay.handle(0, "confirm", event=event),
+                   "final": lambda event, nonce: self.relay.handle(0, "current", event=event,
+                                                                  request_id=nonce)}
+        return actions[operation](**fields)
