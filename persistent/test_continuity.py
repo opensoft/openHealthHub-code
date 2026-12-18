@@ -53,7 +53,7 @@ class Continuity(unittest.TestCase):
         self.assertTrue(live.acknowledge(backup, proof))
         self.assertFalse(live.acknowledge(backup, proof))
 
-    def archive(self, extra=None):
+    def archive(self, extra=None, alter=None):
         buf = BytesIO()
         with tarfile.open(fileobj=buf, mode="w:gz") as archive:
             for name, data in (("PG_VERSION", b"15\n"), ("global", b""),
@@ -61,8 +61,11 @@ class Continuity(unittest.TestCase):
                 if extra == "missing" and name.endswith("/pg_control"):
                     continue
                 member = tarfile.TarInfo(name)
+                directory = name == "global"
+                if alter and alter[0] == name:
+                    directory, data = alter[1] is None, alter[1] or b""
                 member.size = len(data)
-                if not data:
+                if directory:
                     member.type = tarfile.DIRTYPE
                 archive.addfile(member, BytesIO(data))
             if extra not in (None, "missing"):
@@ -71,6 +74,15 @@ class Continuity(unittest.TestCase):
                     member.type, member.linkname = tarfile.SYMTYPE, "../other"
                 archive.addfile(member)
         return buf.getvalue()
+
+    def test_control_files_must_exist_as_nonempty_regular_files(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name, body in (("PG_VERSION", None), ("global/pg_control", None),
+                           ("global/pg_control", b"")):
+            raw = self.archive(alter=(name, body))
+            with self.assertRaises(ValueError):
+                self.api.install_copy(root/"new", raw, sha256(raw).hexdigest())
+            self.assertFalse((root/"new").exists())
 
     def test_cold_image_confined_to_virgin_target(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

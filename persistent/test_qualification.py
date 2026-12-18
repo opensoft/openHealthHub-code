@@ -437,6 +437,124 @@ class Qualification(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(bad)
 
+    def test_only_six_live_sites_may_enter_the_meter(self):
+        from unittest.mock import Mock
+        self.assertIn("live_sites", self.api)
+        helper = self.api["live_sites"]
+        active = {"run-approval": Mock()}
+        active["run-approval"].poll.return_value = 0
+        group = [Mock() for _ in range(6)]
+        for i, proc in enumerate(group):
+            proc.poll.return_value = None
+            active[str(i)] = proc
+        self.assertEqual(set(helper(active, group)), set("012345"))
+        with self.assertRaises(ValueError):
+            helper(active, group[:-1]+group[:1])
+        active["run-approval"].poll.return_value = None
+        with self.assertRaises(ValueError):
+            helper(active, group)
+
+    def test_scope_at_enrollment_arms_stop_before_any_backup(self):
+        from contextlib import ExitStack
+        from unittest.mock import patch
+        from persistent.custody import ExternalStop
+        from persistent.synthetic import fresh
+        self.assertIn("control_scope", self.api)
+        scope = self.api["control_scope"]("a"*40)
+        stack = self.enterContext(ExitStack())
+        with patch.object(self.api["sites"], "Handoff"):
+            peer = self.api["Failover"]([], [], stack, "test_native_failover", scope)
+        peer.current = lambda: False
+        seen = []
+        stop = ExternalStop(scope, peer.roles["fence"].public, lambda: 3, 0, 5,
+                            lambda: seen.append(1))
+        stop.fence(lambda msg: bytes.fromhex(peer.sign_role("fence", msg.hex())))
+        self.assertEqual(seen, [1])
+        self.assertIsNone(peer.point)
+
+    def test_last_live_tick_can_still_collect_finished_task(self):
+        from unittest.mock import Mock, patch
+        self.assertIn("collect", self.api)
+        from persistent import measurement
+        for due in (300000, 600000):
+            for end in (due-4000, due):
+                task = Mock()
+                task.result.return_value = {"complete": True}
+                with patch.object(measurement, "elapsed", side_effect=[due-4900, end]):
+                    if end == due:
+                        with self.assertRaises(ValueError):
+                            measurement.collect(task, due)
+                    else:
+                        self.assertEqual(measurement.collect(task, due), {"complete": True})
+                task.result.assert_called_once_with(timeout=4.9)
+
+    def test_lost_pulse_halts_before_join_and_interrupts_wait(self):
+        from unittest.mock import Mock, patch
+        from persistent import measurement
+        self.assertIn("run_tasks", self.api)
+        calls = []
+        guard = Mock()
+        guard.halt.side_effect = lambda: calls.append("halt")
+        with patch.object(measurement, "ThreadPoolExecutor") as pool:
+            pool.return_value.__exit__.side_effect = lambda *args: calls.append("join")
+            with self.assertRaises(ValueError):
+                with measurement.run_tasks(guard):
+                    raise ValueError()
+        self.assertEqual(calls, ["halt", "join"])
+        with self.assertRaises(ValueError):
+            self.api["check_live"](lambda: False)
+
+    def test_resume_is_only_returned_after_writer_confirms(self):
+        from contextlib import ExitStack
+        from persistent.synthetic import Signer, fresh
+        from persistent.exchange import now, canonical, ACCEPTED
+        peer = object.__new__(self.api["Failover"])
+        peer.approved, peer.returned = True, False
+        peer.ready = lambda: True
+        peer.grant = type("Grant", (), {"expires": now()+10000})()
+        peer.successor = fresh()
+        cmd = {"op": "resume"}
+        self.assertTrue(peer.permitted(cmd))
+        self.assertFalse(peer.returned)
+        signer = Signer(self.enterContext(ExitStack()))
+        peer.attestor = signer.public
+        until = now()+1500
+        payload = canonical(dict(command=cmd, checkpoint=peer.successor,
+                                 generation=2, expires=until))
+        peer.pending = payload.decode()
+        with self.assertRaises(ValueError):
+            peer.accepted("00"*64, until)
+        self.assertFalse(peer.returned)
+        peer.pending = payload.decode()
+        signed = signer.sign(ACCEPTED + until.to_bytes(8, "big") + payload)
+        self.assertTrue(peer.accepted(signed.hex(), until))
+        self.assertTrue(peer.returned)
+        with self.assertRaises(ValueError):
+            peer.accepted(signed.hex(), until)
+
+    def test_no_resume_may_outlive_handover(self):
+        from contextlib import ExitStack
+        from persistent.synthetic import Signer, fresh
+        from persistent.exchange import now, canonical, Session
+        peer = object.__new__(self.api["Failover"])
+        peer.approved, peer.returned, peer.point = True, False, None
+        peer.current = peer.ready = lambda: True
+        peer.roles = {"approver": Signer(self.enterContext(ExitStack()))}
+        peer.successor = fresh()
+        peer.grant = type("Grant", (), {"expires": now()+1000})()
+        request = dict(command={"op": "resume"}, checkpoint=peer.successor,
+                       generation=2, expires=now()+1800)
+        with self.assertRaises(ValueError):
+            peer.sign_role("approver", (Session.domain+canonical(request)).hex())
+
+    def test_recovery_needs_live_process_signature_even_with_expected_storage(self):
+        from persistent.synthetic import fresh
+        self.assertIn("verify_status", self.api)
+        verify = self.api["verify_status"]
+        for evidence in (None, {"observation": "00"*64}):
+            with self.assertRaises(ValueError):
+                verify(b"no-key", evidence, fresh(), fresh(), 1000, 2000)
+
     def test_each_installed_drill_required_once(self):
         check = self.api["check_cases"]
         cases = ["test_native_commit_and_fresh_review", "test_native_lost_reply",

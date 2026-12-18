@@ -491,6 +491,28 @@ class Writer(unittest.TestCase):
         live = sql("SELECT encode(sha256(body),'hex') FROM public.persistent")
         self.assertFalse(recovery.sealed_journal(point[0], 0, live.encode()))
 
+    def test_writer_signs_live_pause_after_read_without_conveying_acceptance(self):
+        from distribution import seal
+        from persistent.custody import DER
+        self.start()
+        self.ok("pause")
+        self.ok("fence")
+        previous = self.api.state["challenge"]
+        self.deny("check")
+        state = self.api.state
+        self.assertIn("observation", state)
+        self.assertNotIn("accepted", state)
+        self.assertNotEqual(previous, state["challenge"])
+        key = DER + bytes.fromhex(state["attestor"])
+        row = {k: state[k] for k in ("checkpoint", "generation", "paused", "fenced",
+                                      "challenge", "observed_at", "request_hash")}
+        row["request_hash"] = self.exchange.sha256(self.api.last_payload.encode()).hexdigest()
+        proof = bytes.fromhex(state["observation"])
+        domain = b"openHealthHub/persistent/status/v1\0"
+        self.assertTrue(seal.authentic(key, proof, domain+self.exchange.canonical(row)))
+        for k, change in (("paused", False), ("observed_at", 1), ("request_hash", fresh())):
+            self.assertFalse(seal.authentic(key, proof, domain+self.exchange.canonical(row | {k: change})))
+
     def test_real_database_restart_and_rollback_refusal(self):
         self.start()
         stale = (self.work / "witness").read_bytes()
