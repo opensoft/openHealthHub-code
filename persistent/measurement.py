@@ -36,7 +36,8 @@ def capacity(samples):
 
 
 class Measurement:
-    def __init__(self, sites_by_name, birth, live):
+    def __init__(self, sites_by_name, birth, live, guard=None):
+        self.guard = guard
         self.names = list(sites_by_name)
         self.birth = birth
         self.live = live
@@ -49,11 +50,15 @@ class Measurement:
         if request["operation"] == "decide":
             if json.loads(request["payload"])["command"]["op"] == "admit":
                 self.load.admit(elapsed())
+                if self.guard:
+                    self.guard.backlog = 1
 
     def after(self, request, result):
         op = request["operation"]
         if op == "finish" and result is True:
             self.load.commit(elapsed())
+            if self.guard:
+                self.guard.backlog = 0
         if op == "fenced" and result is True:
             budget = request["budget"]
             sites.require(budget.keys() == {"count", "prior_counts"})

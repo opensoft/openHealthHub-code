@@ -54,13 +54,18 @@ def plan(scope, start, attended, windows):
     return Plan(scope, start, attended, tuple(roster))
 
 
+def roster_hash(schedule):
+    keys = [{role: key.hex() for role, key in window.items()} for window in schedule.keys]
+    return sha256(canonical([schedule.attended, keys])).hexdigest()
+
+
 class Challenge:
     """A fresh, scoped decision over the complete request, never a bearer grant."""
     def __init__(self, schedule, packet):
         slot = packet["slot"]
         require(number(slot) and slot < 3)
         self.keys = schedule.keys[slot]
-        self.body = canonical(dict(scope=schedule.scope, start=schedule.start,
+        self.body = canonical(dict(roster=roster_hash(schedule), scope=schedule.scope, start=schedule.start,
                                    end=schedule.end(slot), attended=slot == schedule.attended,
                                    request=packet, nonce=secrets.token_hex(32)))
         self.used = False
@@ -220,13 +225,24 @@ class Watchdog:
         require(number(deadline) and value < deadline <= value+2*PERIOD)
         self.deadline = deadline
 
+
+def status(slot, backlog, measuring):
+    require(number(slot) and slot < 3 and number(backlog) and backlog <= 1
+            and type(measuring) is bool)
+    return dict(readiness="measuring" if measuring else "paused", backlog=backlog, window=slot)
+
+
 class Controller:
+    request = Challenge
+
     def __init__(self, schedule, link, stop):
         self.plan, self.link, self.stop = schedule, link, stop
         self.day = Day()
         self.cadence = Cadence(schedule.start, self.day.origin)
         self.lease = Lease()
         self.failed = self.finished = False
+        self.measuring = False
+        self.backlog = 0
         self.opened = 0
         self.closed = []
         self.peak = {}
@@ -241,7 +257,7 @@ class Controller:
         require(not self.failed and not self.finished)
         packet = dict(operation=operation, slot=slot, tick=self.day.pulses,
                       interval=self.day.intervals, row=row)
-        challenge = Challenge(self.plan, packet)
+        challenge = self.request(self.plan, packet)
         proofs = self.link.exchange(challenge, deadline)
         require(challenge.verify(proofs) and elapsed() < deadline)
         return True
@@ -272,7 +288,7 @@ class Controller:
                 self.day.open(slot, sha256(self.plan.keys[slot]["operator"]).hexdigest(),
                               attended=slot == self.plan.attended)
                 self.opened += 1
-            self.authorize(slot, "pulse", deadline)
+            self.authorize(slot, "pulse", deadline, status(slot, self.backlog, self.measuring))
             self.day.pulse(True)
             self.stop.beat(deadline+PERIOD)
             self.lease.renew(due, deadline, self.day.origin+(slot+1)*WINDOW)
@@ -316,28 +332,42 @@ class Controller:
             raise ValueError("day incomplete") from None
 
 
-def full_day(task, schedule, control):
-    """No clock, duration, resume point or replacement record can be supplied."""
+def record_due(guard, deadline, report):
+    # Let the next sample renew authority when signatures would race this pulse.
+    # Never defer beyond the originating five-minute interval.
+    if deadline-elapsed() < 900:
+        require(deadline < guard.day.origin+(guard.day.intervals+1)*SLOT)
+        return False
+    record_before(guard, deadline, report)
+    return True
+
+
+def observe(task, guard, ticks):
     from persistent.measurement import run_tasks, collect
-    require(isinstance(schedule, Plan) and callable(task) and control is not None)
-    guard = Controller(schedule, control.link, control.stop)
     with run_tasks(guard) as workers:
         pending = None
-        for tick in range(DAY//PERIOD):
+        for tick in range(ticks):
             due = guard.day.origin + tick*PERIOD
             time.sleep(max(0, (due-elapsed())/1000))
             guard.pulse()
             if tick % (SLOT//PERIOD) == 0:
                 require(pending is None and guard.day.intervals == tick*PERIOD//SLOT)
+                guard.measuring = True
                 pending = workers.submit(task, guard)
             if pending is not None:
                 report = collect(pending, due+PERIOD)
-                if report is not None:
-                    record_before(guard, due+PERIOD, report)
+                if report is not None and record_due(guard, due+PERIOD, report):
                     pending = None
+                    guard.measuring = False
         require(pending is None)
-        time.sleep(max(0, (guard.day.origin+DAY-elapsed())/1000))
+        time.sleep(max(0, (guard.day.origin+ticks*PERIOD-elapsed())/1000))
         return guard.finish()
+
+
+def full_day(task, schedule, control):
+    """No clock, duration, resume point or replacement record can be supplied."""
+    require(type(schedule) is Plan and callable(task) and control is not None)
+    return observe(task, Controller(schedule, control.link, control.stop), DAY//PERIOD)
 
 
 class Roster:

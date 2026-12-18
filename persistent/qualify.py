@@ -319,6 +319,9 @@ def exercise(test, payload, head, peers=None, meter=None, name=None):
         proc = active[name] = subprocess.Popen(command(name, 350, script), bufsize=0,
                                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                               stderr=subprocess.DEVNULL)
+        if meter and meter.guard:
+            meter.guard.stop.observe(False)
+            sites.require(meter.live())
         view = memoryview(payload)
         while view:
             count = proc.stdin.write(view)
@@ -371,7 +374,23 @@ def installed(test, payload, packages, head, live=None, guard=None):
     if live:
         sites.require(live() and test == "test_native_commit_and_fresh_review")
     with fixed_uploads(head), ExitStack() as stack, sites.pool() as active, supervised_io(live):
-        group, bindings = sites.install(active, label, packages, supervise=True)
+        if guard:
+            send = sites.launcher.send
+            first = True
+
+            def witness(proc, value):
+                nonlocal first
+                if first:
+                    guard.stop.observe(True)
+                    first = False
+                sites.require(live())
+                return send(proc, value)
+
+            with patch.object(sites.launcher, "send", witness):
+                group, bindings = sites.install(active, label, packages, supervise=True)
+            sites.require(not first)
+        else:
+            group, bindings = sites.install(active, label, packages, supervise=True)
         relay = Failover if test == "test_native_failover" else Peers
         extra = (control_scope(head),) if relay is Failover else ()
         peer = relay(group, bindings, stack, test, *extra)
@@ -379,7 +398,7 @@ def installed(test, payload, packages, head, live=None, guard=None):
             peer.reversal_authority = Signer(stack)
             exercise(test, payload, head, peer)
             sites.require(peer.removed and peer.completed is None)
-        meter = Measurement(live_sites(active, group), birth, live) if live else None
+        meter = Measurement(live_sites(active, group), birth, live, guard) if live else None
         if meter:
             meter.transition.observe(peer.signer)
         if guard:
@@ -442,6 +461,14 @@ def cohort(guard, heads, packages, payload):
     return installed(NATIVE[0], payload, packages, heads[-1], live, guard)
 
 
+def check_day(source):
+    from persistent import drill
+    heads, packages, payload, scope = day_inputs(source)
+    result = drill.check(lambda guard: cohort(guard, heads, packages, payload), scope)
+    sites.require(revisions() == heads)
+    return result
+
+
 def qualify_day(source, schedule, streams):
     """Entry for a trusted local coordinator supplying preconnected holder channels."""
     from types import SimpleNamespace
@@ -499,9 +526,12 @@ def main(source, *, rehearsal=False):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 and not (len(sys.argv) == 3 and sys.argv[2] == "--rehearse"):
+    if len(sys.argv) != 2 and not (len(sys.argv) == 3 and sys.argv[2] in ("--rehearse", "--check-day")):
         raise SystemExit("Pass only the verified bare peer directory")
     try:
-        main(Path(sys.argv[1]).absolute(), rehearsal=len(sys.argv) == 3)
+        if sys.argv[2:] == ["--check-day"]:
+            print("Preflight only", json.dumps(check_day(Path(sys.argv[1]).absolute()), sort_keys=True))
+        else:
+            main(Path(sys.argv[1]).absolute(), rehearsal=len(sys.argv) == 3)
     except Exception:
         raise SystemExit("qualification held") from None

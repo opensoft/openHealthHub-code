@@ -29,7 +29,7 @@ def engine(*args):
 class Targets:
     def __init__(self):
         self.names = {}
-        self.due = None
+        self.seen = {}
 
     def present(self):
         if not self.names:
@@ -45,10 +45,33 @@ class Targets:
         self.names = {name: build if name == writer else site for name in self.book.names}
         require(not self.present())
 
+    def observe(self, approval):
+        require(self.names and type(approval) is bool and len(self.seen) == (0 if approval else 1))
+        expected = {n for n in self.names if n.endswith("-approval") == approval}
+        # Approval waits on its first file transfer. The writer waits on its package.
+        # Inspect before either receives input, including the complete site population.
+        for _ in range(20):
+            ids = self.present()
+            if len(ids) == len(expected):
+                rows = json.loads(engine("container", "inspect", *ids))
+                if all(row["State"]["Running"] for row in rows):
+                    for row in rows:
+                        name = row["Name"][1:]
+                        require(name in expected and name not in self.seen)
+                        self.seen[name] = subject(name, self.names[name], row)
+                    require(expected <= self.seen.keys())
+                    return
+            time.sleep(.06)
+        raise ValueError("population unconfirmed")
+
     def confirm(self):
-        require(self.names and not self.present())
-        self.book.check(self.names, elapsed(), True, True)
+        require(self.names and self.seen.keys() == self.names.keys() and not self.present())
+        require(len(set(self.seen.values())) == 8)
+        remaining = engine("ps", "-aq", "--no-trunc").decode().split()
+        require(set(remaining).isdisjoint(self.seen.values()))
+        self.book.check(self.seen, elapsed(), True, True)
         self.names.clear()
+        self.seen.clear()
 
     def stop(self):
         # Never accept a process ID, name or kill command from the child under test.
@@ -87,6 +110,8 @@ def serve(pipe, build, site):
                 clock.beat(elapsed(), *args)
             elif op == "arm":
                 targets.arm(*args, build, site)
+            elif op == "observe":
+                targets.observe(*args)
             elif op == "confirm":
                 targets.confirm()
             elif op == "trip":
@@ -144,6 +169,9 @@ class Guardian:
 
     def arm(self, group, writer):
         return self.send("arm", group, writer)
+
+    def observe(self, approval):
+        return self.send("observe", approval)
 
     def confirm(self):
         return self.send("confirm")
