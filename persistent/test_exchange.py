@@ -234,6 +234,38 @@ class Writer(unittest.TestCase):
         self.deny("settle", proof=receipt(self.job), token=token)
         self.assertEqual(self.api.state["settled"], 0)
 
+    def test_action_alone_cannot_settle_a_native_delivery(self):
+        self.start()
+        self.ok("admit", item=self.job)
+
+        def acknowledgement(operation, **fields):
+            if operation == "confirm":
+                return "read_final_facts"
+            return True
+
+        with self.assertRaisesRegex(ValueError, "^held$"):
+            self.exchange.deliver(self.api, self.job, acknowledgement)
+        self.restart()
+        self.assertEqual(self.api.state["settled"], 0)
+        self.deny("lease", delivery=self.delivery)
+
+    def test_source_refusal_never_reports_a_settled_receipt(self):
+        self.start()
+        self.ok("admit", item=self.job)
+
+        def unavailable(operation, **fields):
+            if operation == "confirm":
+                return "read_final_facts"
+            return operation != "finish"
+
+        try:
+            self.exchange.deliver(self.api, self.job, unavailable)
+        except ValueError:
+            pass
+        self.restart()
+        self.assertEqual(self.api.state["settled"], 0)
+        self.deny("lease", delivery=self.delivery)
+
     def test_no_implicit_retry_after_lost_reply(self):
         self.start()
         token = self.vote()
