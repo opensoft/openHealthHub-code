@@ -11,6 +11,31 @@ class Qualification(unittest.TestCase):
         self.assertTrue(RUNNER.is_file(), "missing repeatable 015 harness")
         self.api = runpy.run_path(str(RUNNER))
 
+    def test_counts_without_success_ids_are_not_evidence(self):
+        self.assertIn("successes", self.api)
+        check = self.api["successes"]
+        for ids, exceptional in ((["a", "a"], 0), (["a", "b"], 1), (["a", "c"], 0)):
+            with self.assertRaises(ValueError):
+                check(["a", "b"], ids, exceptional)
+
+    def test_relay_must_own_final_observation(self):
+        self.assertIn("verify_completion", self.api)
+        check = self.api["verify_completion"]
+        for missing in (None, "test_native_revoke_during_prepare"):
+            with self.assertRaises(ValueError):
+                check("test_native_lost_reply", missing)
+
+    def test_reject_unknown_private_diagnostic(self):
+        self.assertIn("diagnostic", self.api)
+        with self.assertRaisesRegex(ValueError, "^target failure$"):
+            self.api["diagnostic"]({"failed": "private-marker", "at": "private-marker"})
+
+    def test_fixed_target_program(self):
+        self.assertIn("target_program", self.api)
+        from unittest.mock import patch
+        with patch.object(Path, "read_text", return_value="private-marker"):
+            self.assertNotIn("private-marker", self.api["target_program"]("4359534"))
+
     def test_exact_results(self):
         check = self.api["check_result"]
         check("fast", [17, 0, 0, 0])

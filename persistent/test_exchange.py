@@ -92,6 +92,127 @@ class Writer(unittest.TestCase):
         self.api.stop()
         self.api.open()
 
+    def test_no_synthetic_proof_without_independent_decision(self):
+        self.start()
+        token = self.vote()
+        self.deny("settle", token=token, proof=receipt(self.job))
+        self.assertEqual(self.api.state["settled"], 0)
+
+    def test_no_bare_absence_after_voted_timeout(self):
+        self.start()
+        token = self.vote()
+        time.sleep(30.1)
+        self.deny("retry", delivery=self.delivery, token=token, absent=True)
+
+    def test_no_generic_window_or_resume_signature(self):
+        self.deny("start", worker=self.keys["worker"].public[12:].hex(), until=now()+40000)
+        self.start()
+        self.ok("pause")
+        self.deny("resume")
+
+    def test_loss_of_source_during_worker_signature(self):
+        self.start()
+        sign = self.keys["worker"].sign
+
+        def revoke(message):
+            self.rig.change("source", revoked=True)
+            return sign(message)
+        self.keys["worker"].sign = revoke
+        with self.assertRaisesRegex(ValueError, "^authority$"):
+            self.call("admit", item=self.job)
+        self.assertEqual(self.api.state["jobs"], 0)
+
+    def test_signed_profile_required_for_enrollment(self):
+        with self.assertRaisesRegex(ValueError, "^held$"):
+            self.exchange.Session(self.work, self.binding, self.rig.authority, self.keys)
+        self.assertTrue(hasattr(self.exchange, "verify_enrollment"))
+
+    def test_generation_history_survives_reopen(self):
+        self.start()
+        self.ok("check")
+        self.ok("fence")
+        self.rotate()
+        self.start(key="replacement")
+        self.restart()
+        self.assertEqual(self.api.state.get("prior_counts"), [1])
+
+    def test_expiry_during_publication_leaves_hold(self):
+        # Exercise the exact persistent interlock left by an interrupted
+        # commit, without a test clock or a fault injection command.
+        self.start()
+        self.api.stop()
+        (self.work / "publishing").write_bytes(b"hold")
+        with self.assertRaises(ValueError):
+            self.api.open()
+
+    def test_disputed_predecessor_holds_queued_correction(self):
+        self.start()
+        self.settle()
+        following = item(self.binding)
+        original = self.job["event"]
+        previous = original["change"]["targets"]
+        following["sequence"] = 2
+        following["event"].update(encounter_ref=original["encounter_ref"],
+                                  change=dict(type="correction", previous=previous,
+                                              targets=[previous[0] | {"version": 2}]))
+        self.ok("admit", item=following)
+        delivery = following["event"]["delivery_id"]
+        token = self.ok("lease", delivery=delivery)["token"]
+        conflict = deepcopy(self.job)
+        conflict["event"]["message_id"] = ident()
+        self.deny("admit", item=conflict)
+        self.deny("vote", token=token, delivery=delivery)
+
+    def test_participant_revoke_never_grants_history(self):
+        self.start()
+        self.settle()
+        self.ok("revoke")
+        withdrawal = deepcopy(self.job)
+        event = withdrawal["event"]
+        event.update(source_event_id=ident(), message_id=ident(), delivery_id=ident(),
+                     change=dict(type="withdrawal", reason="withdrawn", targets=event["change"]["targets"]))
+        withdrawal["sequence"] = 2
+        self.deny("history", item=withdrawal, prior=self.delivery)
+
+    def test_final_effect_check_sees_pause_after_vote(self):
+        self.start()
+        self.ok("admit", item=self.job)
+        steps = []
+        send = self.api.send
+
+        def interrupt(op, **fields):
+            result = send(op, **fields)
+            if op == "vote":
+                send("pause")
+            return result
+
+        def peer(operation, **data):
+            if operation == "commit":
+                steps.append(data["permit"])
+                return False
+            return True
+        self.api.send = interrupt
+        with self.assertRaises(ValueError):
+            self.exchange.deliver(self.api, self.job, peer)
+        self.assertEqual(steps, [False])
+
+    def test_pipe_deadlines_cover_partial_frames_and_backpressure(self):
+        self.assertTrue(hasattr(self.exchange, "read_frame"))
+        self.assertTrue(hasattr(self.exchange, "write_frame"))
+        import os
+        for writing in (False, True):
+            read, write = os.pipe()
+            try:
+                os.write(write, b"{")
+                with self.assertRaises(TimeoutError):
+                    if writing:
+                        self.exchange.write_frame(write, b"x"*262144, now()+30)
+                    else:
+                        self.exchange.read_frame(read, now()+30)
+            finally:
+                os.close(read)
+                os.close(write)
+
     def test_disabled_and_no_shared_or_missing_votes(self):
         self.deny("admit", item=self.job)
         self.deny("start", worker=self.keys["source"].public[12:].hex(), until=now()+40000)
