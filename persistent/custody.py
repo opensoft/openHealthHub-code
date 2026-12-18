@@ -80,7 +80,7 @@ class Credential:
             return replace(self, revoked=prior.revoked or self.revoked)
         require(self.generation == prior.generation + 1 and self.key != prior.key)
         retired.add(prior.key)
-        return self
+        return replace(self, revoked=prior.revoked or self.revoked)
 
 
 def attested(read, root, challenge):
@@ -91,6 +91,58 @@ def attested(read, root, challenge):
     require(type(envelope) is dict and envelope.keys() == {"challenge", "roles"})
     require(seal.encode(envelope) == raw and envelope["challenge"] == challenge)
     return envelope["roles"]
+
+
+class BootClock:
+    """A rewind invalidates this trust context even if the clock catches up."""
+
+    def __init__(self, read):
+        self.read = read
+        self.last = 0
+        self.lost = False
+
+    def check(self, start, end):
+        now = self.read()
+        if type(now) is not int or now < self.last:
+            self.lost = True
+        require(not self.lost)
+        self.last = now
+        require(start <= now < end)
+
+
+class ExternalStop:
+    """A pre-provisioned, independent challenge channel that can only fence.
+
+    The isolated controller owns the stop key, expiry and fixed target action.
+    A signature on this domain cannot publish a route or resume its writer.
+    """
+
+    def __init__(self, scope, public, clock, start, end, fence_target):
+        require(token(scope) and valid_key(public) and callable(fence_target))
+        require(type(start) is int and type(end) is int and 0 <= start < end)
+        self._scope = scope
+        self._public = public
+        self._clock = BootClock(clock)
+        self._bounds = start, end
+        self._fence_target = fence_target
+        self._lock = Lock()
+
+    def fence(self, prove):
+        require(self._lock.acquire(blocking=False))
+        try:
+            self._clock.check(*self._bounds)
+            challenge = b"openHealthHub/persistent/stop/v1\0" + seal.encode({
+                "action": "fence", "scope": self._scope, "audience": PROFILE,
+                "nonce": secrets.token_hex(32),
+            })
+            signed(self._public, prove(challenge), challenge)
+            self._clock.check(*self._bounds)
+            self._fence_target()
+        except (ValueError, LookupError, TypeError, OSError, RuntimeError,
+                StopIteration, subprocess.SubprocessError):
+            raise ValueError("authority") from None
+        finally:
+            self._lock.release()
 
 
 class Authority:
@@ -111,8 +163,7 @@ class Authority:
         self._readers = ((vault, vault_key), (issuer, issuer_key))
         self._reserved = set(roots)
         self._seen = {}
-        self._clock = clock
-        self._last = 0
+        self._clock = BootClock(clock)
         self._lock = Lock()
 
     def _current(self, role):
@@ -129,10 +180,8 @@ class Authority:
         require(len(keys) == len(ROLES) and not blocked.intersection(keys))
         self._seen, self._reserved = roster, blocked
         current = roster[role]
-        now = self._clock()
-        require(type(now) is int and now >= self._last)
-        self._last = now
-        require(not current.revoked and current.valid_from <= now < current.expires)
+        self._clock.check(current.valid_from, current.expires)
+        require(not current.revoked)
         return current
 
     def require(self, action, context, prove):

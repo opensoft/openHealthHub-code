@@ -100,4 +100,5 @@ def start(*, manifest, signature, members, approval, observe, authority, install
                  and authority.release == approval.signer, "authority")
     authority.require("install", target, installer)
     seal.require(snapshot(observe) == target, "target")
+    verified(manifest, signature, members, approval)
     return Disabled(approval.digest)
