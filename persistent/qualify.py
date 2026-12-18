@@ -39,7 +39,8 @@ NATIVE = ("test_native_commit_and_fresh_review", "test_native_lost_reply",
           "test_native_revoke_during_prepare", "test_native_recovered_reply",
           "test_native_explicit_retry", "test_native_cold_restore", "test_native_failover")
 INSTALLED = (*NATIVE, MEASURED, "test_native_trial")
-GROUPS = {"controls": 29, "evidence": 47, "fast": 41, "stop": 1, "deadline": 1, "retry": 1}
+GROUPS = {"controls": 29, "evidence": 47, "fast": 41, "stop": 1, "deadline": 1, "retry": 1,
+          "trial_signer": 6}
 BRANCH = "015-persistent-deployment-profile"
 
 
@@ -75,6 +76,8 @@ def expected_ids(head, group):
     sources = ("test_profile", "test_custody") if group == "controls" else ("test_exchange",)
     if group == "evidence":
         sources = ("test_readiness", "test_recovery", "test_endurance", "test_continuity")
+    if group == "trial_signer":
+        sources = ("test_trial_signer",)
     tests = []
     for name in sources:
         tree = ast.parse(build_release.read(head, "persistent/" + name + ".py"))
@@ -82,7 +85,7 @@ def expected_ids(head, group):
             for method in cls.body:
                 if not isinstance(method, ast.FunctionDef) or not method.name.startswith("test_"):
                     continue
-                if group in ("controls", "evidence") or TIMED.get(method.name, "fast") == group:
+                if group in ("controls", "evidence", "trial_signer") or TIMED.get(method.name, "fast") == group:
                     tests.append(f"{name}.{cls.name}.{method.name}")
     return tests
 
@@ -152,6 +155,7 @@ def package(head, binary):
     files = {"persistent": binary, "source-revision": head.encode(),
              "probe.py": build_release.read(head, "recovery/probe.py")}
     sources = ("synthetic.py", "profile.py", "custody.py", "operator.md", "exchange.py",
+               "trial_signer.py", "test_trial_signer.py",
                "test_profile.py", "test_custody.py", "test_exchange.py", "native_case.py",
                "test_endurance.py", "test_recovery.py", "test_readiness.py", "test_continuity.py",
                "readiness.py", "endurance.py", "retention.py", "recovery.py")
@@ -528,7 +532,7 @@ def main(source, *, rehearsal=False):
         for run in runs:
             run.result()
     sites.require(build_release.revision() == head)
-    print("120 isolated checks and seven installed drills verified")
+    print(sum(GROUPS.values()), "isolated checks and seven installed drills verified")
 
 
 if __name__ == "__main__":

@@ -59,6 +59,8 @@ def suite(group):
     loader = unittest.defaultTestLoader
     if group.startswith("test_native_"):
         return unittest.TestSuite([Native(group)])
+    if group == "trial_signer":
+        return loader.loadTestsFromName("test_trial_signer")
     if group == "evidence":
         return loader.loadTestsFromNames(["test_endurance", "test_readiness", "test_recovery", "test_continuity"])
     if group == "controls":

@@ -69,9 +69,15 @@ def target():
                                 "trust": fresh(), "namespace": fresh()} for name in SERVICES}}
 
 
-def keys(case):
+def trial_key(stack):
+    from trial_signer import TrialSigner
+    return TrialSigner(stack)
+
+
+def keys(case, *, trial=False):
     stack = case.enterContext(ExitStack())
-    return {name: Signer(stack) for name in (*ROLES, "release", "issuer", "vault", "replacement")}
+    create = trial_key if trial else Signer
+    return {name: create(stack) for name in (*ROLES, "release", "issuer", "vault", "replacement")}
 
 
 class Reader:

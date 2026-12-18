@@ -37,7 +37,7 @@ class Native(Writer):
     def setUp(self):
         self.exchange = module(self, "exchange")
         self.assertTrue(hasattr(self.exchange, "deliver") and hasattr(self.exchange, "review"))
-        self.keys = keys(self)
+        self.keys = keys(self, trial=self._testMethodName == 'test_native_trial')
         self.binding = rpc("binding")
         self.replacing = False
         if self._testMethodName == "test_native_failover":
@@ -167,7 +167,7 @@ class Native(Writer):
     def test_native_trial(self):
         """One real writer and journal throughout the twelve zero-credit intervals."""
         from contextlib import ExitStack
-        from synthetic import Signer
+        from synthetic import trial_key
         process = self.api.process
         self.ok("pause")
         self.assertTrue(self.api.state["paused"])
@@ -178,7 +178,7 @@ class Native(Writer):
                 if active is not None:
                     self.assertTrue(self.api.state["paused"] and self.api.state["fenced"])
                     previous = active
-                    active = Signer(self.enterContext(ExitStack()))
+                    active = trial_key(self.enterContext(ExitStack()))
                     self.rig.change("worker", generation=plan["generation"],
                                     key=active.public.hex())
                     self.api.worker = active
