@@ -577,14 +577,20 @@ class Writer(unittest.TestCase):
         self.ok("fence")
 
     def test_window_or_pause_cannot_be_bypassed(self):
-        self.start(seconds=2)
+        # Allow the real signing round trips to finish before testing expiration.
+        # The original granted deadline must survive both rejected and valid resumes.
+        state = self.start(seconds=10)
+        until = state["until"]
         self.ok("pause")
         self.deny("check")
         self.api.substitute = {"approver": self.keys["operator"]}
         self.reject_signed("resume")
         self.api.substitute = {}
-        self.ok("resume")
-        time.sleep(2.05)
+        resumed = self.ok("resume")
+        self.assertEqual(resumed["until"], until)
+        self.assertLess(now(), until)
+        time.sleep(max(0, (until-now())/1000)+0.05)
+        self.assertGreaterEqual(now(), until)
         self.deny("check")
         self.ok("fence")
         self.rotate()
