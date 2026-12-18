@@ -1,0 +1,114 @@
+"""PD9. Synthetic records cannot authorize publication, installation or activation."""
+from copy import deepcopy
+import unittest
+
+from synthetic import fresh, module
+
+
+class Decisions(unittest.TestCase):
+    def setUp(self):
+        self.api = module(self, "readiness")
+        self.candidate = {name: fresh() for name in self.api.ARTIFACTS}
+        self.candidate.update({name: fresh()[:40] for name in self.api.REVISIONS})
+        self.scope = self.api.fingerprint(self.candidate)
+        self.primary = fresh()
+        self.independent = fresh()
+        self.evidence = {}
+        for gate in self.api.REQUIRED:
+            reviewer = self.independent if gate == "security" else self.primary
+            self.evidence[gate] = dict(scope=self.scope, outcome="passed", reviewer=reviewer,
+                                       proof=fresh(), skipped=0, findings=0, threads=0, gaps=0)
+        self.providers = {name: dict(scope=self.scope, outcome="passed", proof=fresh(),
+                                     findings=0, required=False) for name in self.api.PROVIDERS}
+
+    def report(self, site=None):
+        return self.api.report(self.candidate, self.evidence, self.providers, site or {})
+
+    def test_changed_candidate_reopens_every_disposition(self):
+        for key, old in self.candidate.items():
+            self.candidate[key] = fresh()[:len(old)]
+            self.assertFalse(self.report()["local"])
+            self.assertFalse(self.report()["hosted"])
+            self.candidate[key] = old
+
+    def test_no_missing_or_substituted_coverage(self):
+        for key in self.api.REQUIRED:
+            row = self.evidence.pop(key)
+            self.assertFalse(self.report()["qualified"])
+            self.evidence[key] = row
+
+    def test_each_scenario_required(self):
+        ids = {k for k in self.evidence if k.startswith("PD")}
+        self.assertEqual(len(ids), 31)
+        for key in ids:
+            self.evidence[key]["skipped"] = 1
+            self.assertFalse(self.report()["synthetic"])
+            self.evidence[key]["skipped"] = 0
+
+    def test_no_self_assessment_or_duplicate_proof(self):
+        self.evidence["security"]["reviewer"] = self.primary
+        self.assertFalse(self.report()["local"])
+        self.evidence["security"]["reviewer"] = self.independent
+        self.evidence["security"]["proof"] = self.evidence["review"]["proof"]
+        self.assertFalse(self.report()["qualified"])
+
+    def test_every_open_issue_or_skipped_case_blocks(self):
+        for change in ({"threads": 1}, {"findings": 1}, {"skipped": 1}, {"gaps": 1},
+                       {"scope": fresh()}, {"outcome": "cancelled"}, {"threads": False},
+                       {"raw": "private-marker"}):
+            original = deepcopy(self.evidence["review"])
+            self.evidence["review"].update(change)
+            result = self.report()
+            self.assertFalse(result["qualified"])
+            self.assertNotIn("private-marker", str(result))
+            self.evidence["review"] = original
+
+    def test_unavailable_optional_provider_requires_all_evidence(self):
+        row = self.providers["SonarCloud"]
+        row["outcome"] = "cancelled"
+        self.assertFalse(self.report()["hosted"])
+        details = dict(scope=self.scope, provider="SonarCloud", reviewer=self.independent,
+                       diagnostic=fresh(), retry=fresh(), coverage=fresh(), decision=fresh(),
+                       outcome="equivalent", gaps=0, findings=0)
+        row["alternative"] = details
+        result = self.report()
+        self.assertTrue(result["hosted"])
+        self.assertEqual(result["limited"], ["SonarCloud"])
+        for key in list(details):
+            value = details.pop(key)
+            self.assertFalse(self.report()["hosted"])
+            details[key] = value
+        for change in ({"reviewer": self.primary}, {"scope": fresh()},
+                       {"provider": "Sourcery"}, {"gaps": 1}):
+            row["alternative"] = details | change
+            self.assertFalse(self.report()["hosted"])
+        row["alternative"] = details
+        row["required"] = True
+        self.assertFalse(self.report()["hosted"])
+
+    def test_cancellation_cannot_hide_finding_or_required_failure(self):
+        for key in self.providers:
+            self.providers[key]["findings"] = 1
+            self.assertFalse(self.report()["hosted"])
+            self.providers[key]["findings"] = 0
+        self.evidence["private_pins"]["outcome"] = "failed"
+        self.assertFalse(self.report()["hosted"])
+
+    def test_site_dispositions_never_create_authority(self):
+        result = self.report()
+        self.assertTrue(result["qualified"])
+        self.assertTrue(result["site_gaps"])
+        self.assertFalse(result["installation_evidence"])
+        self.assertFalse(result["activation_evidence"])
+        site = {key: dict(scope=self.scope, proof=fresh()) for key in self.api.SITE}
+        self.assertTrue(self.report(site)["installation_evidence"])
+        self.assertFalse(self.report(site)["activation_evidence"])
+        site.update({key: dict(scope=self.scope, proof=fresh()) for key in self.api.ROUTE})
+        self.assertTrue(self.report(site)["activation_evidence"])
+        for key in list(site):
+            row = site.pop(key)
+            self.assertFalse(self.report(site)["activation_evidence"])
+            site[key] = row
+        site["activation"] = site["installation"]
+        self.assertFalse(self.report(site)["activation_evidence"])
+        self.assertFalse(self.report(site)["authorized"])
