@@ -44,6 +44,20 @@ class Monitor:
         self.last = -1
         self.notices = {}
         self.acked = set()
+        self.escalation_failed = False
+        self.issued = {}
+
+    def publish(self, item):
+        cause = item["cause"]
+        self.notices[cause] = item
+        self.issued[cause] = self.start + self.last*telemetry.PERIOD
+        self.emit(item.copy())
+
+    def timely(self, item):
+        cause = item["cause"]
+        start = self.issued.get(cause)
+        return (start is not None and start <= elapsed() < start+telemetry.PERIOD
+                and self.notices.get(cause) == item and item["id"] not in self.acked)
 
     def receipt(self, notice):
         return b"openHealthHub/persistent/ack/v1\0" + self.epoch + telemetry.encode(notice)
@@ -54,11 +68,15 @@ class Monitor:
             return False
         item = self.notices.get(notice["cause"])
         if (not item or item != notice or not number(notice.get("id"))
-                or item["id"] in self.acked or not self.responders):
+                or not self.responders or not self.timely(item)):
             return False
         try:
             signed(self.responders[item["to"]], proof, self.receipt(item))
         except ValueError:
+            return False
+        # Verification consumes real time. Neither a delayed poll nor a slow
+        # verifier can extend an issued response window.
+        if not self.timely(item):
             return False
         self.acked.add(item["id"])
         return True
@@ -69,17 +87,19 @@ class Monitor:
         require(slot > self.last)
         self.last = slot
         view = self.receiver.poll(now, packet)
+        # Incident recovery and operator receipt are separate facts.
+        if any(n["to"] == "backup" and n["id"] not in self.acked for n in self.notices.values()):
+            self.escalation_failed = True
         for cause in view["cleared"]:
+            self.issued.pop(cause)
             item = self.notices.pop(cause)
             self.acked.discard(item["id"])
         for cause, item in list(self.notices.items()):
             if item["to"] == "primary" and item["id"] not in self.acked:
-                self.notices[cause] = item | {"to": "backup"}
-                self.emit(self.notices[cause].copy())
+                self.publish(item | {"to": "backup"})
         for i, cause in enumerate(view["opened"]):
             item = dict(id=slot*16+i, cause=cause, to="primary")
-            self.notices[cause] = item
-            self.emit(item.copy())
+            self.publish(item)
         return view
 
 
