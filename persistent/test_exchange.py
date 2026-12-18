@@ -1,11 +1,13 @@
 """Black-box succession checks on an isolated, private PostgreSQL installation."""
 from copy import deepcopy
+from contextlib import ExitStack
+import json
 from pathlib import Path
 import tempfile
 import time
 import unittest
 
-from synthetic import Rig, keys, fresh, module
+from synthetic import ROOT, Rig, Signer, digest, keys, fresh, module, target
 from probe import ident, item, new_route, receipt, sql
 
 
@@ -30,8 +32,37 @@ class Writer(unittest.TestCase):
         self.delivery = self.job["event"]["delivery_id"]
         self.setup_writer()
 
+    def decisions(self):
+        # Explicit per-command synthetic approvals for isolated unit tests.
+        # Installed drills use a different process with its own peer evidence.
+        signer = Signer(self.enterContext(ExitStack()))
+
+        def decide(message):
+            command = json.loads(message[len(self.exchange.Session.domain):])["command"]
+            gated = {"start", "resume", "settle", "history", "retry"}
+            if command["op"] in gated and command != self.approval:
+                return None
+            return signer.sign(message)
+
+        return signer.public, decide
+
     def setup_writer(self):
-        self.rig = Rig(self, self.keys, fresh())
+        self.approval = None
+        decision, decide = self.decisions()
+        release = self.keys["release"]
+        profile = self.exchange.profile
+        members = self.exchange.controls()
+        source = (ROOT.parent / "source-revision").read_text()
+        raw = profile.inventory(source, members)
+        self.rig = Rig(self, self.keys, digest(raw), live=True)
+        row = target()
+        inputs = dict(manifest=raw, signature=release.sign(profile.DOMAIN + raw),
+                      approval=profile.Approval(release.public, digest(raw),
+                                                digest(members["operator.md"])),
+                      observe=lambda: row)
+        topology = profile.snapshot(inputs["observe"])
+        proof = release.sign(self.exchange.enrollment_message(digest(raw), self.binding,
+                                                               decision, topology))
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp")))
         class Channel(self.exchange.Session):
             # Change only frames at the test boundary. Keep arbitrary proof
@@ -47,7 +78,8 @@ class Writer(unittest.TestCase):
                     value["signatures"][role] = key.sign(self.domain + value["payload"].encode()).hex()
                 return value
 
-        self.api = Channel(self.work, self.binding, self.rig.authority, self.keys)
+        self.api = Channel(self.work, self.binding, self.rig.authority, self.keys,
+                           enrollment=(inputs, proof, topology), decision=decision, decide=decide)
         self.addCleanup(self.dispose)
         self.api.open(initialize=True)
 
@@ -59,7 +91,11 @@ class Writer(unittest.TestCase):
         return self.api.send(op, **data)
 
     def ok(self, op, **data):
-        result = self.call(op, **data)
+        self.approval = dict(op=op, **data)
+        try:
+            result = self.call(op, **data)
+        finally:
+            self.approval = None
         self.assertTrue(result["ok"], op)
         return result
 
@@ -453,8 +489,9 @@ class Writer(unittest.TestCase):
         withdrawal["sequence"] = 2
         self.deny("admit", item=withdrawal)
         self.settle()
-        self.ok("revoke")
+        self.ok("unlink")
         self.deny("admit", item=withdrawal)
+        self.deny("history", item=withdrawal, prior=self.delivery)
         self.deny("history", item=withdrawal, prior=ident())
         self.ok("history", item=withdrawal, prior=self.delivery)
         delivery = event["delivery_id"]

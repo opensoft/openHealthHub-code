@@ -49,9 +49,9 @@ class Qualification(unittest.TestCase):
 
     def test_exact_results(self):
         check = self.api["check_result"]
-        check("fast", [17, 0, 0, 0])
-        for altered in ([15, 0, 0, 0], [18, 0, 0, 0], [17, 1, 0, 0],
-                        [17, 0, 1, 0], [17, 0, 0, 1], [17, False, 0, 0]):
+        check("fast", [28, 0, 0, 0])
+        for altered in ([15, 0, 0, 0], [29, 0, 0, 0], [28, 1, 0, 0],
+                        [28, 0, 1, 0], [28, 0, 0, 1], [28, False, 0, 0]):
             with self.assertRaises(ValueError):
                 check("fast", altered)
 

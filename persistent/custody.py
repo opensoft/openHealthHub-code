@@ -189,7 +189,7 @@ class Authority:
         require(role not in self._revoked)
         return current
 
-    def require(self, action, context, prove):
+    def require(self, action, context, prove, *, actors=None):
         """Fail closed even when a reader or prover disappears mid-check."""
         require(type(action) is str and action in DUTIES and token(context))
         require(self._lock.acquire(blocking=False))
@@ -204,6 +204,22 @@ class Authority:
             })
             signed(actor.key, prove(request), request)
             require(self._current(role) == actor)
+            if actors is not None:
+                actors[role] = actor
+        except (ValueError, LookupError, TypeError, OverflowError, OSError,
+                RuntimeError, StopIteration, subprocess.SubprocessError):
+            raise ValueError("authority") from None
+        finally:
+            self._lock.release()
+
+    def recheck(self, actors):
+        """A final joint observation prevents mixing different roster generations."""
+        require(actors and self._lock.acquire(blocking=False))
+        try:
+            self._current(next(iter(actors)))
+            for role, actor in actors.items():
+                require(self._seen[role] == actor and role not in self._revoked)
+                self._clock.check(actor.valid_from, actor.expires)
         except (ValueError, LookupError, TypeError, OverflowError, OSError,
                 RuntimeError, StopIteration, subprocess.SubprocessError):
             raise ValueError("authority") from None

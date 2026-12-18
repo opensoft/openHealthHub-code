@@ -12,6 +12,13 @@ def rpc(operation, **fields):
 
 
 class Native(Writer):
+    def decisions(self):
+        def decide(message):
+            self.assertTrue(message.startswith(self.exchange.Session.domain))
+            signature = rpc("decide", payload=message[len(self.exchange.Session.domain):].decode())
+            return bytes.fromhex(signature) if signature else None
+        return bytes.fromhex(rpc("public")), decide
+
     def setUp(self):
         self.exchange = module(self, "exchange")
         self.assertTrue(hasattr(self.exchange, "deliver") and hasattr(self.exchange, "review"))

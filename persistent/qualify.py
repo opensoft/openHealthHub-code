@@ -1,5 +1,9 @@
 """Repeat local 015 succession checks from the clean, selected triad."""
+import ast
+from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, ExitStack
+from unittest.mock import patch
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -19,8 +23,77 @@ from persistent.peer_case import Peers
 
 NATIVE = ("test_native_commit_and_fresh_review", "test_native_lost_reply",
           "test_native_revoke_during_prepare")
-GROUPS = {"controls": 29, "fast": 17, "deadline": 1, "retry": 1}
+GROUPS = {"controls": 29, "fast": 28, "deadline": 1, "retry": 1}
 BRANCH = "015-persistent-deployment-profile"
+
+
+TIMED = {"test_real_deadline_cannot_be_renewed_by_restart": "deadline",
+         "test_explicit_absence_backoff_and_three_attempts": "retry"}
+
+
+def successes(expected, ids, exceptional):
+    if (type(exceptional) is not int or exceptional != 0 or type(ids) is not list
+            or not expected or any(type(name) is not str for name in ids)
+            or len(set(expected)) != len(expected) or sorted(expected) != sorted(ids)):
+        raise ValueError("incomplete group")
+
+
+def verify_completion(test, completed):
+    if test not in NATIVE or completed != test:
+        raise ValueError("incomplete installed coverage")
+
+
+def diagnostic(frame):
+    # Never print untrusted names, exception messages, payloads or stack frames.
+    raise ValueError("target failure")
+
+
+def target_program(head):
+    return build_release.read(head, "persistent/target_case.py").decode()
+
+
+def expected_ids(head, group):
+    if group in NATIVE:
+        return ["native_case.Native." + group]
+    sources = ("test_profile", "test_custody") if group == "controls" else ("test_exchange",)
+    tests = []
+    for name in sources:
+        tree = ast.parse(build_release.read(head, "persistent/" + name + ".py"))
+        for cls in (node for node in tree.body if isinstance(node, ast.ClassDef)):
+            for method in cls.body:
+                if not isinstance(method, ast.FunctionDef) or not method.name.startswith("test_"):
+                    continue
+                if group == "controls" or TIMED.get(method.name, "fast") == group:
+                    tests.append(f"{name}.{cls.name}.{method.name}")
+    return tests
+
+
+def pinned_gate(head):
+    probe = build_release.read(head, "ci/preflight.py").decode()
+    template = build_release.read(head, "ci/retention.py").decode()
+    value = template.replace('runpy.run_path("/preflight.py")', "exec(" + repr(probe) + ")")
+    sites.require(b64encode(value.encode()).decode() == sites.GATE)
+    return value
+
+
+@contextmanager
+def fixed_uploads(head):
+    """Use committed fixture bytes throughout the serialized peer installation."""
+    def member(path):
+        sites.require(path.resolve() == path and path.is_relative_to(CODE))
+        data = build_release.read(head, str(path.relative_to(CODE)))
+        sites.require(0 < len(data) < 131072)
+        return b64encode(data).decode()
+
+    def upload(*names, folder=sites.HERE):
+        return {name: member(folder / name) for name in names}
+
+    def fixture(paths):
+        sites.require(paths == [sites.launcher.HERE / sites.SITE])
+        return {sites.SITE: member(paths[0])}
+
+    with patch.object(sites, "upload", upload), patch.object(sites.launcher, "upload", fixture):
+        yield
 
 
 def check_result(group, counts):
@@ -57,7 +130,8 @@ sys.stdout.buffer.write((scope["RUST"]/"target/debug/persistent").read_bytes())
 
 
 def package(head, binary):
-    files = {"persistent": binary, "probe.py": build_release.read(head, "recovery/probe.py")}
+    files = {"persistent": binary, "source-revision": head.encode(),
+             "probe.py": build_release.read(head, "recovery/probe.py")}
     sources = ("synthetic.py", "profile.py", "custody.py", "operator.md", "exchange.py",
                "test_profile.py", "test_custody.py", "test_exchange.py", "native_case.py")
     for name in ("distribution/seal.py", "durable-delivery/Cargo.lock", "operations/intake.py",
@@ -73,13 +147,13 @@ def package(head, binary):
     return seal.archive(files)
 
 
-def target_code():
+def target_code(head):
     tools = {key: str(path) for key, path in service.TOOLS.items()}
     return f"""
 import contextlib, hashlib, io, subprocess
 from pathlib import Path
 with contextlib.redirect_stdout(io.StringIO()) as report:
-    exec({sites.launcher.gate()!r})
+    exec({pinned_gate(head)!r})
 if 'boundaries verified' not in report.getvalue():
     raise ValueError("target probe")
 inventory = {{k: hashlib.sha256(Path(v).read_bytes()).hexdigest() for k,v in {tools!r}.items()}}
@@ -95,10 +169,10 @@ def command(tag, seconds, script):
             "-u", "GPG_KEY", "python3", "-IBu", "-c", script]
 
 
-def preflight():
+def preflight(head):
     for abandon in (False, True):
         name = "ohh-015-probe-" + uuid4().hex
-        probe = target_code() + "print('ready', flush=True)\n"
+        probe = target_code(head) + "print('ready', flush=True)\n"
         if abandon:
             probe += "import time; time.sleep(40)"
         result = subprocess.run(command(name, 7 if abandon else 24, probe), timeout=40,
@@ -107,9 +181,10 @@ def preflight():
         sites.require(result.returncode == (137 if abandon else 0) and result.stdout == b"ready\n")
 
 
-def exercise(test, payload, peers=None):
+def exercise(test, payload, head, peers=None):
     name = "ohh-015-writer-" + uuid4().hex
-    script = target_code() + (HERE / "target_case.py").read_text()
+    expected = expected_ids(head, test)
+    script = target_code(head) + target_program(head)
     script += f"\nexercise({test!r},{len(payload)},{sha256(payload).hexdigest()!r})"
     with sites.pool() as active:
         proc = active[name] = subprocess.Popen(command(name, 350, script), bufsize=0,
@@ -121,23 +196,25 @@ def exercise(test, payload, peers=None):
             sites.require(count and count > 0)
             view = view[count:]
         while True:
-            result = sites.launcher.receive(proc, 320 if test == "deadline" else 195)
+            result = sites.launcher.receive(proc, 325 if test in ("deadline", "fast") else 195)
             if "failed" in result:
-                print(result["failed"], result["at"], flush=True)
-                raise ValueError("target failure")
+                diagnostic(result)
             if "counts" in result:
                 sites.require(result["group"] == test and proc.wait(timeout=10) == 0)
                 check_result(test, result["counts"])
+                successes(expected, result["successes"], result["exceptional"])
+                if test in NATIVE:
+                    verify_completion(test, peers.completed)
                 break
             sites.require(peers is not None)
             sites.launcher.send(proc, peers.handle(**result))
     print(test, "passed", result["counts"][0], flush=True)
 
 
-def installed(test, payload, packages):
-    with sites.pool() as active:
+def installed(test, payload, packages, head):
+    with fixed_uploads(head), ExitStack() as stack, sites.pool() as active:
         group, bindings = sites.install(active, "ohh-015-" + uuid4().hex, packages, supervise=True)
-        exercise(test, payload, Peers(group, bindings))
+        exercise(test, payload, head, Peers(group, bindings, stack))
     return test
 
 
@@ -149,7 +226,7 @@ def main(source):
         sites.require(selected.strip() == BRANCH)
     head = build_release.revision()
     packages = sites.inputs(source)
-    preflight()
+    preflight(head)
     sites.verify_abandonment(sites.launcher, sites.WEB, sites.GATE)
     binary = compile_writer(head)
     sites.require(binary == compile_writer(head))
@@ -158,15 +235,18 @@ def main(source):
     # The timed groups have independent namespaces, databases, clocks,
     # signing material and watchdogs. Serialize all installed comparisons.
     with ThreadPoolExecutor(max_workers=3) as pool:
-        runs = [pool.submit(exercise, name, payload) for name in GROUPS]
-        check_cases([installed(case, payload, packages) for case in NATIVE])
+        runs = [pool.submit(exercise, name, payload, head) for name in GROUPS]
+        check_cases([installed(case, payload, packages, head) for case in NATIVE])
         for run in runs:
             run.result()
     sites.require(build_release.revision() == head)
-    print("48 isolated checks and three installed drills verified")
+    print("59 isolated checks and three installed drills verified")
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         raise SystemExit("Pass only the verified bare peer directory")
-    main(Path(sys.argv[1]).absolute())
+    try:
+        main(Path(sys.argv[1]).absolute())
+    except Exception:
+        raise SystemExit("qualification held") from None

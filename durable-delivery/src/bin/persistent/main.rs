@@ -95,7 +95,7 @@ impl Boot {
     fn validate(&self) -> Result<()> {
         let roots: BTreeSet<_> = self.roots.keys().map(String::as_str).collect();
         require(
-            roots == LIVE.into_iter().chain(["fence"]).collect()
+            roots == LIVE.into_iter().chain(["fence", "decision"]).collect()
                 && self.binding.valid()
                 && self.secret != [0; 32]
                 && bytes::<32>(&self.scope).is_some()
@@ -130,9 +130,16 @@ impl Boot {
         let roles: &[&str] = match req.command {
             Command::Fence => &["fence"],
             Command::Pause => &["operator"],
-            Command::Revoke => &["source"],
+            Command::Revoke | Command::Unlink => &["source"],
             Command::Retire => &["destination"],
-            Command::Resume => &LIVE,
+            Command::Resume => &[
+                "source",
+                "destination",
+                "approver",
+                "operator",
+                "observer",
+                "decision",
+            ],
             _ => &[
                 "source",
                 "destination",
@@ -140,6 +147,7 @@ impl Boot {
                 "operator",
                 "observer",
                 "worker",
+                "decision",
             ],
         };
         if roles.len() != envelope.signatures.len() {
@@ -203,11 +211,11 @@ fn run() -> Result<()> {
         outcome = json!({"ok":false});
         if let Some(req) = boot.verify(env, &state, &challenge, &checkpoint, now) {
             let deadline = state.limit(&req.command, req.expires);
-            let (changed, result) = state.apply(req.command, &boot, now)?;
+            let (changed, result) = state.apply(req.command, &boot, now, &checkpoint)?;
             if changed {
                 journal.commit(state, &checkpoint, deadline)?;
             }
-            if clock()? < deadline {
+            if changed || clock()? < deadline {
                 outcome = result;
             }
         }

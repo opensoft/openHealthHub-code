@@ -86,16 +86,17 @@ class Reader:
 
 
 class Rig:
-    def __init__(self, case, signers, scope):
+    def __init__(self, case, signers, scope, *, live=False):
         from copy import deepcopy
         self.api = module(case, "custody")
         self.signers = signers
         self.scope = scope
-        self.now = 200
+        self.live = live
+        self.now = self.api.clock_ns() if live else 200
         self.roster = {role: {"subject": fresh(), "key": signers[role].public.hex(),
                               "generation": 1, "scope": scope, "role": role,
                               "purpose": "billing", "audience": PROFILE,
-                              "valid_from": 100, "expires": 300, "revoked": False}
+                              "valid_from": self.now-100, "expires": self.now+(600_000_000_000 if live else 100), "revoked": False}
                        for role in ROLES}
         self.vault = Reader(signers["vault"], deepcopy(self.roster))
         self.issuer = Reader(signers["issuer"], self.roster)
@@ -105,7 +106,7 @@ class Rig:
         self.authority = self.api.Authority(
             self.scope, self.signers["release"].public,
             self.signers["vault"].public, self.signers["issuer"].public,
-            self.vault, self.issuer, clock=lambda: self.now)
+            self.vault, self.issuer, clock=self.api.clock_ns if self.live else lambda: self.now)
 
     def change(self, principal, **values):
         self.roster[principal].update(values)

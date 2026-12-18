@@ -1,9 +1,18 @@
 """Disposable test relay. The native practice votes on its open transaction."""
+import json
 from installed import run as sites
+from persistent.exchange import Session, canonical, digest, now
+from persistent.synthetic import Signer
 
 
 class Peers:
-    def __init__(self, processes, bindings):
+    def __init__(self, processes, bindings, stack):
+        self.signer = Signer(stack)
+        self.completed = self.voted = self.query = None
+        self.attempted = self.finished = self.reviewed = False
+        self.permit_until = self.release_until = 0
+        self.used = set()
+        self.workers = []
         self.sites = processes
         self.bindings = bindings
         self.relay = sites.Handoff(processes)
@@ -11,6 +20,73 @@ class Peers:
         self.packet = None
         self.job = None
         self.before = [self.relay.handle(i, "ledger") for i in range(3)]
+
+    def decide(self, payload):
+        """The observer holds a separate key. It can authorize only this drill."""
+        data = json.loads(payload)
+        sites.require(canonical(data).decode() == payload)
+        sites.require(data["challenge"] not in self.used and now() < data["expires"])
+        self.used.add(data["challenge"])
+        cmd = data["command"]
+        op = cmd["op"]
+        if op == "start":
+            sites.require(data["generation"] == len(self.workers) < 2)
+            sites.require(cmd["worker"] not in self.workers and self.current())
+            if self.workers:
+                sites.require(self.job and cmd["until"] == self.window)
+            else:
+                sites.require(now() < cmd["until"] <= now()+28_800_000)
+                self.window = cmd["until"]
+            self.workers.append(cmd["worker"])
+        elif not self.job or not self.workers or now() >= self.window:
+            return None
+        elif op == "admit":
+            sites.require(cmd["item"] == self.job and self.current())
+        elif not self.permitted(cmd):
+            return None
+        return self.signer.sign(Session.domain + payload.encode()).hex()
+
+    def permitted(self, cmd):
+        op, event = cmd["op"], self.job["event"]
+        match = cmd.get("delivery") == event["delivery_id"]
+        if op == "lease":
+            return match and not self.attempted and self.current()
+        if op == "vote" and self.waiting and match and self.current():
+            self.voted = cmd["token"]
+            self.permit_until = now()+1100
+            return True
+        if op == "settle":
+            return (self.finished and self.voted == cmd["token"] and self.current()
+                    and cmd["proof"] == self.committed())
+        if op in ("read", "release") and self.query and self.current():
+            expected = dict(op=op, delivery=event["delivery_id"], nonce=self.query["request_id"],
+                            consent=True, finality=True, revision=self.job["sequence"],
+                            source=event["source_id"], link=event["link_id"], lineage=digest(event),
+                            mapping=event["mapping_pin"], facts="2.0", relationship="1.0",
+                            purpose=event["purpose"])
+            if cmd == expected:
+                if op == "read":
+                    return self.packet is None
+                if self.packet and self.current_source():
+                    self.release_until = now()+1000
+                    return True
+        # This observer has no authority for retries, resume or history.
+        return False
+
+    def begin(self):
+        sites.require(self.finished and self.query is None and self.current())
+        self.query = self.relay.handle(0, "begin_review", visit=0)
+        sites.require(self.query["encounter_ref"] == self.job["event"]["encounter_ref"])
+        return self.query
+
+    def current_source(self):
+        return self.relay.handle(0, "current", event=self.job["event"],
+                                 request_id=self.query["request_id"]) is True
+
+    def finish(self):
+        sites.require(self.action == "read_final_facts" and self.current())
+        self.finished = self.relay.handle(0, "finish", accepted=True) == 1
+        return self.finished
 
     def current(self):
         if self.waiting:
@@ -33,25 +109,39 @@ class Peers:
         sites.launcher.send(self.sites[1], {"action": "crash_receive", "boundary": "ordinary",
                                            "frame": self.relay.frames[0], "event": event})
         sites.require(sites.receive(self.sites[1], 6) == {"vote": "effect"})
-        self.waiting = True
+        self.waiting = self.attempted = True
         return True
 
     def commit(self, permit):
         sites.require(self.waiting)
+        if permit:
+            sites.require(type(permit) is int and self.voted and self.current())
+            permit = min(permit, self.permit_until)
+            sites.require(now() < permit)
         self.waiting = False
         sites.launcher.send(self.sites[1], permit)
         return sites.receive(self.sites[1], 6) == "committed"
 
     def read(self, event, nonce):
+        sites.require(self.query["request_id"] == nonce and event == self.job["event"])
         result = self.relay.handle(0, "read", event=event, request_id=nonce)
         sites.require(result["request_id"] == nonce)
         self.packet = result["packet"]
         return True
 
+    def authorize_end(self, release):
+        permitted = (type(release) is int and self.current() and self.current_source()
+                     and now() < min(release, self.release_until))
+        result = self.end(permitted)
+        self.reviewed = permitted and result
+        return self.reviewed
+
     def end(self, release):
         packet, self.packet = self.packet, None
         result = self.relay.handle(0, "end_review", packet=packet if release else None)
-        return release and result["diagnosis_count"] == 1
+        return (release and result["diagnosis_count"] == 1
+                and self.relay.handle(0, "status", visit=0,
+                                      revision=result["revision"]) == "unchanged")
 
     def confirm(self, event):
         sites.require(event == self.job["event"])
@@ -74,6 +164,7 @@ class Peers:
                     action=self.action, status="accepted")
 
     def compare(self, nonce):
+        sites.require(self.reviewed and nonce == self.query["request_id"])
         source, practice = (self.relay.call(p, "observe", tasks=[self.job], held=[])
                             for p in self.sites[:2])
         sites.require(source["receipts"] == practice and len(practice) == 1)
@@ -93,9 +184,11 @@ class Peers:
         sites.require(self.relay.handle(2, "confirm", event=control) == "read_final_facts")
         sites.require(self.relay.handle(2, "finish", accepted=True) == 1)
         sites.require([self.relay.handle(i, "ledger") for i in (0, 1)] == after[:2])
+        self.completed = "test_native_commit_and_fresh_review"
         return True
 
     def held(self, lost):
+        sites.require(type(lost) is bool and self.attempted and not self.finished)
         # The chart receives no receipt. Discard the transient response
         # and inspect counts only. No historic lookup or second dispatch.
         sites.require(self.relay.handle(0, "finish", accepted=False) == 0)
@@ -105,16 +198,18 @@ class Peers:
             sites.require(after[0][key] == self.before[0][key])
         sites.require(after[0]["receipts"] == self.before[0]["receipts"] + int(lost))
         sites.require(after[0]["outbound"] == 1)
+        self.completed = "test_native_lost_reply" if lost else "test_native_revoke_during_prepare"
         return True
 
     def handle(self, operation, **fields):
         actions = {"current": self.current, "notification": self.notification,
                    "binding": lambda: self.bindings[0], "prepare": self.prepare,
-                   "commit": self.commit, "read": self.read, "end": self.end,
+                   "commit": self.commit, "read": self.read, "end": self.authorize_end,
                    "compare": self.compare, "held": self.held,
-                   "begin": lambda: self.relay.handle(0, "begin_review", visit=0),
-                   "finish": lambda: self.relay.handle(0, "finish", accepted=True) == 1,
+                   "begin": self.begin, "finish": self.finish,
+                   "public": lambda: self.signer.public.hex(), "decide": self.decide,
                    "confirm": self.confirm, "committed": self.committed,
                    "final": lambda event, nonce: self.relay.handle(0, "current", event=event,
                                                                   request_id=nonce)}
+        sites.require(type(operation) is str and operation in actions and self.completed is None)
         return actions[operation](**fields)

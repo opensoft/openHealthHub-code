@@ -30,6 +30,14 @@ def unpack(length, expected):
 
 
 class Results(unittest.TestResult):
+    def __init__(self):
+        super().__init__()
+        self.successes = []
+
+    def addSuccess(self, case):
+        self.successes.append(case.id())
+        super().addSuccess(case)
+
     def record(self, case, error):
         frames = traceback.extract_tb(error[-1])[-5:]
         # Never render an assertion, exception text or peer message.
@@ -77,4 +85,6 @@ def exercise(group, length, expected):
         counts = [result.testsRun, len(result.failures), len(result.errors), len(result.skipped)]
     finally:
         probe.pg("stop")
-    print(json.dumps({"group": group, "counts": counts}), flush=True)
+    print(json.dumps({"group": group, "counts": counts, "successes": result.successes,
+                      "exceptional": len(result.expectedFailures)+len(result.unexpectedSuccesses)}),
+          flush=True)

@@ -33,6 +33,7 @@ pub(super) enum Command {
     Pause,
     Resume,
     Revoke,
+    Unlink,
     Retire,
     Check,
     Admit {
@@ -88,10 +89,22 @@ pub(super) struct State {
     fenced: bool,
     paused: bool,
     revoked: bool,
+    unlinked: bool,
+    predecessors: Vec<Generation>,
     retired: bool,
     jobs: Vec<Job>,
     spent: BTreeSet<Uuid>,
     pending: BTreeMap<Uuid, Review>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Generation {
+    number: u64,
+    worker: String,
+    started: u64,
+    count: u8,
+    fenced_at: u64,
+    checkpoint: String,
 }
 
 fn ids(job: &Item) -> [Uuid; 3] {
@@ -114,6 +127,8 @@ impl State {
 
     pub fn report(&self) -> Value {
         json!({"generation":self.generation,"started":self.started,"until":self.until,
+               "prior_counts":self.predecessors.iter().rev().take(64).map(|g|g.count).collect::<Vec<_>>(),
+               "chain":super::digest(&serde_json::to_vec(&self.predecessors).unwrap()),
                "deadline":self.deadline(),"count":self.count,"jobs":self.jobs.len(),
                "attempts":self.jobs.iter().map(|j|j.attempts as u64).sum::<u64>(),
                "settled":self.jobs.iter().filter(|j|j.settled).count(),"reads":self.spent.len(),
@@ -122,13 +137,23 @@ impl State {
 
     pub fn limit(&self, cmd: &Command, expires: u64) -> u64 {
         match cmd {
-            Command::Fence | Command::Revoke | Command::Retire | Command::Pause => expires,
+            Command::Unlink
+            | Command::Fence
+            | Command::Revoke
+            | Command::Retire
+            | Command::Pause => expires,
             Command::Start { until, .. } => expires.min(*until),
             _ => expires.min(self.deadline()),
         }
     }
 
-    pub fn apply(&mut self, cmd: Command, boot: &Boot, now: u64) -> Result<(bool, Value)> {
+    pub fn apply(
+        &mut self,
+        cmd: Command,
+        boot: &Boot,
+        now: u64,
+        checkpoint: &str,
+    ) -> Result<(bool, Value)> {
         use Command::*;
         let denied = (false, answer(false));
         match cmd {
@@ -140,11 +165,23 @@ impl State {
                 self.retired = true;
                 self.pending.clear();
             }
+            Unlink => {
+                self.unlinked = true;
+                self.pending.clear();
+            }
             Revoke => {
                 self.revoked = true;
                 self.pending.clear();
             }
             Fence if self.generation > 0 && !self.fenced => {
+                self.predecessors.push(Generation {
+                    number: self.generation,
+                    worker: self.worker.clone(),
+                    started: self.started,
+                    count: self.count,
+                    fenced_at: now,
+                    checkpoint: checkpoint.to_owned(),
+                });
                 self.fenced = true;
                 self.pending.clear();
             }
@@ -173,6 +210,7 @@ impl State {
                 self.fenced = false;
             }
             _ if self.generation == 0
+                || self.revoked
                 || self.retired
                 || self.fenced
                 || self.count >= 64
@@ -198,8 +236,8 @@ impl State {
         use Command::*;
         let success = match cmd {
             Check => !self.revoked,
-            Admit { item } => !self.revoked && self.admit(boot, item, None),
-            History { item, prior } => self.revoked && self.admit(boot, item, Some(prior)),
+            Admit { item } => !self.unlinked && self.admit(boot, item, None),
+            History { item, prior } => self.unlinked && self.admit(boot, item, Some(prior)),
             Lease { delivery } => {
                 let generation = self.generation;
                 let Some(job) = self.job(delivery) else {
@@ -285,7 +323,7 @@ impl State {
 
     fn job(&mut self, id: Uuid) -> Option<&mut Job> {
         self.jobs.iter_mut().find(|j| {
-            j.item.event.delivery_id == id && !j.held && !j.settled && j.historical == self.revoked
+            j.item.event.delivery_id == id && !j.held && !j.settled && j.historical == self.unlinked
         })
     }
 
@@ -300,7 +338,8 @@ impl State {
         {
             return false;
         }
-        for job in &mut self.jobs {
+        let mut disputed = BTreeSet::new();
+        for job in &self.jobs {
             if job.item == item {
                 return false;
             }
@@ -308,9 +347,17 @@ impl State {
                 || (job.item.event.encounter_ref == e.encounter_ref
                     && item.sequence == job.item.sequence)
             {
-                job.held = true;
-                return false;
+                disputed.insert(job.item.event.encounter_ref);
             }
+        }
+        if !disputed.is_empty() {
+            disputed.insert(e.encounter_ref);
+            for job in &mut self.jobs {
+                if disputed.contains(&job.item.event.encounter_ref) {
+                    job.held = true;
+                }
+            }
+            return false;
         }
         let previous = self
             .jobs
@@ -348,7 +395,8 @@ impl State {
     }
 
     fn reviewable(&self, r: &Review) -> bool {
-        if self.revoked
+        if self.unlinked
+            || self.revoked
             || !valid(r.nonce)
             || !r.consent
             || !r.finality

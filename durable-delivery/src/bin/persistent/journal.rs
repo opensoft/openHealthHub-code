@@ -56,7 +56,7 @@ impl Journal {
         let key =
             LessSafeKey::new(UnboundKey::new(&aead::AES_256_GCM, &boot.secret).map_err(|_| "key")?);
         let mut this = Self { db, key, aad };
-        require(!Path::new("pending").try_exists()?)?;
+        require(!Path::new("pending").try_exists()? && !Path::new("publishing").try_exists()?)?;
         if init {
             require(!Path::new("witness").try_exists()?)?;
             let data = this.seal(&State::default())?;
@@ -91,7 +91,8 @@ impl Journal {
         require(
             body.len() > 28
                 && fs::read_to_string("witness")? == hash
-                && !Path::new("pending").try_exists()?,
+                && !Path::new("pending").try_exists()?
+                && !Path::new("publishing").try_exists()?,
         )?;
         let iv = Nonce::try_assume_unique_for_key(&body[..12]).map_err(|_| "iv")?;
         let data = self
@@ -114,7 +115,21 @@ impl Journal {
         require(tx.execute("UPDATE public.persistent SET body=$1 WHERE id=1", &[&body])? == 1)?;
         let now = clock()?;
         require(now >= state.last && now < deadline)?;
+        // The marker is intentionally retained on any indeterminate write.
+        // Never reopen a late resume after a successful database commit.
+        let marker = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open("publishing")?;
+        marker.sync_all()?;
+        let directory = File::open(".")?;
+        directory.sync_all()?;
         tx.commit()?;
-        publish(&body)
+        publish(&body)?;
+        require(clock()? < deadline)?;
+        fs::remove_file("publishing")?;
+        directory.sync_all()?;
+        Ok(())
     }
 }

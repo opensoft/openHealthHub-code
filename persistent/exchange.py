@@ -5,12 +5,17 @@ location, receipt lookup, implicit grant or API for externally supplied frames.
 """
 from hashlib import sha256
 import json
+import os
+from pathlib import Path
 import secrets
+from threading import RLock
 import select
 import subprocess
 import time
 
 from distribution import seal
+from persistent import profile
+from persistent.custody import valid_key
 
 
 def canonical(data):
@@ -30,6 +35,80 @@ def require(condition):
         raise ValueError("held")
 
 
+WRITER = Path("/run/openhealthhub/persistent")
+ENROLL = b"openHealthHub/persistent/enrollment/v1\0"
+
+
+def controls():
+    root = Path(__file__).resolve().parents[1]
+    return {name: (root / path).read_bytes() for name, path in {
+        "Cargo.lock": "durable-delivery/Cargo.lock",
+        "upstreams.lock.json": "../spec/contracts/upstreams.lock.json",
+        "openchart-mapping.json": "../spec/contracts/v1/openchart-mapping.json",
+        "profile.py": "persistent/profile.py", "custody.py": "persistent/custody.py",
+        "operator.md": "persistent/operator.md", "seal.py": "distribution/seal.py",
+    }.items()}
+
+
+def enrollment_message(scope, binding, decision, target):
+    return ENROLL + canonical(dict(
+        scope=scope, binding=binding, decision=decision.hex(), target=target,
+        writer=sha256(WRITER.read_bytes()).hexdigest(),
+        controller=sha256(Path(__file__).read_bytes()).hexdigest()))
+
+
+def verify_enrollment(enrollment, authority, binding, decision, installer):
+    require(enrollment is not None and valid_key(decision))
+    inputs, proof, target = enrollment
+    require(profile.snapshot(inputs["observe"]) == target)
+    message = enrollment_message(authority.scope, binding, decision, target)
+    require(seal.authentic(authority.release, proof, message))
+    disabled = profile.start(**inputs, members=controls(), authority=authority,
+                             installer=installer)
+    require(disabled.digest == authority.scope and profile.snapshot(inputs["observe"]) == target)
+    require(message == enrollment_message(authority.scope, binding, decision, target))
+
+
+def ready(fd, writing, deadline):
+    remaining = deadline - now()
+    if remaining > 0:
+        reading, writable, _ = select.select([] if writing else [fd], [fd] if writing else [],
+                                           [], remaining / 1000)
+        if (reading or writable) and now() < deadline:
+            return
+    raise TimeoutError("held")
+
+
+def read_frame(fd, deadline):
+    os.set_blocking(fd, False)
+    data = bytearray()
+    while len(data) < 8192:
+        ready(fd, False, deadline)
+        try:
+            chunk = os.read(fd, 8192-len(data))
+        except BlockingIOError:
+            continue
+        require(chunk)
+        data.extend(chunk)
+        if b"\n" in chunk:
+            require(data.count(b"\n") == 1 and data.endswith(b"\n"))
+            return json.loads(data)
+    raise ValueError("held")
+
+
+def write_frame(fd, data, deadline):
+    os.set_blocking(fd, False)
+    view = memoryview(data)
+    while view:
+        ready(fd, True, deadline)
+        try:
+            count = os.write(fd, view)
+        except BlockingIOError:
+            continue
+        require(count > 0)
+        view = view[count:]
+
+
 class Session:
     """Own one private pipe. A restart never creates a new installation."""
     domain = b"openHealthHub/persistent/writer/v1\0"
@@ -37,7 +116,16 @@ class Session:
               "operator": "pause", "approver": "publish", "observer": "observe", "fence": "fence"}
     votes = ("source", "destination", "operator", "approver", "observer")
 
-    def __init__(self, folder, binding, authority, signers):
+    def __init__(self, folder, binding, authority, signers, *, enrollment=None,
+                 decision=None, decide=None):
+        require(callable(decide) and decision not in {key.public for key in signers.values()})
+        self.verify = lambda: verify_enrollment(enrollment, authority, binding, decision,
+                                                signers["installer"].sign)
+        self.verify()
+        self.lock = RLock()
+        self.decide = decide
+        self.actors = {}
+        self.expires = 0
         self.folder = folder
         self.authority = authority
         self.signers = signers
@@ -46,16 +134,17 @@ class Session:
         self.state = None
         self.boot = canonical(dict(
             binding=binding, scope=authority.scope, secret=list(secrets.token_bytes(32)),
-            roots={role: signers[role].public[12:].hex() for role in (*self.votes, "fence")}))
+            roots={role: signers[role].public[12:].hex() for role in (*self.votes, "fence")}
+            | {"decision": decision[12:].hex()}))
 
     def spawn(self, initialize):
+        self.verify()
         proc = subprocess.Popen(
-            ["/run/openhealthhub/persistent", "init" if initialize else "open"],
+            [WRITER, "init" if initialize else "open"],
             cwd=self.folder, env={}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL)
         try:
-            proc.stdin.write(self.boot + b"\n")
-            proc.stdin.flush()
+            write_frame(proc.stdin.fileno(), self.boot + b"\n", now()+7000)
             return proc
         except OSError:
             proc.kill()
@@ -63,11 +152,7 @@ class Session:
             raise ValueError("held") from None
 
     def receive(self):
-        pipe = self.process.stdout
-        require(select.select([pipe], [], [], 7)[0])
-        line = pipe.readline(8192)
-        require(line.endswith(b"\n"))
-        return json.loads(line)
+        return read_frame(self.process.stdout.fileno(), now()+7000)
 
     def open(self, initialize=False):
         require(self.process is None and (not initialize or self.state is None))
@@ -89,7 +174,7 @@ class Session:
 
     def frame(self, request):
         op = request["command"]["op"]
-        single = {"pause": "operator", "revoke": "source", "retire": "destination",
+        single = {"pause": "operator", "revoke": "source", "unlink": "source", "retire": "destination",
                   "fence": "fence"}
         roles = self.votes if op == "resume" else (*self.votes, "worker")
         if op in single:
@@ -97,22 +182,39 @@ class Session:
         payload = canonical(request)
         message = self.domain + payload
         context = sha256(message).hexdigest()
-        signatures = {}
+        signatures, actors = {}, {}
         for role in roles:
             signer = self.worker if role == "worker" else self.signers[role]
-            self.authority.require(self.duties[role], context, signer.sign)
+            self.authority.require(self.duties[role], context, signer.sign, actors=actors)
             signatures[role] = signer.sign(message).hex()
+        if op not in single:
+            decision = self.decide(message)
+            if decision is not None:
+                signatures["decision"] = decision.hex()
+        self.authority.recheck(actors)
+        self.actors = actors
         return {"payload": payload.decode(), "signatures": signatures}
 
+    def permit(self, result):
+        if self.process is None or self.state is not result or not result["ok"]:
+            return False
+        self.authority.recheck(self.actors)
+        end = min(result.get("expires", self.expires), self.expires, result["deadline"])
+        return end if now() < end else False
+
     def send(self, op, **fields):
+        with self.lock:
+            return self._send(op, fields)
+
+    def _send(self, op, fields):
         require(self.process is not None)
         request = {k: self.state[k] for k in ("challenge", "checkpoint", "generation")}
         request.update(expires=now()+1800, command=dict(op=op, **fields))
         frame = self.frame(request)
         require(now() < request["expires"])
         try:
-            self.process.stdin.write(canonical(frame) + b"\n")
-            self.process.stdin.flush()
+            self.expires = request["expires"]
+            write_frame(self.process.stdin.fileno(), canonical(frame) + b"\n", self.expires)
             self.state = self.receive()
             return self.state
         except (OSError, ValueError):
@@ -130,14 +232,14 @@ def deliver(session, job, peer):
     require(peer("prepare", event=event) is True)
     # The installed practice has the original transaction open. An absent
     # decision, stale generation or expired permit rolls it back.
-    permit = False
-    try:
-        if peer("current") is True:
-            vote = session.send("vote", delivery=delivery, token=lease["token"])
-            if vote["ok"] and now() < vote["expires"]:
-                permit = vote["expires"]
-    finally:
-        committed = peer("commit", permit=permit)
+    with session.lock:
+        permit = False
+        try:
+            if peer("current") is True:
+                vote = session.send("vote", delivery=delivery, token=lease["token"])
+                permit = session.permit(vote)
+        finally:
+            committed = peer("commit", permit=permit)
     require(permit and committed is True and peer("current") is True)
     # The pinned practice checks both the original signed response and its
     # committed native row on this pipe. Never reconstruct a lost response.
@@ -171,8 +273,13 @@ def review(session, job, peer):
         require(session.send("read", **request)["ok"])
         require(peer("read", event=event, nonce=nonce) is True)
         require(peer("current") is True and peer("final", event=event, nonce=nonce) is True)
-        released = session.send("release", **request)["ok"]
+        with session.lock:
+            permit = session.send("release", **request)
+            released = session.permit(permit)
+            if released:
+                received = peer("end", release=released)
     finally:
-        received = peer("end", release=released)
+        if not released:
+            peer("end", release=False)
     require(released and received is True)
     return nonce
