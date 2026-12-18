@@ -95,11 +95,23 @@ class Peers:
         sites.require([self.relay.handle(i, "ledger") for i in (0, 1)] == after[:2])
         return True
 
+    def held(self, lost):
+        # The chart receives no receipt. Discard the transient response
+        # and inspect counts only. No historic lookup or second dispatch.
+        sites.require(self.relay.handle(0, "finish", accepted=False) == 0)
+        after = [self.relay.handle(i, "ledger") for i in range(3)]
+        sites.require(after[1:] == self.before[1:])
+        for key in ("accepted", "billing", "batches"):
+            sites.require(after[0][key] == self.before[0][key])
+        sites.require(after[0]["receipts"] == self.before[0]["receipts"] + int(lost))
+        sites.require(after[0]["outbound"] == 1)
+        return True
+
     def handle(self, operation, **fields):
         actions = {"current": self.current, "notification": self.notification,
                    "binding": lambda: self.bindings[0], "prepare": self.prepare,
                    "commit": self.commit, "read": self.read, "end": self.end,
-                   "compare": self.compare,
+                   "compare": self.compare, "held": self.held,
                    "begin": lambda: self.relay.handle(0, "begin_review", visit=0),
                    "finish": lambda: self.relay.handle(0, "finish", accepted=True) == 1,
                    "confirm": self.confirm, "committed": self.committed,
