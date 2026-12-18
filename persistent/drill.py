@@ -16,9 +16,16 @@ PREFIX = b"openHealthHub/persistent/rehearsal-only/v1\0"
 TICKS = 2*SLOT//PERIOD
 
 
+def allowed(packet):
+    tick, op = packet["tick"], packet["operation"]
+    return (packet["slot"] == 0 and type(tick) is int and
+            ((op == "open" and tick == 0) or (op == "pulse" and 0 <= tick < TICKS)
+             or (op == "measure" and 0 < tick <= TICKS)))
+
+
 class Probe(Challenge):
     def __init__(self, schedule, packet):
-        require(packet["slot"] == 0 and schedule.attended != 0 and 0 <= packet["tick"] < TICKS)
+        require(schedule.attended != 0 and allowed(packet))
         super().__init__(schedule, packet)
 
     def message(self, role):
@@ -31,9 +38,7 @@ def permit(role, message, scope):
     require(role in roles(False) and message.startswith(prefix))
     data = json.loads(message[len(prefix):])
     packet = data["request"]
-    require(data["attended"] is False and data["scope"] == scope and packet["slot"] == 0
-            and packet["operation"] in ("open", "pulse", "measure")
-            and 0 <= packet["tick"] < TICKS)
+    require(data["attended"] is False and data["scope"] == scope and allowed(packet))
     return True
 
 

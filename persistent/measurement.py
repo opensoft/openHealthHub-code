@@ -1,4 +1,4 @@
-"""Single-process qualification observer. Only the short rehearsal is exposed locally."""
+"""Installed workload observation. Each measurement spans setup through disposal."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from hashlib import sha256
@@ -49,16 +49,23 @@ class Measurement:
         check_live(self.live)
         if request["operation"] == "decide":
             if json.loads(request["payload"])["command"]["op"] == "admit":
-                self.load.admit(elapsed())
-                if self.guard:
-                    self.guard.backlog = 1
+                return self.load.reserve(elapsed())
+        return True
+
+    def accepted(self, op):
+        stamp = elapsed()
+        self.load.accepted(op, stamp)
+        if self.guard:
+            self.guard.backlog = self.load.backlog
+            self.guard.progress.change(stamp, self.load.backlog > 0)
 
     def after(self, request, result):
         op = request["operation"]
         if op == "finish" and result is True:
             self.load.commit(elapsed())
             if self.guard:
-                self.guard.backlog = 0
+                self.guard.backlog = self.load.backlog
+                self.guard.progress.change(elapsed(), False)
         if op == "fenced" and result is True:
             budget = request["budget"]
             sites.require(budget.keys() == {"count", "prior_counts"})
@@ -68,7 +75,7 @@ class Measurement:
         sites.require(self.counts is None and self.live())
         self.names.append(writer)
         sites.require(len(set(self.names)) == 7)
-        self.fenced = peer.fence_generation == len(peer.workers) == 2
+        self.fenced = peer.fence_generation == len(peer.workers) == 1
         self.counts = peer.counts
         with ThreadPoolExecutor(max_workers=7) as readers:
             self.peak, _ = capacity(readers.map(peak, self.names))

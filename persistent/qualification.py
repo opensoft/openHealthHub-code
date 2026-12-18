@@ -92,11 +92,12 @@ class Channels:
                     and stream.type == socket.SOCK_SEQPACKET and not stream.get_inheritable()
                     and not stream.getsockname() and not stream.getpeername())
             require(stream not in self.pipes)
-            stream.setblocking(False)
             self.pipes[stream] = role
 
     def exchange(self, challenge, deadline):
         pending = self.pipes.copy()
+        for stream in pending:
+            stream.setblocking(False)
         for stream, role in pending.items():
             message = challenge.message(role)
             require(elapsed() < deadline and stream.send(message) == len(message))
@@ -112,6 +113,14 @@ class Channels:
                 proofs[pending.pop(stream)] = data
         require(elapsed() < deadline)
         return proofs
+
+    def notify(self, role, message, deadline):
+        stream, = (s for s, label in self.pipes.items() if label == role)
+        stream.setblocking(False)
+        require(elapsed() < deadline and stream.send(message) == len(message))
+        ready, _, _ = select.select([stream], [], [], max(0, deadline-elapsed())/1000)
+        require(ready and elapsed() < deadline)
+        return stream.recv(65)
 
     def close(self):
         for stream in self.pipes:
@@ -139,16 +148,34 @@ class Lease:
         self.bounds = (0, 0)
         self.until = 0
         self.closed = False
+        self.window = None
+
+    def bound(self, start, end):
+        wall = utc_ms()
+        require(not self.closed and self.window is None and start <= wall < end)
+        self.window = start, end
+        self.until = elapsed()+end-wall
+
+    def cutoff(self):
+        if self.closed:
+            return 0
+        if self.window is None:
+            return self.bounds[1]
+        boot, wall = elapsed(), utc_ms()
+        if not self.window[0] <= wall < self.window[1]:
+            self.close()
+            return 0
+        return min(self.bounds[1], self.until, boot+self.window[1]-wall)
 
     def renew(self, start, end, until):
         require(not self.closed and start >= self.bounds[1] and start < end <= start+PERIOD
                 and start < until)
-        self.until = until
-        self.bounds = start, min(end, until)
+        self.until = min(until, self.until) if self.window else until
+        require(start < self.until)
+        self.bounds = start, min(end, self.until)
 
     def live(self):
-        start, end = self.bounds
-        return not self.closed and start <= elapsed() < end
+        return not self.closed and self.bounds[0] <= elapsed() < self.cutoff()
 
     def close(self):
         self.closed = True
@@ -160,34 +187,69 @@ def turnover(index, intervals, samples, removed, closed):
     return True
 
 
+class Progress:
+    """Watch admitted work independently of the signing loop and installation time."""
+    def __init__(self):
+        self.since = None
+        self.failed = False
+
+    def change(self, at, eligible):
+        self.since = at if eligible else None
+
+    def check(self, at):
+        queued = self.since
+        if self.failed or (queued is not None and at-queued >= 30_000):
+            self.failed = True
+            raise ValueError("stalled work")
+        return True
+
+
 class Load:
-    """Instrument the actual single-slot admission path, independently of memory pressure."""
+    """Count signed writer outcomes on the one-job path and time the native effect."""
+    sequence = ("admit", "lease", "vote", "settle", "read", "release")
+
     def __init__(self):
         self.start = self.service = self.peak = None
-        self.refused = 0
+        self.refused = self.decisions = self.backlog = self.high = 0
+        self.commits = {}
 
-    def admit(self, at):
+    def reserve(self, at):
+        require(number(at))
         if self.start is not None:
             self.refused += 1
-            raise ValueError("admission capacity")
-        require(number(at))
+            return False
         self.start = at
+        return True
+
+    def admit(self, at):
+        require(self.reserve(at))
+
+    def accepted(self, op, at):
+        require(number(at) and self.start is not None and at >= self.start)
+        require(self.decisions < len(self.sequence) and self.sequence[self.decisions] == op)
+        self.decisions += 1
+        if op == "admit":
+            self.backlog += 1
+            self.high = max(self.high, self.backlog)
 
     def commit(self, at):
         require(number(at) and self.start is not None and self.start < at < self.start+SLOT
                 and self.service is None)
         self.service = at-self.start
+        second = at//1000
+        self.commits[second] = self.commits.get(second, 0)+1
+        self.backlog -= 1
 
     def fenced(self, count, previous):
-        require(self.peak is None and type(previous) is list and len(previous) == 1)
-        require(all(number(k) and 0 < k <= 64 for k in [count, *previous]))
-        self.peak = max(count, *previous)
+        require(self.peak is None and previous == [] and number(count))
+        require(count == self.decisions == len(self.sequence) and self.backlog == 0)
+        self.peak = count
 
     def report(self):
-        require(self.service and self.peak)
-        return dict(commits=1, service_ms=self.service, peak_backlog=1,
+        require(self.service and self.peak and self.commits)
+        return dict(commits=sum(self.commits.values()), service_ms=self.service, peak_backlog=self.high,
                     peak_decisions=self.peak, decision_limit=64,
-                    peak_commits_per_second=1, refused=self.refused)
+                    peak_commits_per_second=max(self.commits.values()), refused=self.refused)
 
 
 class Inventory:
@@ -245,6 +307,8 @@ class Controller:
         self.backlog = 0
         self.opened = 0
         self.closed = []
+        self.observed = []
+        self.progress = Progress()
         self.peak = {}
 
     def halt(self):
@@ -270,6 +334,7 @@ class Controller:
         turnover(slot+1, self.day.intervals, self.day.pulses, removed, receipt)
         self.link.retire(slot)
         self.closed.append(self.plan.end(slot))
+        self.observed.append(utc_ms())
 
     def pulse(self):
         try:
@@ -284,10 +349,19 @@ class Controller:
                 if slot:
                     self.close_shift(slot-1, deadline)
                     self.lease = Lease()
+                self.lease.bound(self.plan.start+slot*WINDOW, self.plan.end(slot))
                 self.authorize(slot, "open", deadline)
                 self.day.open(slot, sha256(self.plan.keys[slot]["operator"]).hexdigest(),
                               attended=slot == self.plan.attended)
                 self.opened += 1
+            try:
+                self.progress.check(elapsed())
+            except ValueError:
+                try:
+                    self.halt()
+                finally:
+                    self.link.incident(slot, "stall")
+                raise
             self.authorize(slot, "pulse", deadline, status(slot, self.backlog, self.measuring))
             self.day.pulse(True)
             self.stop.beat(deadline+PERIOD)
@@ -307,9 +381,10 @@ class Controller:
                     and 0 < load["peak_decisions"] <= load["decision_limit"] == 64
                     and 0 < load["service_ms"] <= row["latency_ms"])
             self.stop.confirm()
+            require(self.lease.live())
             # Validate the closed row before any external communication.
             self.day.record(self.day.intervals, row)
-            self.authorize(self.opened-1, "measure", self.lease.bounds[1],
+            self.authorize(self.opened-1, "measure", self.lease.cutoff(),
                            dict(outcome=row, capacity=load))
             for k in ("peak_backlog", "peak_decisions", "service_ms", "peak_commits_per_second"):
                 self.peak[k] = max(load[k], self.peak.get(k, 0))
@@ -326,7 +401,8 @@ class Controller:
             require(self.stop.close() is True)
             self.finished = True
             return dict(totals=totals, samples=self.day.pulses, peaks=self.peak,
-                        boundaries=[self.plan.start, *self.closed], seconds=DAY//1000)
+                        boundaries=[self.plan.start, *self.closed], seconds=DAY//1000,
+                        observed_closures=self.observed)
         except Exception:
             self.halt()
             raise ValueError("day incomplete") from None
@@ -349,9 +425,11 @@ def observe(task, guard, ticks):
         for tick in range(ticks):
             due = guard.day.origin + tick*PERIOD
             time.sleep(max(0, (due-elapsed())/1000))
-            guard.pulse()
-            if tick % (SLOT//PERIOD) == 0:
+            next_cohort = tick % (SLOT//PERIOD) == 0
+            if next_cohort:
                 require(pending is None and guard.day.intervals == tick*PERIOD//SLOT)
+            guard.pulse()
+            if next_cohort:
                 guard.measuring = True
                 pending = workers.submit(task, guard)
             if pending is not None:
@@ -386,6 +464,33 @@ class Roster:
                 seen.add(inode)
             self.channels.append(channel)
         self.slot = 0
+
+    def incident(self, slot, cause):
+        require(slot == self.slot < 3 and cause == "stall")
+        for role in ("operator", "backup"):
+            decision = Challenge(self.schedule, dict(operation="incident", slot=slot,
+                                                       cause=cause, recipient=role))
+            message = decision.message(role)
+            deadline = elapsed()+PERIOD
+            try:
+                receipt = self.channels[slot].notify(role, message, deadline)
+                signed(decision.keys[role], receipt, message)
+                require(elapsed() < deadline)
+                return role
+            except (OSError, ValueError):
+                continue
+        raise ValueError("unacknowledged incident")
+
+    def ready(self):
+        # Reachability only. No future authorization or human attendance inferred.
+        require(self.slot == 0 and utc_ms() < self.schedule.start)
+        for slot, channel in enumerate(self.channels):
+            packet = dict(operation="readiness", slot=slot, tick=0, interval=0, row=None)
+            challenge = Challenge(self.schedule, packet)
+            deadline = elapsed()+PERIOD
+            require(challenge.verify(channel.exchange(challenge, deadline)) and elapsed() < deadline)
+        require(utc_ms() < self.schedule.start)
+        return True
 
     def exchange(self, challenge, deadline):
         require(self.slot < 3 and challenge.keys is self.schedule.keys[self.slot])

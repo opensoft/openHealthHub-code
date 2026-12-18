@@ -25,7 +25,16 @@ def verify_fence(receipts, peer):
     return True
 
 
+MEASURED = "test_native_measured_set"
+
+
 class Peers:
+    meter = None
+    observation = None
+
+    def cutoff(self, deadline):
+        return min(deadline, self.observation()) if self.observation else deadline
+
     def __init__(self, processes, bindings, stack, test):
         self.test = test
         self.saved = self.failed_at = self.duration = None
@@ -53,7 +62,7 @@ class Peers:
     def opened(self, key):
         attestor = DER + bytes.fromhex(key)
         sites.require(valid_key(attestor) and not self.waiting and self.packet is None)
-        sites.require(self.attestor != attestor)
+        sites.require(self.attestor != attestor and (self.meter is None or self.attestor is None))
         sites.require(self.attest(key) is True)
         self.attestor = attestor
         self.read_vote = self.lease_vote = self.pending = None
@@ -67,9 +76,13 @@ class Peers:
         message = ACCEPTED + until.to_bytes(8, "big") + payload.encode()
         sites.require(seal.authentic(self.attestor, bytes.fromhex(proof), message))
         frame = json.loads(payload)
-        cmd, deadline = frame["command"], until
-        sites.require(now() < deadline <= frame["expires"])
+        cmd, deadline = frame["command"], self.cutoff(until)
+        sites.require(now() < deadline <= until <= frame["expires"])
         op = cmd["op"]
+        if self.meter is not None:
+            self.meter.accepted(op)
+        if self.meter is not None and op in ("admit", "settle"):
+            return True
         if op == "retry":
             self.retrying = True
             self.retry_due = now()+2000
@@ -277,7 +290,7 @@ class Peers:
         sites.require(self.waiting)
         if permit:
             sites.require(type(permit) is int and self.voted and self.current())
-            permit = min(permit, self.permit_until)
+            permit = self.cutoff(min(permit, self.permit_until))
             sites.require(now() < permit)
         self.waiting = False
         sites.launcher.send(self.sites[1], permit)
@@ -291,7 +304,7 @@ class Peers:
         sites.require(self.query["request_id"] == nonce and event == self.job["event"])
         vote, self.read_vote = getattr(self, "read_vote", None), None
         sites.require(vote and vote[:2] == (event["delivery_id"], nonce))
-        sites.require(self.packet is None and self.current() and now() < vote[2])
+        sites.require(self.packet is None and self.current() and now() < self.cutoff(vote[2]))
         result = self.relay.handle(0, "read", event=event, request_id=nonce)
         sites.require(result["request_id"] == nonce)
         self.packet = result["packet"]
@@ -299,7 +312,7 @@ class Peers:
 
     def authorize_end(self, release):
         permitted = (type(release) is int and self.current() and self.current_source()
-                     and now() < min(release, self.release_until))
+                     and now() < self.cutoff(min(release, self.release_until)))
         result = self.end(permitted)
         self.reviewed = permitted and result
         return self.reviewed
@@ -361,7 +374,9 @@ class Peers:
             sites.require(self.duration is not None)
         if self.test in ("test_native_failover", "test_native_commit_and_fresh_review"):
             sites.require(self.fence_generation == len(self.workers) == 2)
-        sites.require(self.test in ("test_native_commit_and_fresh_review", "test_native_cold_restore",
+        if self.test == MEASURED:
+            sites.require(self.meter is not None and self.fence_generation == len(self.workers) == 1)
+        sites.require(self.test in (MEASURED, "test_native_commit_and_fresh_review", "test_native_cold_restore",
                                     "test_native_failover",
                                     "test_native_recovered_reply", "test_native_explicit_retry"))
         sites.require((self.test == "test_native_recovered_reply") == self.lookup)

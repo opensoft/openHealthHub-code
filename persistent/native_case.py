@@ -160,8 +160,29 @@ class Native(Writer):
         self.assertEqual(probe.sql("SELECT pg_try_advisory_lock(15015)"), "t")
         self.assertTrue(rpc("compare", nonce=nonce))
 
-    def test_native_commit_and_fresh_review(self):
+    def acknowledge(self):
+        state = self.api.state
+        self.assertTrue(rpc("accepted", proof=state["accepted"], until=state["accepted_until"]))
+
+    def test_native_measured_set(self):
         self.ok("start", worker=self.keys["worker"].public[12:].hex(), until=rpc("limit"))
+        process = self.api.process
+        job = rpc("notification")
+        self.ok("admit", item=job)
+        self.acknowledge()
+        self.assertTrue(self.exchange.deliver(self.api, job, rpc))
+        self.acknowledge()
+        self.assertEqual(self.api.state["settled"], 1)
+        nonce = self.exchange.review(self.api, job, rpc)
+        self.assertTrue(nonce)
+        self.assertEqual(self.api.state["reads"], 1)
+        self.fenced()
+        self.assertIs(self.api.process, process)
+        self.assertIsNone(process.poll())
+        self.assertTrue(rpc("compare", nonce=nonce))
+
+    def test_native_commit_and_fresh_review(self):
+        self.start()
         job = rpc("notification")
         self.ok("admit", item=job)
         self.ok("fence")

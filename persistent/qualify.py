@@ -23,7 +23,7 @@ import sandbox
 import seal
 import service
 from installed import run as sites
-from persistent.peer_case import Peers, verify_fence
+from persistent.peer_case import MEASURED, Peers, verify_fence
 from persistent.standby import Failover, verify_status
 from persistent.recovery import Handover, observe_round, sealed_journal
 from persistent.exchange import now
@@ -38,6 +38,7 @@ from persistent.retention import disposal
 NATIVE = ("test_native_commit_and_fresh_review", "test_native_lost_reply",
           "test_native_revoke_during_prepare", "test_native_recovered_reply",
           "test_native_explicit_retry", "test_native_cold_restore", "test_native_failover")
+INSTALLED = (*NATIVE, MEASURED)
 GROUPS = {"controls": 29, "evidence": 47, "fast": 41, "stop": 1, "deadline": 1, "retry": 1}
 BRANCH = "015-persistent-deployment-profile"
 
@@ -55,7 +56,7 @@ def successes(expected, ids, exceptional):
 
 
 def verify_completion(test, completed):
-    if test not in NATIVE or completed != test:
+    if test not in INSTALLED or completed != test:
         raise ValueError("incomplete installed coverage")
 
 
@@ -69,7 +70,7 @@ def target_program(head):
 
 
 def expected_ids(head, group):
-    if group in NATIVE:
+    if group in INSTALLED:
         return ["native_case.Native." + group]
     sources = ("test_profile", "test_custody") if group == "controls" else ("test_exchange",)
     if group == "evidence":
@@ -115,7 +116,7 @@ def fixed_uploads(head):
 
 
 def check_result(group, counts):
-    expected = 1 if group in NATIVE else GROUPS.get(group)
+    expected = 1 if group in INSTALLED else GROUPS.get(group)
     if (not expected or counts != [expected, 0, 0, 0]
             or any(type(number) is not int for number in counts)):
         raise ValueError("incomplete group")
@@ -342,14 +343,15 @@ def exercise(test, payload, head, peers=None, meter=None, name=None):
                 sites.require(result["group"] == test and proc.wait(timeout=10) == 0)
                 check_result(test, result["counts"])
                 successes(expected, result["successes"], result["exceptional"])
-                if test in NATIVE:
+                if test in INSTALLED:
                     verify_completion(test, peers.completed)
                     if peers.duration is not None:
                         print("Observed cold recovery ms", peers.duration, flush=True)
                 break
             sites.require(peers is not None)
-            if meter:
-                meter.before(result)
+            if meter and not meter.before(result):
+                sites.launcher.send(proc, None)
+                continue
             reply = peers.handle(**result)
             if meter:
                 meter.after(result, reply)
@@ -372,7 +374,7 @@ def installed(test, payload, packages, head, live=None, guard=None):
         sites.require(live and live())
         guard.stop.arm(label, writer)
     if live:
-        sites.require(live() and test == "test_native_commit_and_fresh_review")
+        sites.require(live() and test == MEASURED)
     with fixed_uploads(head), ExitStack() as stack, sites.pool() as active, supervised_io(live):
         if guard:
             send = sites.launcher.send
@@ -400,9 +402,11 @@ def installed(test, payload, packages, head, live=None, guard=None):
             sites.require(peer.removed and peer.completed is None)
         meter = Measurement(live_sites(active, group), birth, live, guard) if live else None
         if meter:
+            peer.meter = meter
             meter.transition.observe(peer.signer)
         if guard:
             peer.window_end = guard.lease.until
+            peer.observation = guard.lease.cutoff
         exercise(test, payload, head, peer, meter, writer)
         verify_completion(test, peer.completed)
     if not meter:
@@ -458,7 +462,7 @@ def cohort(guard, heads, packages, payload):
         return False
 
     sites.require(revisions() == heads and live())
-    return installed(NATIVE[0], payload, packages, heads[-1], live, guard)
+    return installed(MEASURED, payload, packages, heads[-1], live, guard)
 
 
 def check_day(source):
@@ -478,6 +482,7 @@ def qualify_day(source, schedule, streams):
     try:
         heads, packages, payload, scope = day_inputs(source)
         sites.require(scope == schedule.scope and utc_ms() < schedule.start)
+        sites.require(roster.ready())
         while utc_ms() < schedule.start:
             time.sleep(min(1, max(0, schedule.start-utc_ms())/1000))
         sites.require(0 <= utc_ms()-schedule.start < 250)
@@ -507,7 +512,7 @@ def main(source, *, rehearsal=False):
     if rehearsal:
         def task(live):
             sites.require(build_release.revision() == head)
-            return installed("test_native_commit_and_fresh_review", payload, packages, head, live)
+            return installed(MEASURED, payload, packages, head, live)
         with ExitStack() as stack:
             guard = Rehearsal(stack, payload)
             report = rehearse(task, guard)

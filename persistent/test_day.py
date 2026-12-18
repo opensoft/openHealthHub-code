@@ -148,12 +148,16 @@ class DayControl(unittest.TestCase):
         load.admit(100)
         with self.assertRaises(ValueError):
             load.admit(110)
+        for op in ("admit", "lease", "vote"):
+            load.accepted(op, 125)
         load.commit(250)
-        load.fenced(5, [1])
+        for op in ("settle", "read", "release"):
+            load.accepted(op, 255)
+        load.fenced(6, [])
         row = load.report()
         self.assertEqual(row["service_ms"], 150)
         self.assertEqual(row["peak_backlog"], 1)
-        self.assertEqual(row["peak_decisions"], 5)
+        self.assertEqual(row["peak_decisions"], 6)
         self.assertEqual(row["refused"], 1)
         self.assertEqual(row["commits"], 1)
         self.assertEqual(row["decision_limit"], 64)
@@ -227,10 +231,14 @@ class DayControl(unittest.TestCase):
         live = Mock(return_value=True)
         watch = cls(list("abcdef"), 0, live)
         command = {"operation":"decide", "payload":json.dumps({"command":{"op":"admit"}})}
-        with patch("persistent.measurement.elapsed", side_effect=[100, 240]):
+        with patch("persistent.measurement.elapsed", side_effect=[100,110,135,155,240,250,280,310]):
             watch.before(command)
+            for op in ("admit", "lease", "vote"):
+                watch.accepted(op)
             watch.after({"operation":"finish"}, True)
-        watch.after({"operation":"fenced","budget":{"count":6,"prior_counts":[1]}}, True)
+            for op in ("settle", "read", "release"):
+                watch.accepted(op)
+        watch.after({"operation":"fenced","budget":{"count":6,"prior_counts":[]}}, True)
         self.assertEqual(watch.load.report()["service_ms"], 140)
         self.assertEqual(watch.load.report()["peak_decisions"], 6)
         live.return_value = False
@@ -466,9 +474,11 @@ class DayControl(unittest.TestCase):
         self.assertTrue(hasattr(q.Load, "accepted"))
         load = q.Load()
         load.admit(10)
-        for op in ("admit", "lease", "vote", "settle", "read", "release"):
+        for op in ("admit", "lease", "vote"):
             load.accepted(op, 20)
         load.commit(240)
+        for op in ("settle", "read", "release"):
+            load.accepted(op, 250)
         for count, history in ((1, [1]), (5, []), (6, [1]), (7, [])):
             with self.assertRaises(ValueError):
                 load.fenced(count, history)

@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 import re
+import select
+from concurrent.futures import ThreadPoolExecutor
 import socket
 import subprocess
 import sys
@@ -23,7 +25,22 @@ def subject(tag, image, row):
 
 
 def engine(*args):
-    return subprocess.check_output(["docker", *args], timeout=5, stderr=subprocess.DEVNULL)
+    return subprocess.check_output(["docker", *args], timeout=2, stderr=subprocess.DEVNULL)
+
+
+def inspect_until(pipe, deadline, inspect):
+    """Keep loss detection on the watch thread, even during a slow engine query."""
+    require(elapsed() < deadline)
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        task = pool.submit(inspect)
+        while not task.done():
+            remaining = deadline-elapsed()
+            require(remaining > 0 and not select.select([pipe], [], [], min(.05, remaining/1000))[0])
+        require(elapsed() < deadline)
+        return task.result()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 class Targets:
@@ -31,10 +48,11 @@ class Targets:
         self.names = {}
         self.seen = {}
 
-    def present(self):
-        if not self.names:
+    def present(self, candidates=None):
+        targets = self.names if candidates is None else candidates
+        if not targets:
             return []
-        names = "|".join(sorted(self.names))
+        names = "|".join(sorted(targets))
         live = engine("ps", "-aq", "--no-trunc", "--filter", "name=^/("+names+")$")
         return live.decode().split()
 
@@ -42,25 +60,28 @@ class Targets:
         require(not self.names)
         self.book = Inventory()
         self.book.start(group, writer, elapsed())
-        self.names = {name: build if name == writer else site for name in self.book.names}
-        require(not self.present())
+        candidates = {name: build if name == writer else site for name in self.book.names}
+        require(not self.present(candidates))
+        self.names = candidates
 
-    def observe(self, approval):
+    def observe(self, approval, deadline):
         require(self.names and type(approval) is bool and len(self.seen) == (0 if approval else 1))
         expected = {n for n in self.names if n.endswith("-approval") == approval}
         # Approval waits on its first file transfer. The writer waits on its package.
         # Inspect before either receives input, including the complete site population.
         for _ in range(20):
+            require(elapsed() < deadline)
             ids = self.present()
             if len(ids) == len(expected):
                 rows = json.loads(engine("container", "inspect", *ids))
                 if all(row["State"]["Running"] for row in rows):
+                    found = {}
                     for row in rows:
                         name = row["Name"][1:]
-                        require(name in expected and name not in self.seen)
-                        self.seen[name] = subject(name, self.names[name], row)
-                    require(expected <= self.seen.keys())
-                    return
+                        require(name in expected and name not in found)
+                        found[name] = subject(name, self.names[name], row)
+                    require(expected == found.keys())
+                    return found
             time.sleep(.06)
         raise ValueError("population unconfirmed")
 
@@ -73,24 +94,36 @@ class Targets:
         self.names.clear()
         self.seen.clear()
 
-    def stop(self):
-        # Never accept a process ID, name or kill command from the child under test.
-        for identity in self.present():
-            require(re.fullmatch("[a-f0-9]{64}", identity))
-            try:
-                row, = json.loads(engine("container", "inspect", identity))
-            except subprocess.CalledProcessError:
-                require(identity not in self.present())
-                continue
+    def stop_one(self, identity):
+        require(re.fullmatch("[a-f0-9]{64}", identity))
+        try:
+            row, = json.loads(engine("container", "inspect", identity))
             name = row["Name"][1:]
             require(name in self.names and subject(name, self.names[name], row) == identity)
+            require(self.seen.get(name, identity) == identity)
             if row["State"]["Running"]:
+                engine("kill", identity)
+        except subprocess.CalledProcessError:
+            require(identity not in self.present())
+
+    def stop(self):
+        # One unavailable site cannot prevent attempts on all the other subjects.
+        failed = False
+        try:
+            targets = self.present()
+        except (OSError, subprocess.SubprocessError):
+            targets = list(self.seen.values())
+            failed = True
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            stops = [pool.submit(self.stop_one, identity) for identity in targets]
+            for task in stops:
                 try:
-                    engine("kill", identity)
-                except subprocess.CalledProcessError:
-                    require(identity not in self.present())
+                    task.result()
+                except Exception:
+                    failed = True
         for _ in range(20):
             if not self.present():
+                require(not failed)
                 return
             time.sleep(.2)
         raise ValueError("unconfirmed shutdown")
@@ -111,7 +144,9 @@ def serve(pipe, build, site):
             elif op == "arm":
                 targets.arm(*args, build, site)
             elif op == "observe":
-                targets.observe(*args)
+                deadline = clock.deadline
+                found = inspect_until(pipe, deadline, lambda: targets.observe(*args, deadline))
+                targets.seen.update(found)
             elif op == "confirm":
                 targets.confirm()
             elif op == "trip":
