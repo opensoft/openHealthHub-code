@@ -34,14 +34,22 @@ class Origin:
         self.raw, self.utc, self.gap = raw, utc, gap
         self.last = self.wall = 0
         self.failed = False
+        self.fault = None
+
+    def reject(self, condition, reason):
+        if condition:
+            self.fault = reason
+            raise ValueError(reason)
 
     def inspect(self, raw, utc, gap):
         require(not self.failed)
         self.failed = True
-        require(number(raw) and number(utc) and type(gap) is int)
+        self.reject(not number(raw) or not number(utc) or type(gap) is not int, "invalid-clock")
         offset, wall = raw-self.raw, utc-self.utc
-        require(offset >= self.last and wall >= self.wall and abs(offset-wall) <= 1000
-                and abs(gap-self.gap) <= 10)
+        self.reject(offset < self.last, "monotonic-reversal")
+        self.reject(wall < self.wall, "utc-reversal")
+        self.reject(abs(offset-wall) > 1000, "utc-drift")
+        self.reject(abs(gap-self.gap) > 10, "suspend-gap")
         self.last, self.wall = offset, wall
         self.failed = False
         return offset

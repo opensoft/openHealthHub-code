@@ -202,8 +202,9 @@ def trial(source):
                 require(stop.close())
             except BaseException:
                 control.failed = True
+                fault = control.origin.fault if hasattr(control, "origin") else None
                 print("Held at", control.current_stage, "after", len(control.rows),
-                      "complete intervals. Stage ms", elapsed()-control.stage_start, flush=True)
+                      "complete intervals. Clock fault", fault, flush=True)
                 stop.trip()
                 raise
     require(q.revisions() == heads and all(p.poll() == 0 for p in actors.children))
