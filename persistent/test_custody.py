@@ -138,6 +138,23 @@ class Duties(unittest.TestCase):
         self.rig.change("worker", expires=300, subject=fresh())
         self.denied("deliver", "replacement")
 
+    def check_revocation_during_disagreement(self, reader):
+        self.check("deliver")
+        row = reader.roster["worker"]
+        row["revoked"] = True
+        self.denied()
+        # Both readers later return the original credential. Neither may
+        # undo an authenticated denial for the already enrolled worker.
+        row["revoked"] = False
+        self.denied()
+        self.check("fence", "fence")
+
+    def test_vault_revocation_survives_stale_consensus(self):
+        self.check_revocation_during_disagreement(self.rig.vault)
+
+    def test_issuer_revocation_survives_stale_consensus(self):
+        self.check_revocation_during_disagreement(self.rig.issuer)
+
     def test_rotation_does_not_erase_revocation(self):
         self.check("deliver")
         self.rig.change("worker", revoked=True)
