@@ -46,7 +46,7 @@ class Writer(unittest.TestCase):
 
         return signer.public, decide
 
-    def setup_writer(self):
+    def setup_writer(self, initialize=True):
         self.approval = None
         decision, decide = self.decisions()
         release = self.keys["release"]
@@ -73,6 +73,7 @@ class Writer(unittest.TestCase):
 
             def frame(self, request):
                 value = super().frame(request | self.override)
+                self.last_payload = value["payload"]
                 value["signatures"].pop(self.omit, None)
                 for role, key in self.substitute.items():
                     value["signatures"][role] = key.sign(self.domain + value["payload"].encode()).hex()
@@ -86,7 +87,8 @@ class Writer(unittest.TestCase):
         self.new_channel = channel
         self.api = channel()
         self.addCleanup(self.dispose)
-        self.api.open(initialize=True)
+        if initialize:
+            self.api.open(initialize=True)
 
     def dispose(self):
         self.api.stop()

@@ -6,6 +6,7 @@ from contextlib import contextmanager, ExitStack
 from unittest.mock import patch
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -21,12 +22,13 @@ import sandbox
 import seal
 import service
 from installed import run as sites
-from persistent.peer_case import Peers
+from persistent.peer_case import Peers, verify_fence
+from persistent.standby import Failover
 
 NATIVE = ("test_native_commit_and_fresh_review", "test_native_lost_reply",
           "test_native_revoke_during_prepare", "test_native_recovered_reply",
-          "test_native_explicit_retry", "test_native_cold_restore")
-GROUPS = {"controls": 29, "evidence": 39, "fast": 39, "stop": 1, "deadline": 1, "retry": 1}
+          "test_native_explicit_retry", "test_native_cold_restore", "test_native_failover")
+GROUPS = {"controls": 29, "evidence": 44, "fast": 39, "stop": 1, "deadline": 1, "retry": 1}
 BRANCH = "015-persistent-deployment-profile"
 
 
@@ -61,7 +63,7 @@ def expected_ids(head, group):
         return ["native_case.Native." + group]
     sources = ("test_profile", "test_custody") if group == "controls" else ("test_exchange",)
     if group == "evidence":
-        sources = ("test_readiness", "test_recovery", "test_endurance")
+        sources = ("test_readiness", "test_recovery", "test_endurance", "test_continuity")
     tests = []
     for name in sources:
         tree = ast.parse(build_release.read(head, "persistent/" + name + ".py"))
@@ -140,7 +142,7 @@ def package(head, binary):
              "probe.py": build_release.read(head, "recovery/probe.py")}
     sources = ("synthetic.py", "profile.py", "custody.py", "operator.md", "exchange.py",
                "test_profile.py", "test_custody.py", "test_exchange.py", "native_case.py",
-               "test_endurance.py", "test_recovery.py", "test_readiness.py",
+               "test_endurance.py", "test_recovery.py", "test_readiness.py", "test_continuity.py",
                "readiness.py", "endurance.py", "retention.py", "recovery.py")
     for name in ("distribution/seal.py", "durable-delivery/Cargo.lock", "operations/intake.py",
                  "operations/telemetry.py", "operations/incidents.py",
@@ -228,6 +230,43 @@ if owners != [["@ohh15-"+key]]:
     return result.returncode == 0 and not result.stdout and not result.stderr
 
 
+def confirm_target(tag, row):
+    sites.require(re.fullmatch("ohh-015-writer-[0-9a-f]{32}", tag)
+                  and row["Name"] == "/" + tag and row["Config"]["Labels"].get("ohh.007") == tag
+                  and row["State"]["Running"] is True and row["HostConfig"]["AutoRemove"] is True
+                  and row["Image"] == "sha256:" + sandbox.IMAGES["target"]
+                  and re.fullmatch("[0-9a-f]{64}", row["Id"]))
+    return row["Id"]
+
+
+def interrupt(name, proc, peer):
+    """Only interrupt the mounted, disposable test subject at the staged copy."""
+    sites.require(isinstance(peer, Failover) and peer.failed_at is None and peer.point
+                  and peer.fence_generation == len(peer.workers) == 1
+                  and peer.current() and peer.histories() == peer.saved[1])
+    row, = json.loads(subprocess.check_output(["docker", "container", "inspect", name],
+                                              timeout=8, stderr=subprocess.DEVNULL))
+    identity = confirm_target(name, row)
+    peer.former = peer.attestor
+    sites.require(peer.attest(peer.former[12:].hex()))
+    verify = """
+from pathlib import Path
+root = Path("/run/openhealthhub")
+if (root/"candidate.partial").read_bytes() != (root/"persistent").read_bytes()[:4096]:
+    raise ValueError()
+"""
+    subprocess.run(["docker", "exec", identity, "python3", "-IB", "-c", verify],
+                   capture_output=True, check=True, timeout=7)
+    sites.require(proc.poll() is None)
+    peer.outage.begin()
+    peer.loss()
+    subprocess.run(["docker", "kill", identity], capture_output=True, check=True, timeout=10)
+    sites.require(proc.wait(timeout=8) == 137)
+    sites.launcher.removed(name)
+    peer.removed = True
+    peer.outage.lost()
+
+
 def exercise(test, payload, head, peers=None):
     name = "ohh-015-writer-" + uuid4().hex
     if peers is not None:
@@ -248,6 +287,9 @@ def exercise(test, payload, head, peers=None):
             view = view[count:]
         while True:
             result = sites.launcher.receive(proc, 325 if test in ("deadline", "fast") else 195)
+            if result == {"operation": "cut"}:
+                interrupt(name, proc, peers)
+                return
             if "failed" in result:
                 diagnostic(result)
             if "counts" in result:
@@ -267,7 +309,13 @@ def exercise(test, payload, head, peers=None):
 def installed(test, payload, packages, head):
     with fixed_uploads(head), ExitStack() as stack, sites.pool() as active:
         group, bindings = sites.install(active, "ohh-015-" + uuid4().hex, packages, supervise=True)
-        exercise(test, payload, head, Peers(group, bindings, stack, test))
+        relay = Failover if test == "test_native_failover" else Peers
+        peer = relay(group, bindings, stack, test)
+        if relay is Failover:
+            exercise(test, payload, head, peer)
+            sites.require(peer.removed and peer.completed is None)
+        exercise(test, payload, head, peer)
+        verify_completion(test, peer.completed)
     return test
 
 
@@ -293,7 +341,7 @@ def main(source):
         for run in runs:
             run.result()
     sites.require(build_release.revision() == head)
-    print("110 isolated checks and six installed drills verified")
+    print("115 isolated checks and seven installed drills verified")
 
 
 if __name__ == "__main__":

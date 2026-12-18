@@ -60,7 +60,7 @@ def suite(group):
     if group.startswith("test_native_"):
         return unittest.TestSuite([Native(group)])
     if group == "evidence":
-        return loader.loadTestsFromNames(["test_endurance", "test_readiness", "test_recovery"])
+        return loader.loadTestsFromNames(["test_endurance", "test_readiness", "test_recovery", "test_continuity"])
     if group == "controls":
         return loader.loadTestsFromNames(["test_profile", "test_custody"])
     slow = {"test_real_escalation_and_independent_stop": "stop",

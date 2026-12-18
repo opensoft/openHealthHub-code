@@ -7,6 +7,24 @@ from persistent.exchange import ACCEPTED, Session, canonical, digest, now
 from persistent.synthetic import Signer
 
 
+def verify_fence(receipts, peer):
+    """Both decisions must come from the current Rust process, in order."""
+    sites.require(type(receipts) is list and len(receipts) == 2)
+    used = set()
+    for action, (payload, proof, until) in zip(("pause", "fence"), receipts):
+        sites.require(type(until) is int and now() < until < 2**63)
+        message = ACCEPTED + until.to_bytes(8, "big") + payload.encode()
+        sites.require(seal.authentic(peer.attestor, bytes.fromhex(proof), message))
+        body = json.loads(payload)
+        sites.require(body["command"] == {"op": action} and until <= body["expires"])
+        sites.require(body["generation"] == len(peer.workers)
+                      and body["challenge"] not in used | peer.used)
+        used.add(body["challenge"])
+    peer.used.update(used)
+    peer.fence_generation = len(peer.workers)
+    return True
+
+
 class Peers:
     def __init__(self, processes, bindings, stack, test):
         self.test = test
@@ -22,6 +40,7 @@ class Peers:
         self.permit_until = self.release_until = 0
         self.used = set()
         self.workers = []
+        self.fence_generation = None
         self.sites = processes
         self.bindings = bindings
         self.relay = sites.Handoff(processes)
@@ -72,7 +91,8 @@ class Peers:
         return lease[1]
 
     def checkpoint(self, state, nonce):
-        sites.require(self.test == "test_native_cold_restore" and self.reviewed and self.current())
+        sites.require(self.test in ("test_native_failover", "test_native_cold_restore")
+                      and self.reviewed and self.current())
         sites.require(state["paused"] and state["fenced"] and state["reads"] == 1)
         sites.require(state["jobs"] == state["settled"] == state["attempts"] == 1)
         sites.require(self.query["request_id"] == nonce and self.saved is None)
@@ -93,7 +113,8 @@ class Peers:
         return self.saved[0]["checkpoint"]
 
     def restored(self, state):
-        sites.require(self.test == "test_native_cold_restore" and self.failed_at is not None)
+        sites.require(self.test in ("test_native_failover", "test_native_cold_restore")
+                      and self.failed_at is not None and self.duration is None)
         sites.require(self.current() and self.saved == (state, self.histories()))
         self.duration = now()-self.failed_at
         sites.require(0 < self.duration <= 3_600_000)
@@ -322,9 +343,12 @@ class Peers:
         sites.require(self.relay.handle(2, "confirm", event=control) == "read_final_facts")
         sites.require(self.relay.handle(2, "finish", accepted=True) == 1)
         sites.require([self.relay.handle(i, "ledger") for i in (0, 1)] == after[:2])
-        if self.test == "test_native_cold_restore":
+        if self.test in ("test_native_failover", "test_native_cold_restore"):
             sites.require(self.duration is not None)
+        if self.test in ("test_native_failover", "test_native_commit_and_fresh_review"):
+            sites.require(self.fence_generation == len(self.workers) == 2)
         sites.require(self.test in ("test_native_commit_and_fresh_review", "test_native_cold_restore",
+                                    "test_native_failover",
                                     "test_native_recovered_reply", "test_native_explicit_retry"))
         sites.require((self.test == "test_native_recovered_reply") == self.lookup)
         sites.require((self.test == "test_native_explicit_retry") == bool(self.interrupted))
@@ -347,6 +371,7 @@ class Peers:
 
     def handle(self, operation, **fields):
         actions = {"loss": self.loss, "checkpoint": self.checkpoint,
+                   "fenced": lambda receipts: verify_fence(receipts, self),
                    "restored": self.restored, "witness": self.witness,
                    "opened": self.opened, "accepted": self.accepted,
                    "interrupt": self.interrupt, "authorize_retry": self.authorize_retry,

@@ -11,6 +11,19 @@ def rpc(operation, **fields):
     return json.loads(sys.stdin.readline())
 
 
+class RemoteRole:
+    """Only public keys and scoped detached replies cross the private pipe."""
+    def __init__(self, role):
+        self.role = role
+        self.public = bytes.fromhex(rpc("role_key", role=role))
+
+    def sign(self, message):
+        proof = rpc("sign_role", role=self.role, payload=message.hex())
+        if not proof:
+            raise ValueError("authority withheld")
+        return bytes.fromhex(proof)
+
+
 class Native(Writer):
     observer = staticmethod(rpc)
 
@@ -26,7 +39,107 @@ class Native(Writer):
         self.assertTrue(hasattr(self.exchange, "deliver") and hasattr(self.exchange, "review"))
         self.keys = keys(self)
         self.binding = rpc("binding")
-        self.setup_writer()
+        self.replacing = False
+        if self._testMethodName == "test_native_failover":
+            self.replacing = rpc("phase") == "return"
+            for role in (*self.exchange.Session.votes, "fence"):
+                self.keys[role] = RemoteRole(role)
+        self.setup_writer(initialize=not self.replacing)
+
+    def snapshot(self):
+        names = ("checkpoint", "chain", "generation", "settled", "reads", "count",
+                 "attempts", "fenced", "paused", "retired", "jobs", "prior_counts",
+                 "deadline", "until", "started")
+        return {key: self.api.state[key] for key in names}
+
+    def fenced(self):
+        receipts = []
+        for action in ("pause", "fence"):
+            row = self.ok(action)
+            receipts.append([self.api.last_payload, row["accepted"], row["accepted_until"]])
+        self.assertTrue(self.api.state["paused"] and self.api.state["fenced"])
+        self.assertTrue(rpc("fenced", receipts=receipts))
+
+    def test_native_failover(self):
+        if not self.replacing:
+            self.stage()
+            self.fail("source survived")
+        self.restore()
+
+    def stage(self):
+        import probe
+        from base64 import b64encode
+        from hashlib import sha256
+        from persistent import recovery
+        self.start()
+        job = rpc("notification")
+        self.ok("admit", item=job)
+        self.assertTrue(self.exchange.deliver(self.api, job, rpc))
+        nonce = self.exchange.review(self.api, job, rpc)
+        self.fenced()
+        self.assertTrue(rpc("checkpoint", state=self.snapshot(), nonce=nonce))
+        checkpoint, boot, signature = self.api.recovery_point()
+        self.api.stop()
+        probe.pg("stop")
+        raw = recovery.cold_image(probe.DATA)
+        for index, start in enumerate(range(0, len(raw), recovery.CHUNK)):
+            chunk = b64encode(raw[start:start+recovery.CHUNK]).decode()
+            self.assertTrue(rpc("store", index=index, chunk=chunk))
+        point = [checkpoint, boot.hex(), signature.hex()]
+        self.assertTrue(rpc("seal", point=point, digest=sha256(raw).hexdigest()))
+        probe.pg("start")
+        self.api.open()
+        self.assertEqual(self.api.state["checkpoint"], checkpoint)
+        # Interrupt staging of the measured compatible image before promotion.
+        binary = self.exchange.WRITER
+        with (binary.parent / "candidate.partial").open("xb") as out:
+            out.write(binary.read_bytes()[:4096])
+        rpc("cut")
+
+    def restore(self):
+        import probe
+        from base64 import b64decode
+        from persistent import recovery
+        from unittest.mock import patch
+        point, digest, count, nonce, delivery = rpc("recover")
+        self.assertTrue(0 < count <= recovery.LIMIT // recovery.CHUNK)
+        raw = b"".join(b64decode(rpc("fetch", index=i), validate=True) for i in range(count))
+        root = self.exchange.WRITER.parent
+        recovery.install_copy(root/"restored", raw, digest)
+        probe.pg("stop")
+        probe.DATA = root/"restored"
+        probe.pg("start")
+        checkpoint = rpc("witness")
+        self.assertEqual(checkpoint, point[0])
+        with (self.work / "witness").open("x") as stream:
+            stream.write(checkpoint)
+        partial = root/"candidate.partial"
+        partial.write_bytes(self.exchange.WRITER.read_bytes()[:4096])
+        with patch.object(self.exchange, "WRITER", partial):
+            with self.assertRaises(ValueError):
+                self.api.open()
+        self.assertIsNone(self.api.process)
+        self.assertEqual((self.work/"witness").read_text(), checkpoint)
+        saved = (checkpoint, bytes.fromhex(point[1]), bytes.fromhex(point[2]))
+        self.api.recover(saved, lambda: rpc("witness"))
+        with self.api.spawn(False) as other:
+            self.assertNotEqual(other.wait(timeout=5), 0)
+        self.deny("lease", delivery=delivery)
+        self.deny("check")
+        self.assertTrue(rpc("restored", state=self.snapshot()))
+        self.start()
+        self.assertTrue(self.api.state["paused"])
+        self.assertEqual(self.api.state["generation"], 2)
+        self.deny("lease", delivery=delivery)
+        with self.assertRaises(ValueError):
+            self.call("resume")
+        self.assertTrue(self.api.state["paused"])
+        self.assertTrue(rpc("handback"))
+        self.ok("resume")
+        self.assertFalse(self.api.state["paused"])
+        self.deny("lease", delivery=delivery)
+        self.fenced()
+        self.assertTrue(rpc("compare", nonce=nonce))
 
     def test_native_commit_and_fresh_review(self):
         self.start()
@@ -43,6 +156,7 @@ class Native(Writer):
         nonce = self.exchange.review(self.api, job, rpc)
         self.assertTrue(nonce)
         self.assertEqual(self.api.state["reads"], 1)
+        self.fenced()
         self.assertTrue(rpc("compare", nonce=nonce))
 
     def exercise_interruption(self, lost):
@@ -90,8 +204,11 @@ class Native(Writer):
         def snapshot():
             return {key: self.api.state[key] for key in names}
         self.assertTrue(rpc("checkpoint", state=snapshot(), nonce=nonce))
-        self.api.stop()
         self.assertTrue(rpc("loss"))
+        import probe
+        probe.execute("pg_ctl", "-D", probe.DATA, "-m", "immediate", "-w", "stop")
+        self.api.stop()
+        probe.pg("start")
         self.exchange.cold_copy()
         self.api = self.new_channel()
         self.api.recover(point, lambda: rpc("witness"))
