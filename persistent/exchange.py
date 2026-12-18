@@ -143,10 +143,15 @@ def deliver(session, job, peer):
     # committed native row on this pipe. Never reconstruct a lost response.
     action = peer("confirm", event=event)
     require(action in ("read_final_facts", "read_corrected_facts", "review_withdrawal"))
-    proof = dict(route_id=event["route_id"], recipient_id=event["destination_id"],
-                 delivery_id=delivery, event_sha256=digest(event), action=action, status="accepted")
+    # An action label alone is only an acknowledgement. The chart must
+    # accept the signed answer and both committed histories must agree.
+    require(peer("finish") is True)
+    proof = peer("committed")
+    expected = dict(route_id=event["route_id"], recipient_id=event["destination_id"],
+                    delivery_id=delivery, event_sha256=digest(event), action=action, status="accepted")
+    require(type(proof) is dict and proof == expected and peer("current") is True)
     require(session.send("settle", proof=proof, token=lease["token"])["ok"])
-    return peer("finish") is True
+    return True
 
 
 def review(session, job, peer):

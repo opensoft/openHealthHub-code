@@ -53,6 +53,26 @@ class Peers:
         result = self.relay.handle(0, "end_review", packet=packet if release else None)
         return release and result["diagnosis_count"] == 1
 
+    def confirm(self, event):
+        sites.require(event == self.job["event"])
+        self.action = self.relay.handle(0, "confirm", event=event)
+        return self.action
+
+    def committed(self):
+        from hashlib import sha256
+        import json
+        from installed.inputs import require
+        source, practice = (self.relay.call(p, "observe", tasks=[self.job], held=[])
+                            for p in self.sites[:2])
+        event = self.job["event"]
+        require(source["receipts"] == practice and list(practice) == [event["message_id"]])
+        require(practice[event["message_id"]])
+        # Only project fields already checked by both native applications.
+        encoded = json.dumps(event, sort_keys=True, separators=(",", ":")).encode()
+        return dict(route_id=event["route_id"], recipient_id=event["destination_id"],
+                    delivery_id=event["delivery_id"], event_sha256=sha256(encoded).hexdigest(),
+                    action=self.action, status="accepted")
+
     def compare(self, nonce):
         source, practice = (self.relay.call(p, "observe", tasks=[self.job], held=[])
                             for p in self.sites[:2])
@@ -82,7 +102,7 @@ class Peers:
                    "compare": self.compare,
                    "begin": lambda: self.relay.handle(0, "begin_review", visit=0),
                    "finish": lambda: self.relay.handle(0, "finish", accepted=True) == 1,
-                   "confirm": lambda event: self.relay.handle(0, "confirm", event=event),
+                   "confirm": self.confirm, "committed": self.committed,
                    "final": lambda event, nonce: self.relay.handle(0, "current", event=event,
                                                                   request_id=nonce)}
         return actions[operation](**fields)
