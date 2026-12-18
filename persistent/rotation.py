@@ -1,0 +1,309 @@
+"""One autonomous synthetic timeline, serialized authority and bounded peer sets."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+from unittest.mock import patch
+from uuid import uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from persistent import expiry, trial
+from persistent.trial import (Control, Holders, Schedule, Warm, capacity, digest, elapsed,
+                              live_sites, now, peak, q, require, summary, supervised_io)
+
+
+class Visits:
+    """Prepare additional inert encounter identifiers, shared only within a pair."""
+    def __init__(self, size):
+        require(size in (6, 24))
+        self.size = size
+        self.pairs = {}
+
+    def expand(self, data):
+        if type(data) is not dict or "encounters" not in data or self.size == 6:
+            return data
+        seed = data["encounters"]
+        require(len(set(seed)) == len(seed) == 17)
+        link = data["uid"]
+        if link not in self.pairs:
+            require(len(self.pairs) < 3)
+            self.pairs[link] = seed + ["SYN-"+uuid4().hex[:14] for _ in range(self.size-17)]
+        row = self.pairs[link]
+        require(row[:17] == seed and len(set(row)) == self.size)
+        return data | {"encounters":row}
+
+
+class Turnover:
+    """Only a reconciled set and independent disposal can release the next one."""
+    def __init__(self, plan):
+        self.size = 6 if plan.kind == "trial" else 24
+        self.sets = plan.count//self.size
+        self.next = 0
+        self.owner = self.previous = None
+        self.seen = set()
+        self.reconciled = False
+
+    def acquire(self, index, peer):
+        require(self.owner is None and self.next == index < self.sets and not self.reconciled)
+        require(not peer.running and not peer.waiting and peer.pending is None
+                and not peer.workers and not peer.tasks)
+        identities = {digest(row["link_id"]) for row in peer.bindings}
+        identities.update(digest(k.hex()) for k in (peer.signer.public, peer.attestor))
+        require(len(identities) == 5 and self.seen.isdisjoint(identities))
+        if index:
+            key, challenge, signature = self.previous
+            require(q.seal.authentic(key, signature, challenge))
+            require(not q.seal.authentic(peer.signer.public, signature, challenge))
+        self.seen.update(identities)
+        self.owner = peer
+
+    def reconcile(self, index, peer, rows):
+        require(self.owner is peer and index == self.next and not self.reconciled)
+        require(not peer.running and not peer.waiting and peer.pending is None
+                and len(rows) == (index+1)*self.size and rows[-1].fenced)
+        require(peer.fence_generation == len(peer.workers) == self.size//2
+                and len(peer.history) == len(peer.reads) == len(peer.tasks) == self.size
+                and peer.meter.backlog == 0 and peer.point and peer.ledgers() == peer.before)
+        require(len(set(peer.workers)) == len(peer.workers))
+        writers = {digest(k) for k in peer.workers}
+        require(self.seen.isdisjoint(writers))
+        self.seen.update(writers)
+        challenge = bytes.fromhex(digest([index, peer.point, peer.before, peer.generations]))
+        sig = peer.signer.sign(challenge)
+        require(q.seal.authentic(peer.signer.public, sig, challenge))
+        self.previous = peer.signer.public, challenge, sig
+        self.reconciled = True
+
+    def release(self, index, removed):
+        require(self.owner is not None and self.reconciled and index == self.next and removed is True)
+        self.next += 1
+        self.reconciled = False
+        self.owner = None
+
+
+def removal(stop):
+    require(stop.confirm() is True and stop.close() is True)
+    return True
+
+
+class Segment(Control):
+    def __init__(self, series, index, stop):
+        self.series, self.index = series, index
+        self.label, writer = series.labels[index]
+        super().__init__(stop, series.actors, series.candidate, writer)
+        self.heads, self.plan = series.heads, series.plan
+        self.rows = series.rows
+        self.installation = digest(series.labels)
+        self.size = series.chain.size
+        self.offset = index*self.size
+        self.visits = Visits(self.size)
+        self.first = True
+        self.high = self.refusals = 0
+
+    def live(self):
+        return not self.series.cancelled.is_set() and super().live()
+
+    def step(self, index, peer, checkpoint):
+        s = self.series
+        if not index:
+            self.mark("handover")
+            s.ready[self.index].set()
+            if self.index == 0 and self.plan.kind == "trial":
+                s.wait(s.ready[1])
+            s.wait(s.released[self.index])
+            require(self.live() and len(self.rows) == self.offset)
+            s.chain.acquire(self.index, peer)
+            if self.index:
+                self.origin = s.origin
+                if self.offset*5000 % self.plan.window:
+                    self.bound = s.bound
+            self.entered = elapsed()
+        plan = super().step(index, peer, checkpoint)
+        if not index:
+            s.origin, s.bound = self.origin, self.bound
+            s.opened[self.index].set()
+        return plan
+
+    def record(self, peer, state):
+        self.high = max(self.high, peer.meter.high)
+        self.refusals += peer.meter.refused
+        require(self.refusals == 0 and self.high == 1)
+        super().record(peer, state)
+
+    def finish(self):
+        self.mark("reconcile")
+        self.series.chain.reconcile(self.index, self.peer, self.rows)
+        self.checked = elapsed()
+        if len(self.rows) == self.plan.count:
+            super().finish()
+        else:
+            require(not self.measuring and self.rows[-1].fenced)
+            with ThreadPoolExecutor(max_workers=7) as readers:
+                self.memory, _ = capacity(readers.map(peak, self.names))
+            self.closed = True
+        # Shutdown can overlap the writer's final harness assertions only.
+        # Nothing else is activated until BOTH sets of checks are confirmed.
+        for proc in self.peer.sites:
+            proc.stdin.close()
+
+    def execute(self):
+        s = self.series
+        s.local.control = self
+        sites = q.sites
+        with ExitStack() as stack, sites.pool() as active:
+            group, bindings = sites.install(active, self.label, s.packages, supervise=True)
+            self.names = live_sites(active, group)+[self.writer]
+            self.peer = Warm(group, bindings, stack, self)
+            self.mark("writer")
+            q.exercise(self.peer.test, s.payload, self.heads[-1], self.peer, self, self.writer)
+            require(self.closed and self.peer.completed == self.peer.test)
+            self.verified = elapsed()
+            self.mark("disposal")
+            with ThreadPoolExecutor(max_workers=7) as pool:
+                list(pool.map(sites.launcher.cleanup, ([(k,p)] for k,p in active.items())))
+            require(all(p.returncode == 0 for p in active.values()))
+            active.clear()
+        require(q.revisions() == self.heads)
+
+    def supervise_set(self):
+        s = self.series
+        self.stop.arm(self.label, self.writer)
+        with ThreadPoolExecutor(max_workers=1) as runner:
+            pending = runner.submit(self.execute)
+            try:
+                self.supervise(pending)
+                gone = removal(self.stop)
+                end = elapsed()
+                require(now() < self.birth+600000)
+                s.chain.release(self.index, gone)
+                s.results.append(dict(setup_ms=self.entered-self.start,
+                    teardown_ms=end-self.verified, transition_ms=end-self.checked,
+                    peak=self.memory, high=self.high, refused=self.refusals,
+                    services=self.service, times=self.times))
+                if self.index+1 == s.chain.sets:
+                    s.actual = self.actual
+                    s.terminal = self.verified-self.actors.origin-self.actual
+                s.released[self.index+1].set()
+                print(self.plan.kind,"set removed", self.index+1,"ms after reconciliation",
+                      end-self.checked,flush=True)
+            except BaseException:
+                s.cancelled.set()
+                self.failed = True
+                clock = getattr(self, "origin", None)
+                print("Held",self.plan.kind,"set",self.index+1,self.current_stage,
+                      "completed",len(self.rows),"cause",self.fault or getattr(clock,"fault",None),
+                      "stage ms",elapsed()-self.stage_start,flush=True)
+                self.stop.trip()
+                raise
+
+
+class Series:
+    def __init__(self, inputs, kind):
+        self.heads, self.packages, self.payload, self.candidate = inputs
+        self.plan = Schedule(kind)
+        self.chain = Turnover(self.plan)
+        self.cancelled = threading.Event()
+        self.local = threading.local()
+        self.labels = [("ohh-015-"+uuid4().hex,"ohh-015-writer-"+uuid4().hex)
+                       for _ in range(self.chain.sets)]
+        self.ready, self.opened, self.released = (
+            [threading.Event() for _ in range(self.chain.sets+1)] for _ in range(3))
+        self.released[0].set()
+        self.results, self.rows = [], []
+        self.start = elapsed()
+
+    def wait(self, event):
+        while not event.wait(.05):
+            require(not self.cancelled.is_set() and elapsed()-self.start < 2000000)
+            if hasattr(self,"origin"):
+                require(elapsed() < self.actors.origin+(len(self.rows)+1)*5000)
+        require(not self.cancelled.is_set())
+
+    def launch(self, index):
+        try:
+            if index and self.plan.kind != "trial":
+                self.wait(self.opened[index-1])
+            with q.Guardian() as stop:
+                Segment(self, index, stop).supervise_set()
+        except BaseException:
+            self.cancelled.set()
+            raise
+
+    def run(self):
+        send = q.sites.launcher.send
+
+        def witness(proc, value):
+            c = self.local.control
+            if c.first:
+                require(c.stop.observe(True))
+                c.first = False
+            require(c.live())
+            return send(proc, c.visits.expand(value))
+
+        require(q.revisions() == self.heads and not self.results)
+        with Holders() as self.actors, q.fixed_uploads(self.heads[-1]), \
+             supervised_io(lambda: self.local.control.live()), \
+             patch.object(q.sites.launcher, "send", witness), \
+             ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(self.launch, i) for i in range(self.chain.sets)]
+            try:
+                for task in jobs:
+                    task.result()
+                require(not self.cancelled.is_set() and self.chain.next == self.chain.sets)
+                require(self.actors.slot == 3 and all(p.poll() == 0 for p in self.actors.children))
+            finally:
+                self.cancelled.set()
+                for task in jobs:
+                    task.cancel()
+        require(q.revisions() == self.heads)
+        rows = self.results
+        require(len(rows) == self.chain.sets)
+        data = summary(self.plan,self.rows,self.actual,self.released[-1].is_set(),self.chain.owner is None)
+        timings = [t for row in rows for t in row["times"]]
+        services = [ms for row in rows for ms in row["services"]]
+        require(len(timings) == len(services) == self.plan.count)
+        data.update(heads=self.heads,candidate=self.candidate,setup_ms=self.actors.origin-self.start,
+                    sets=len(rows),set_transitions_ms=[r["transition_ms"] for r in rows[:-1]],
+                    peak_backlog=max(r["high"] for r in rows),refused=sum(r["refused"] for r in rows),
+                    peak_set_bytes=max(r["peak"] for r in rows),service_max_ms=max(services),
+                    terminal_ms=self.terminal,removal_ms=rows[-1]["teardown_ms"],
+                    total_ms=elapsed()-self.start,approvals=self.actors.slot,
+                    schedule_ms=5000,peak_commits_per_second=1,decision_limit=64,
+                    timing_ms=timings if self.plan.kind == "trial" else timings[::96])
+        return data
+
+
+def qualify(source):
+    require(isinstance(source, Path) and source.is_dir())
+    heads = q.revisions()
+    start = elapsed()
+    q.main(source)
+    subprocess.run([sys.executable, "-IB", str(Path(__file__).with_name("test_response.py"))],
+                   check=True, timeout=120)
+    expiry.check(heads[-1])
+    print("Drills verified ms", elapsed()-start, flush=True)
+    trial.check_clocks()
+    inputs = q.day_inputs(source)
+    require(heads == inputs[0])
+    timing = Series(inputs,"trial").run()
+    print("Zero credit", json.dumps(timing,sort_keys=True),flush=True)
+    require(timing["least_margin_ms"] > 0 and timing["intervals"] == 12 and timing["sets"] == 2)
+    result = Series(inputs,"simulation").run()
+    require(q.revisions() == heads and result["candidate"] == timing["candidate"])
+    result["job_ms"] = elapsed()-start
+    return result
+
+
+if __name__ == "__main__":
+    try:
+        require(len(sys.argv) == 2)
+        print("Synthetic simulation only",json.dumps(qualify(Path(sys.argv[1]).absolute()),sort_keys=True))
+    except Exception as exc:
+        import traceback
+        print(type(exc).__name__, [(Path(f.filename).name,f.lineno)
+                                   for f in traceback.extract_tb(exc.__traceback__)[-10:]])
+        raise SystemExit("Held. Zero credit. Verify cleanup.") from None
