@@ -8,13 +8,44 @@ import socket
 import time
 
 from persistent.custody import signed, token, valid_key
-from persistent.endurance import DAY, SLOT, WINDOW, PERIOD, Day, elapsed, number
+from persistent.endurance import DAY, SLOT, WINDOW, PERIOD, Day, elapsed as boot, number
 from persistent.exchange import canonical
 
 
 def require(ok):
     if not ok:
         raise ValueError("day held")
+
+
+def elapsed():
+    """Independent observation. Adjusted guest time must not accelerate the day."""
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)//1_000_000
+
+
+def suspend_gap():
+    # Reading both clocks together separates missed suspend time from clock discipline.
+    return boot()-time.monotonic_ns()//1_000_000
+
+
+def boot_limit(observation_end):
+    """Map a remaining duration once. No absolute epoch crosses clock domains."""
+    stamp = boot()
+    remaining = observation_end-elapsed()
+    return stamp+remaining if remaining > 0 else 0
+
+
+def wait_until(deadline):
+    previous = elapsed()
+    while previous < deadline:
+        time.sleep((deadline-previous)/1000)
+        stamp = elapsed()
+        require(stamp >= previous)
+        previous = stamp
+
+
+class ObservedDay(Day):
+    def read_time(self):
+        return elapsed()
 
 
 def utc_ms():
@@ -130,11 +161,13 @@ class Channels:
 class Cadence:
     def __init__(self, start, origin):
         self.start, self.origin = start, origin
+        self.suspension = suspend_gap()
         self.index = 0
         self.failed = False
 
     def check(self, tick, wall, boot):
         if (self.failed or tick != self.index or not number(wall) or not number(boot)
+                or abs(suspend_gap()-self.suspension) > 10
                 or (boot-self.origin)//PERIOD != tick
                 or abs((wall-self.start)-(boot-self.origin)) > 1000):
             self.failed = True
@@ -149,6 +182,7 @@ class Lease:
         self.until = 0
         self.closed = False
         self.window = None
+        self.worker_end = 0
 
     def bound(self, start, end):
         wall = utc_ms()
@@ -172,10 +206,16 @@ class Lease:
                 and start < until)
         self.until = min(until, self.until) if self.window else until
         require(start < self.until)
+        self.worker_end = boot_limit(min(end, self.until))
         self.bounds = start, min(end, self.until)
 
+    def writer_cutoff(self):
+        deadline = min(self.worker_end, boot_limit(self.cutoff()))
+        return deadline if boot() < deadline else 0
+
     def live(self):
-        return not self.closed and self.bounds[0] <= elapsed() < self.cutoff()
+        return (not self.closed and self.bounds[0] <= elapsed() < self.cutoff()
+                and self.writer_cutoff() != 0)
 
     def before_request(self):
         # Wait before taking a new job or read. Never wait here with a transaction open.
@@ -308,7 +348,7 @@ class Controller:
 
     def __init__(self, schedule, link, stop):
         self.plan, self.link, self.stop = schedule, link, stop
-        self.day = Day()
+        self.day = ObservedDay()
         self.cadence = Cadence(schedule.start, self.day.origin)
         self.lease = Lease()
         self.failed = self.finished = False
@@ -373,7 +413,7 @@ class Controller:
                 raise
             self.authorize(slot, "pulse", deadline, status(slot, self.backlog, self.measuring))
             self.day.pulse(True)
-            self.stop.beat(deadline+PERIOD)
+            self.stop.beat(boot_limit(deadline+PERIOD))
             self.lease.renew(due, deadline, self.day.origin+(slot+1)*WINDOW)
         except Exception:
             self.halt()
@@ -427,13 +467,18 @@ def record_due(guard, deadline, report):
     return True
 
 
+def observed_result(pending, deadline):
+    from persistent.measurement import collect
+    return collect(pending, deadline, clock=elapsed)
+
+
 def observe(task, guard, ticks):
-    from persistent.measurement import run_tasks, collect
+    from persistent.measurement import run_tasks
     with run_tasks(guard) as workers:
         pending = None
         for tick in range(ticks):
             due = guard.day.origin + tick*PERIOD
-            time.sleep(max(0, (due-elapsed())/1000))
+            wait_until(due)
             next_cohort = tick % (SLOT//PERIOD) == 0
             if next_cohort:
                 require(pending is None and guard.day.intervals == tick*PERIOD//SLOT)
@@ -442,12 +487,12 @@ def observe(task, guard, ticks):
                 guard.measuring = True
                 pending = workers.submit(task, guard)
             if pending is not None:
-                report = collect(pending, due+PERIOD)
+                report = observed_result(pending, due+PERIOD)
                 if report is not None and record_due(guard, due+PERIOD, report):
                     pending = None
                     guard.measuring = False
         require(pending is None)
-        time.sleep(max(0, (guard.day.origin+ticks*PERIOD-elapsed())/1000))
+        wait_until(guard.day.origin+ticks*PERIOD)
         return guard.finish()
 
 

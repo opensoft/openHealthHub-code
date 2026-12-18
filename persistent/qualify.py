@@ -28,7 +28,7 @@ from persistent.standby import Failover, verify_status
 from persistent.recovery import Handover, observe_round, sealed_journal
 from persistent.exchange import now
 from persistent.synthetic import Signer
-from persistent.qualification import Plan, Roster, full_day, plan, utc_ms
+from persistent.qualification import Plan, Roster, boot_limit, elapsed as observed_ms, full_day, plan, utc_ms
 from persistent.guardian import Guardian
 from persistent.measurement import (Measurement, Rehearsal, capacity, check_live, collect,
                                     live_sites, rehearse, run_tasks, supervised_io)
@@ -367,6 +367,7 @@ def control_scope(head):
 
 
 def installed(test, payload, packages, head, live=None, guard=None):
+    observed_birth = observed_ms()
     birth = now()
     label = "ohh-015-" + uuid4().hex
     writer = "ohh-015-writer-" + uuid4().hex
@@ -400,13 +401,13 @@ def installed(test, payload, packages, head, live=None, guard=None):
             peer.reversal_authority = Signer(stack)
             exercise(test, payload, head, peer)
             sites.require(peer.removed and peer.completed is None)
-        meter = Measurement(live_sites(active, group), birth, live, guard) if live else None
+        meter = Measurement(live_sites(active, group), birth, live, guard, observed_birth) if live else None
         if meter:
             peer.meter = meter
             meter.transition.observe(peer.signer)
         if guard:
-            peer.window_end = guard.lease.until
-            peer.observation = guard.lease.cutoff
+            peer.window_end = boot_limit(guard.lease.until)
+            peer.observation = guard.lease.writer_cutoff
         exercise(test, payload, head, peer, meter, writer)
         verify_completion(test, peer.completed)
     if not meter:

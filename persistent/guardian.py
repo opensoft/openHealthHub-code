@@ -12,7 +12,8 @@ import time
 
 if __name__ == "__main__":
     sys.path[:0] = [str(Path(__file__).resolve().parents[1])]
-from persistent.qualification import Inventory, Watchdog, elapsed, require
+from persistent.qualification import Inventory, Watchdog, require
+from persistent.endurance import elapsed
 
 
 def subject(tag, image, row):

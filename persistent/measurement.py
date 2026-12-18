@@ -36,7 +36,8 @@ def capacity(samples):
 
 
 class Measurement:
-    def __init__(self, sites_by_name, birth, live, guard=None):
+    def __init__(self, sites_by_name, birth, live, guard=None, observed_birth=None):
+        self.observed_birth = observed_birth if guard else birth
         self.guard = guard
         self.names = list(sites_by_name)
         self.birth = birth
@@ -45,6 +46,10 @@ class Measurement:
         self.load = Load()
         self.transition = Transition()
 
+    def observed(self):
+        from persistent import qualification
+        return qualification.elapsed() if self.guard else elapsed()
+
     def before(self, request):
         check_live(self.live)
         if self.guard and request["operation"] in ("notification", "begin"):
@@ -52,11 +57,11 @@ class Measurement:
             check_live(self.live)
         if request["operation"] == "decide":
             if json.loads(request["payload"])["command"]["op"] == "admit":
-                return self.load.reserve(elapsed())
+                return self.load.reserve(self.observed())
         return True
 
     def accepted(self, op):
-        stamp = elapsed()
+        stamp = self.observed()
         self.load.accepted(op, stamp)
         if self.guard:
             self.guard.backlog = self.load.backlog
@@ -65,10 +70,10 @@ class Measurement:
     def after(self, request, result):
         op = request["operation"]
         if op == "finish" and result is True:
-            self.load.commit(elapsed())
+            self.load.commit(self.observed())
             if self.guard:
                 self.guard.backlog = self.load.backlog
-                self.guard.progress.change(elapsed(), False)
+                self.guard.progress.change(self.observed(), False)
         if op == "fenced" and result is True:
             budget = request["budget"]
             sites.require(budget.keys() == {"count", "prior_counts"})
@@ -93,7 +98,7 @@ class Measurement:
         removed = {name: not sites.launcher.listed(name) for name in self.names}
         end = elapsed()
         closed = disposal(self.names, self.birth, end, removed.get)
-        return interval_row(self.counts, end-self.birth, self.peak, self.fenced, closed)
+        return interval_row(self.counts, self.observed()-self.observed_birth, self.peak, self.fenced, closed)
 
 
 class Rehearsal:
@@ -167,14 +172,15 @@ def run_tasks(guard):
             guard.halt()
 
 
-def collect(pending, due):
+def collect(pending, due, *, clock=None):
+    clock = clock or elapsed
     try:
-        row = pending.result(timeout=max(0, due-elapsed())/1000)
+        row = pending.result(timeout=max(0, due-clock())/1000)
     except TimeoutError:
         if not pending.done():
             return None
         row = pending.result()
-    sites.require(elapsed() < due)
+    sites.require(clock() < due)
     return row
 
 

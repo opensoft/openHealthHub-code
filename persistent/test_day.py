@@ -719,14 +719,15 @@ class DayControl(unittest.TestCase):
         cls = self.runner["Measurement"]
         for op in ("notification", "begin"):
             lease = q.Lease()
-            lease.renew(1000, 6000, 30000)
             guard = Mock(lease=lease)
             watch = cls(list("abcdef"), 0, lease.live, guard)
             current = [5950]
             def next_tick(delay):
                 current[0] = 6100
                 lease.renew(6000, 11000, 30000)
-            with patch.object(q, "elapsed", lambda: current[0]), patch.object(q.time, "sleep", next_tick):
+            with patch.object(q, "elapsed", lambda: current[0]), patch.object(q.time, "sleep", next_tick), \
+                 patch.object(q, "boot", lambda: current[0]+25000):
+                lease.renew(1000, 6000, 30000)
                 self.assertTrue(watch.before({"operation":op}))
                 self.assertEqual(current[0], 6100)
                 self.assertEqual(lease.until, 30000)
@@ -735,9 +736,11 @@ class DayControl(unittest.TestCase):
         q = self.module()
         lease = q.Lease()
         cls = self.runner["Measurement"]
-        lease.renew(1000,6000,6000)
         watch = cls(list("abcdef"),0,lease.live,Mock(lease=lease))
-        with patch.object(q, "elapsed", return_value=5950), patch.object(q.time,"sleep",lambda _: lease.close()):
+        with patch.object(q, "elapsed", return_value=5950), patch.object(q.time,"sleep",lambda _: lease.close()), \
+             patch.object(q, "boot", return_value=30950):
+            lease.renew(1000,6000,6000)
+            self.assertTrue(lease.live())
             with self.assertRaises(ValueError):
                 watch.before({"operation":"notification"})
         self.assertIsNone(watch.load.start)

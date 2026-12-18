@@ -25,8 +25,11 @@ def number(value):
 
 class Day:
     """One run only. A failure permanently invalidates all elapsed credit."""
+    def read_time(self):
+        return elapsed()
+
     def __init__(self):
-        self.origin = self.last = elapsed()
+        self.origin = self.last = self.read_time()
         self.windows = set()
         self.fenced = False
         self.attended = self.intervals = self.pulses = 0
@@ -39,7 +42,7 @@ class Day:
             raise ValueError("qualification held")
 
     def tick(self):
-        value = elapsed()
+        value = self.read_time()
         self.check(number(value) and self.last <= value)
         age = value-self.origin
         # A measurement cannot substitute for a missing 5-second pulse.
