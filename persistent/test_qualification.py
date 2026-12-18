@@ -222,6 +222,40 @@ class Qualification(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(*invalid)
 
+    def test_no_substitute_of_unsigned_or_early_handback(self):
+        self.assertIn("Failover", self.api)
+        cls = self.api["Failover"]
+        peer = object.__new__(cls)
+        peer.duration = None
+        peer.test = "test_native_failover"
+        peer.completed = None
+        with self.assertRaises(ValueError):
+            peer.handback()
+        with self.assertRaises(ValueError):
+            peer.handle("loss")
+
+    def test_rehearsal_rejects_missing_or_repeated_ticks(self):
+        self.assertIn("PulseTrain", self.api)
+        clock = self.api["PulseTrain"](1000)
+        clock.sample(1000)
+        self.assertEqual(clock.samples, 1)
+        with self.assertRaises(ValueError):
+            clock.sample(11000)
+        with self.assertRaises(ValueError):
+            clock.sample(6000)
+        other = self.api["PulseTrain"](1000)
+        other.sample(1000)
+        with self.assertRaises(ValueError):
+            other.sample(3100)
+
+    def test_rehearsal_must_prove_explicit_pause_and_fence(self):
+        self.assertIn("verify_fence", self.api)
+        verify = self.api["verify_fence"]
+        with self.assertRaises(ValueError):
+            verify(None, None)
+        with self.assertRaises(ValueError):
+            verify({"paused": True, "fenced": True}, None)
+
     def test_each_installed_drill_required_once(self):
         check = self.api["check_cases"]
         cases = ["test_native_commit_and_fresh_review", "test_native_lost_reply",
