@@ -165,14 +165,16 @@ class Native(Writer):
         self.assertTrue(rpc("accepted", proof=state["accepted"], until=state["accepted_until"]))
 
     def test_native_trial(self):
-        """One real writer and journal throughout the twelve zero-credit intervals."""
+        """One real writer process and journal per bounded installed set."""
         from contextlib import ExitStack
         from synthetic import trial_key
         process = self.api.process
         self.ok("pause")
         self.assertTrue(self.api.state["paused"])
         active = None
-        for index in range(12):
+        count = rpc("length")
+        self.assertIn(count, (6,12,24))
+        for index in range(count):
             plan = rpc("step", index=index, checkpoint=self.api.state["checkpoint"])
             if plan["new"]:
                 if active is not None:

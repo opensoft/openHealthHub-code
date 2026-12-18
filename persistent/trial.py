@@ -29,6 +29,9 @@ class Control:
         self.stop, self.actors, self.candidate, self.writer = stop, actors, candidate, writer
         self.guard = self
         self.plan = Schedule("trial")
+        self.offset = 0
+        self.size = self.plan.count
+        self.installation = None
         self.birth = now()
         self.start = elapsed()
         self.rows, self.times, self.service = [], [], []
@@ -76,14 +79,16 @@ class Control:
         require(self.live())
 
     def capture(self, peer, writer):
-        require(writer == self.writer and len(peer.tasks) == len(self.rows)+1)
+        require(writer == self.writer and len(peer.tasks)+self.offset == len(self.rows)+1)
 
     def step(self, index, peer, checkpoint):
+        index += self.offset
         require(index == len(self.rows) and not self.measuring and self.live())
         left, self.right, self.slot = self.plan.bounds(index)
         if index == 0:
             require(q.revisions() == self.heads)
-            self.actors.arm(self.candidate, digest([self.writer, peer.bindings]), self.plan.kind)
+            self.actors.arm(self.candidate, self.installation or digest([self.writer, peer.bindings]),
+                            self.plan.kind)
             self.origin = Origin(self.actors.origin, utc_ms()-(elapsed()-self.actors.origin),
                                  suspend_gap())
         wait_until(self.actors.origin+left)
@@ -100,7 +105,7 @@ class Control:
             self.actors.opening(self.slot)
             self.bound = q.boot_limit(self.actors.origin+(self.slot+1)*self.plan.window)
         self.mark("pulse")
-        self.actors.pulse(index, generation)
+        self.actors.pulse(index, self.offset//2+generation)
         self.retiring = False
         self.measuring = True
         require(self.live() and peer.current())
@@ -120,21 +125,22 @@ class Control:
         self.actors.complete(digest([peer.identities, state["checkpoint"]]), state["fenced"])
         end = self.stamp()
         index = len(self.rows)
-        row = Interval(index, self.sample, self.began, end, self.slot, len(peer.workers),
+        row = Interval(index, self.sample, self.began, end, self.slot, self.offset//2+len(peer.workers),
                        peer.meter.decisions+int(peer.plan["new"]), state["fenced"],
-                       peer.identities, (1, 1, 1, 1, peer.meter.backlog))
+                       tuple(digest(x) for x in peer.identities), (1, 1, 1, 1, peer.meter.backlog))
         margin = row.check(self.plan, index)
         self.service.append(peer.meter.service)
         self.rows.append(row)
         self.measuring = False
         self.times.append([self.sample, self.began, end])
-        print("Trial interval", index+1, "margin ms", margin, flush=True)
+        if self.plan.kind == "trial" or (index+1) % 12 == 0:
+            print(self.plan.kind, "interval", index+1, "margin ms", margin, flush=True)
 
     def finish(self):
         require(self.actors.slot == 3 and len(self.rows) == self.plan.count)
         wait_until(self.actors.origin+3*self.plan.window)
         self.actual = self.stamp()
-        require(self.actual >= 60000 and not self.measuring)
+        require(self.actual >= 3*self.plan.window and not self.measuring)
         self.mark("terminal")
         self.closed = True
         with ThreadPoolExecutor(max_workers=7) as readers:

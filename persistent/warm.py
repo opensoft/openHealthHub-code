@@ -204,10 +204,13 @@ class Warm(Peers):
         if operation in ("binding", "public", "opened"):
             require(not self.tasks and not self.workers)
             return super().handle(operation, **fields)
+        if operation == "length":
+            require(not self.tasks and not self.workers and self.control.size in (6,12,24))
+            return self.control.size
         if operation == "step":
             return self.step(**fields)
         if operation == "closed":
-            require(not self.running and len(self.tasks) == 12)
+            require(not self.running and len(self.tasks) == self.control.size)
             self.control.finish()
             self.completed = self.test
             return True
