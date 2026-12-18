@@ -29,6 +29,15 @@ class Trial(unittest.TestCase):
                     self.assertNotIn(ast.unparse(node.func).split(".")[-1],
                                      {"input", "clock_settime", "clock_settime_ns", "qualify_day"})
 
+    def test_qualification_requires_isolated_trial_signers(self):
+        runner = self.trial.q
+        self.assertEqual(runner.GROUPS.get("trial_signer"), 6)
+        names = runner.expected_ids(runner.revisions()[-1], "trial_signer")
+        self.assertEqual(len(set(names)), 6)
+        self.assertTrue(all(name.startswith("test_trial_signer.TrialSigning.") for name in names))
+        with self.assertRaises(ValueError):
+            runner.check_result("trial_signer", [5, 0, 0, 0])
+
     def test_target_exercises_the_same_installed_sequence(self):
         tree = ast.parse((HERE / "native_case.py").read_bytes())
         methods = {n.name:n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
