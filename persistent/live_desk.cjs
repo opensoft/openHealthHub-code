@@ -17,8 +17,8 @@ function validProof(message, pub, signature) {
   return cryptoLive.verify(null,Buffer.from(message),key,Buffer.from(signature,"hex"))
 }
 
-function witnessAction(event, focused) {
-  if (!focused || !event.isTrusted) return false
+function witnessAction(event, visible) {
+  if (!visible || !event.isTrusted) return false
   return (event.type==="keydown" && event.code==="Space" && !event.repeat) ||
     (event.type==="click" && event.detail===1)
 }
@@ -29,7 +29,7 @@ function openDelay(op, start, now) {
   return start-now
 }
 function holdReason(value) {
-  return ["lost-focus","clock","disconnected","declined","browser","bridge","expired"].includes(value) ?
+  return ["hidden-page","clock","disconnected","declined","browser","bridge","expired"].includes(value) ?
     value : "channel"
 }
 
@@ -176,7 +176,7 @@ const bytes=s=>new TextEncoder().encode(s)
 const hex=x=>Array.from(new Uint8Array(x),n=>n.toString(16).padStart(2,"0")).join("")
 const keys=new Map(), feed=new EventSource("/feed")
 let running=true,unlock,config,plan,witness=null,started=false,ready=false,used=false
-const focused=()=>document.hasFocus() && document.visibilityState==="visible"
+const visible=()=>document.visibilityState==="visible"
 function end(text,stop=true,reason="browser") {
   if(!running)return
   running=false
@@ -189,14 +189,14 @@ function end(text,stop=true,reason="browser") {
   say(text)
 }
 const cancel=()=>end("Stopped. Verify status with the supervisor.")
-const lostFocus=()=>end("Stopped. The witness tab was not visible and focused.",true,"lost-focus")
+const hiddenPage=()=>end("Stopped. The witness tab was hidden.",true,"hidden-page")
 setInterval(()=>{
   if(!running || !ready || !plan || started)return
   const left=Math.ceil((plan.start-Date.now())/1000)
   if(keys.has("presence")){
-    el("countdown").textContent=focused() ?
-      (left>0?"Witness prompt in "+left+" seconds. Keep this tab focused.":"Watch here for the yellow witness button.") :
-      "Focus this tab before opening. Keep it in front on Eagle."
+    el("countdown").textContent=visible() ?
+      (left>0?"Witness prompt in "+left+" seconds. Keep the button visible.":"Watch here for the yellow witness button.") :
+      "Keep this page visible before opening."
   }else{
     el("countdown").textContent=left>0?"Starts in "+left+" seconds. Only the witness receives prompts.":"Waiting for witness verification."
   }
@@ -204,7 +204,7 @@ setInterval(()=>{
 function action(label,fn) {
   const btn=document.createElement("button");btn.textContent=label
   btn.onclick=async e=>{
-    if(!e.isTrusted||!focused()||!running)return
+    if(!e.isTrusted||!visible()||!running)return
     el("buttons").replaceChildren()
     try{await fn()}catch{cancel()}
   }
@@ -252,7 +252,7 @@ function review({plan:p,messages}) {
     agree("presence","I will independently witness Brett throughout shift one"))
 }
 function manual(event) {
-  if(!witness||!running||!witnessAction(event,focused()))return
+  if(!witness||!running||!witnessAction(event,visible()))return
   event.preventDefault()
   const msg=witness;witness=null;el("pad").hidden=true
   say("Witness response sent · watch for the next request.")
@@ -262,8 +262,8 @@ el("pad").onclick=manual
 document.addEventListener("keydown",e=>{if(e.code==="Space" && ready){e.preventDefault();manual(e)}})
 el("stop").onclick=e=>{if(e.isTrusted)end("You stopped qualification.",true,"declined")}
 window.addEventListener("pagehide",cancel)
-document.addEventListener("visibilitychange",()=>{if(started && keys.has("presence") && document.hidden)lostFocus()})
-window.addEventListener("blur",()=>{if(started && keys.has("presence"))lostFocus()})
+document.addEventListener("visibilitychange",()=>{if(started && keys.has("presence") && document.hidden)hiddenPage()})
+
 function setup(configIn){
   config=configIn
   el("title").textContent="First shift · "+config.scope.slice(0,12)
@@ -272,7 +272,7 @@ function setup(configIn){
   navigator.locks.request("ohh-015-live",{ifAvailable:true},async lock=>{
     if(!lock)return end("This profile is already in use.",false)
     say("Enroll only your own role in your independently locked profile.")
-    el("help").textContent="Brett operates. Engineer001 coordinates and witnesses separately. The witness tab must remain focused and respond manually to each request every five seconds, including opening, measurements and closure. Stop if observation ends."
+    el("help").textContent="Brett operates. Engineer001 coordinates and witnesses separately. The witness tab must remain visible and respond manually to each request every five seconds, including opening, measurements and closure. Stop if observation ends."
     action("Brett · Enroll operator",()=>join("operator"))
     action("engineer001 · Enroll coordinator",()=>join("coordinator"))
     await new Promise(done=>{unlock=done})
@@ -288,13 +288,13 @@ feed.onmessage=async e=>{
       ready=true
       if(d.status==="started"){started=true;el("countdown").textContent=""}
       say(d.status==="ready"?"Channels verified · waiting for the scheduled start.":"First shift active · keep both tabs open.")
-      el("help").textContent=keys.has("presence")?"Stay focused here. Tap Space or click the yellow button promptly on each request only while you directly observe Brett. Key repeat is disabled. Stop immediately if observation ends.":"Remain present and available throughout. Keep this page open. You can stop qualification here."
+      el("help").textContent=keys.has("presence")?"Leave this page visible. Click the yellow button or tap Space promptly on each request only while you directly observe Brett. Key repeat is disabled. Stop immediately if observation ends.":"Remain present and available throughout. Keep this page open. You can stop qualification here."
       return
     }
     if(!keys.has(d.role))return
     const op=checkLive(d.msg,d.role,plan,Date.now())
     if(d.role==="presence" && op!=="readiness"){
-      if(!focused())return lostFocus()
+      if(!visible())return hiddenPage()
       if(!ready || witness)throw Error()
       el("countdown").textContent=""
       started=true;witness=d.msg

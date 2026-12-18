@@ -41,7 +41,8 @@ class LaunchTests(unittest.TestCase):
 
     def test_closed_fault_labels_only(self):
         self.assertTrue(hasattr(self.live, "reason"))
-        self.assertEqual("lost-focus", self.live.reason({"hold": "lost-focus"}))
+        self.assertEqual("hidden-page", self.live.reason({"hold": "hidden-page"}))
+        self.assertEqual("channel", self.live.reason({"hold": "lost-focus"}))
         self.assertEqual("channel", self.live.reason({"hold": "unbounded text"}))
         self.assertEqual("channel", self.live.reason({"hold": "lost-focus", "private": True}))
         self.assertEqual("channel", self.live.reason({"hold": {"cause": "lost-focus"}}))

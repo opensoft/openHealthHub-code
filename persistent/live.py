@@ -24,7 +24,7 @@ from persistent.profile_contact import NODE, NODE_HASH
 from persistent.qualification import require
 
 DESK = Path(__file__).with_name("live_desk.cjs")
-DIGEST = "20063252984e79a55e8a749cceaa914a611a4f574e87976c08e7acaaed4f56fb"
+DIGEST = "370caf5b979e4e48cd35c66e8c2d84ed69f798926b6ba1038e590d9a1f72c148"
 
 
 def program(scope, heads):
@@ -42,7 +42,7 @@ def port(row):
 
 
 def reason(row):
-    allowed = ("lost-focus", "clock", "disconnected", "declined", "browser", "bridge", "expired")
+    allowed = ("hidden-page", "clock", "disconnected", "declined", "browser", "bridge", "expired")
     if type(row) is dict and row.keys() == {"hold"} and row["hold"] in allowed:
         return row["hold"]
     return "channel"
