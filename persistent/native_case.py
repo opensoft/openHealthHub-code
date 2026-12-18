@@ -123,9 +123,16 @@ class Native(Writer):
         saved = (checkpoint, bytes.fromhex(point[1]), bytes.fromhex(point[2]))
         self.api.recover(saved, lambda: rpc("witness"))
         with self.api.spawn(False) as other:
-            self.assertNotEqual(other.wait(timeout=5), 0)
+            code = other.wait(timeout=5)
+        recovery.exclusive(code, probe.sql("SELECT pg_try_advisory_lock(15015)") == "f")
         self.deny("lease", delivery=delivery)
         self.deny("check")
+        for _ in range(2):
+            self.assertTrue(rpc("await_sample"))
+            prior = self.api.state["challenge"]
+            self.deny("check")
+            self.assertTrue(rpc("observe", state=self.snapshot(), prior=prior,
+                                challenge=self.api.state["challenge"]))
         self.assertTrue(rpc("restored", state=self.snapshot()))
         self.start()
         self.assertTrue(self.api.state["paused"])
@@ -134,11 +141,16 @@ class Native(Writer):
         with self.assertRaises(ValueError):
             self.call("resume")
         self.assertTrue(self.api.state["paused"])
+        self.assertTrue(rpc("reversal", state=self.snapshot()))
         self.assertTrue(rpc("handback"))
         self.ok("resume")
         self.assertFalse(self.api.state["paused"])
         self.deny("lease", delivery=delivery)
         self.fenced()
+        process = self.api.process
+        self.assertEqual(recovery.emergency(self.api, self.keys["fence"].sign), "fenced")
+        self.assertIsNotNone(process.poll())
+        self.assertEqual(probe.sql("SELECT pg_try_advisory_lock(15015)"), "t")
         self.assertTrue(rpc("compare", nonce=nonce))
 
     def test_native_commit_and_fresh_review(self):

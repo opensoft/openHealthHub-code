@@ -62,7 +62,7 @@ class Qualification(unittest.TestCase):
         peer.relay.call.assert_called_once_with(peer.sites[0], "due", mid="message", attempt=1)
 
     def test_all_evidence_units_are_mandatory(self):
-        self.assertEqual(self.api["GROUPS"].get("evidence"), 44)
+        self.assertEqual(self.api["GROUPS"].get("evidence"), 46)
         with self.assertRaises(ValueError):
             self.api["check_result"]("evidence", [29, 0, 0, 0])
 
@@ -153,9 +153,9 @@ class Qualification(unittest.TestCase):
 
     def test_exact_results(self):
         check = self.api["check_result"]
-        check("fast", [39, 0, 0, 0])
-        for altered in ([15, 0, 0, 0], [40, 0, 0, 0], [39, 1, 0, 0],
-                        [39, 0, 1, 0], [39, 0, 0, 1], [39, False, 0, 0]):
+        check("fast", [40, 0, 0, 0])
+        for altered in ([15, 0, 0, 0], [39, 0, 0, 0], [40, 1, 0, 0],
+                        [40, 0, 1, 0], [40, 0, 0, 1], [40, False, 0, 0]):
             with self.assertRaises(ValueError):
                 check("fast", altered)
 

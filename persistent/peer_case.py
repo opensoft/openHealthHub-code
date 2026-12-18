@@ -17,7 +17,7 @@ def verify_fence(receipts, peer):
         sites.require(seal.authentic(peer.attestor, bytes.fromhex(proof), message))
         body = json.loads(payload)
         sites.require(body["command"] == {"op": action} and until <= body["expires"])
-        sites.require(body["generation"] == len(peer.workers)
+        sites.require(type(body["generation"]) is int and body["generation"] == len(peer.workers)
                       and body["challenge"] not in used | peer.used)
         used.add(body["challenge"])
     peer.used.update(used)

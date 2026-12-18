@@ -6,10 +6,13 @@ import time
 
 from installed import run as sites
 from persistent import recovery
-from persistent.custody import REQUEST, signed
+from persistent.custody import PROFILE, REQUEST, signed, token
 from persistent.exchange import RECOVERY, Session, canonical, now
 from persistent.peer_case import Peers
 from persistent.synthetic import Signer
+
+
+STOP = b"openHealthHub/persistent/stop/v1\0"
 
 
 class Outage:
@@ -49,14 +52,10 @@ class Outage:
         sites.require(self.receiver.acknowledge(
             backup, self.backup.sign(self.receiver.receipt(backup))))
 
-    def clear(self, verify):
-        # Do not fabricate healthy samples for time spent restoring.
-        slot = (now()-self.receiver.start)//5000 + 1
-        for n in (slot, slot+1):
-            time.sleep(max(0, (self.receiver.start+5000*n-now())/1000))
-            sites.require(verify())
-            view = self.sample(n, True)
-            sites.require(("observation" in view["cleared"]) == (n == slot+1))
+    def await_tick(self, first):
+        slot = (now()-self.receiver.start)//5000 + 1 if first else self.receiver.last + 1
+        time.sleep(max(0, (self.receiver.start+5000*slot-now())/1000))
+        return slot
 
 
 class Failover(Peers):
@@ -67,7 +66,10 @@ class Failover(Peers):
         self.image = recovery.Transfer()
         self.outage = Outage(stack)
         self.removed = self.approved = self.returned = False
-        self.point = None
+        self.point = self.grant = self.scope = self.next_slot = self.last_challenge = None
+        self.rounds = 0
+        self.inspect_journal = lambda _: False
+        self.successor = None
         stack.callback(self.discard)
 
     def discard(self):
@@ -81,7 +83,12 @@ class Failover(Peers):
     def sign_role(self, role, payload):
         sites.require(role in self.roles)
         message = bytes.fromhex(payload)
-        if message.startswith(REQUEST):
+        if message.startswith(STOP):
+            command = json.loads(message[len(STOP):])
+            sites.require(role == "fence" and token(self.scope) and token(command.get("nonce"))
+                          and command == dict(action="fence", scope=self.scope, audience=PROFILE,
+                                              nonce=command["nonce"]))
+        elif message.startswith(REQUEST):
             sites.require(json.loads(message[len(REQUEST):])["role"] == role)
         elif message.startswith(RECOVERY):
             sites.require(role == "observer" and not self.removed and self.saved)
@@ -89,11 +96,21 @@ class Failover(Peers):
         else:
             sites.require(message.startswith(Session.domain))
             data = json.loads(message[len(Session.domain):])
-            sites.require(now() < data["expires"] and self.current())
+            sites.require(now() < data["expires"])
+            op = data["command"]["op"]
+            if self.point is not None:
+                # Once sealed any new decision invalidates this backup, even
+                # if a writer reply is subsequently lost.
+                self.discard()
+            if op in ("pause", "fence"):
+                sites.require(role == ("operator" if op == "pause" else "fence"))
+            else:
+                sites.require(self.current())
             if data["command"]["op"] == "resume" and role == "approver":
                 if not self.approved or self.returned:
                     return None
-                sites.require(self.ready() and data["generation"] == 2)
+                sites.require(self.ready() and data["generation"] == 2
+                              and data["checkpoint"] == self.successor and now() < self.grant.expires)
         return self.roles[role].sign(message).hex()
 
     def store(self, index, chunk):
@@ -107,6 +124,8 @@ class Failover(Peers):
         sites.require(checkpoint == self.saved[0]["checkpoint"])
         signed(self.roles["observer"].public, bytes.fromhex(signature),
                RECOVERY + checkpoint.encode() + bytes.fromhex(boot))
+        self.scope = json.loads(bytes.fromhex(boot))["scope"]
+        sites.require(token(self.scope))
         self.image.seal(digest)
         self.point = point
         return True
@@ -121,31 +140,53 @@ class Failover(Peers):
         sites.require(self.removed and self.point is None)
         return b64encode(self.image.take(index)).decode()
 
-    def verified(self):
+    def live(self):
         return (self.removed and self.attestor != self.former
                 and self.attest(self.attestor[12:].hex()) and self.current()
                 and self.saved[1] == self.histories())
 
+    def verified(self):
+        return self.live() and self.inspect_journal(self.saved[0]["checkpoint"])
+
+    def await_sample(self):
+        sites.require(self.removed and self.rounds < 2 and self.next_slot is None)
+        self.next_slot = self.outage.await_tick(self.rounds == 0)
+        return True
+
+    def observe(self, state, prior, challenge):
+        sites.require(self.next_slot and (not self.rounds or self.last_challenge == prior))
+        recovery.observe_round(self.saved[0], state, prior, challenge)
+        sites.require(self.verified())
+        view = self.outage.sample(self.next_slot, True)
+        sites.require(("observation" in view["cleared"]) == (self.rounds == 1))
+        self.last_challenge, self.next_slot = challenge, None
+        self.rounds += 1
+        return True
+
     def restored(self, state):
-        sites.require(self.duration is None and self.failed_at and self.removed)
+        sites.require(self.duration is None and self.failed_at and self.removed and self.rounds == 2)
         sites.require(self.image.cursor == len(self.image.parts) and self.image.cursor > 0)
         sites.require(canonical(state) == canonical(self.saved[0]) and self.verified())
         self.discard()
-        self.outage.clear(self.verified)
         return super().restored(state)
 
     def ready(self):
-        return (self.duration is not None and self.verified()
-                and len(self.workers) == 2 and now() < self.window)
+        return (self.duration is not None and self.live() and len(self.workers) == 2
+                and now() < self.window and self.inspect_journal(self.successor))
+
+    def decision(self):
+        return dict(scope=self.scope, origin=self.saved[0]["checkpoint"], worker=self.workers[1],
+                    generation=2, path="persistent", checkpoint=self.successor)
 
     def handback(self):
-        sites.require(self.duration is not None and not self.approved and self.ready())
-        self.approved = True
-        return True
+        sites.require(self.duration is not None and not self.approved and self.grant is not None)
+        sites.require(self.ready())
+        self.approved = self.grant.consume(self.decision(), self.proof)
+        return self.approved
 
     def permitted(self, cmd):
         if cmd == {"op": "resume"}:
-            if self.approved and not self.returned and self.ready():
+            if self.approved and not self.returned and self.ready() and now() < self.grant.expires:
                 self.returned = True
                 return True
             return False
@@ -154,9 +195,10 @@ class Failover(Peers):
     def handle(self, operation, **fields):
         sites.require(operation != "loss" and self.completed is None)
         if operation == "compare":
-            sites.require(self.returned and self.ready())
+            sites.require(self.returned and self.current() and self.saved[1] == self.histories())
         actions = dict(role_key=self.role_key, sign_role=self.sign_role, store=self.store,
                        seal=self.seal, recover=self.recover, fetch=self.fetch,
+                       await_sample=self.await_sample, observe=self.observe,
                        handback=self.handback, phase=lambda: "return" if self.removed else "source")
         if operation in actions:
             return actions[operation](**fields)

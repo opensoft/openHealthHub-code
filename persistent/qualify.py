@@ -24,11 +24,14 @@ import service
 from installed import run as sites
 from persistent.peer_case import Peers, verify_fence
 from persistent.standby import Failover
+from persistent.recovery import Handover, observe_round, sealed_journal
+from persistent.exchange import now
+from persistent.synthetic import Signer
 
 NATIVE = ("test_native_commit_and_fresh_review", "test_native_lost_reply",
           "test_native_revoke_during_prepare", "test_native_recovered_reply",
           "test_native_explicit_retry", "test_native_cold_restore", "test_native_failover")
-GROUPS = {"controls": 29, "evidence": 44, "fast": 39, "stop": 1, "deadline": 1, "retry": 1}
+GROUPS = {"controls": 29, "evidence": 46, "fast": 40, "stop": 1, "deadline": 1, "retry": 1}
 BRANCH = "015-persistent-deployment-profile"
 
 
@@ -230,6 +233,32 @@ if owners != [["@ohh15-"+key]]:
     return result.returncode == 0 and not result.stdout and not result.stderr
 
 
+def inspect_journal(target, checkpoint):
+    """Fresh independent PostgreSQL transaction and exclusion probe, no raw payload."""
+    sql = ("SELECT encode(sha256(body),'hex') FROM public.persistent WHERE id=1 "
+           "AND NOT pg_try_advisory_lock(15015)")
+    result = subprocess.run(["docker", "exec", target, "/usr/lib/postgresql/15/bin/psql",
+                             "-XAtq", "-h", "/tmp/source/socket", "-d", "postgres",
+                             "-v", "ON_ERROR_STOP=1", "-c", sql], capture_output=True, timeout=4)
+    return (not result.stderr and result.stdout.endswith(b"\n")
+            and sealed_journal(checkpoint, result.returncode, result.stdout[:-1]))
+
+
+def approve_reversal(peer, state, signer):
+    """Separate synthetic approver acting on the observed replacement only."""
+    sites.require(isinstance(peer, Failover) and peer.duration is not None and not peer.grant
+                  and not peer.approved and len(peer.workers) == 2 and state["paused"] is True
+                  and state["fenced"] is False and state["generation"] == 2)
+    prior = peer.saved[0]
+    for key in ("reads", "settled", "attempts", "jobs", "retired", "until"):
+        sites.require(state[key] == prior[key])
+    sites.require(state["prior_counts"] == [prior["count"]] and state["count"] == 0)
+    peer.successor = state["checkpoint"]
+    sites.require(peer.ready())
+    peer.grant = Handover(signer.public, peer.decision(), min(peer.window, now()+9500))
+    peer.proof = signer.sign(peer.grant.request)
+
+
 def confirm_target(tag, row):
     sites.require(re.fullmatch("ohh-015-writer-[0-9a-f]{32}", tag)
                   and row["Name"] == "/" + tag and row["Config"]["Labels"].get("ohh.007") == tag
@@ -258,11 +287,13 @@ if (root/"candidate.partial").read_bytes() != (root/"persistent").read_bytes()[:
     subprocess.run(["docker", "exec", identity, "python3", "-IB", "-c", verify],
                    capture_output=True, check=True, timeout=7)
     sites.require(proc.poll() is None)
+    sites.require(peer.inspect_journal(peer.saved[0]["checkpoint"]))
     peer.outage.begin()
     peer.loss()
     subprocess.run(["docker", "kill", identity], capture_output=True, check=True, timeout=10)
     sites.require(proc.wait(timeout=8) == 137)
     sites.launcher.removed(name)
+    sites.require(peer.point and peer.image.digest)
     peer.removed = True
     peer.outage.lost()
 
@@ -273,6 +304,7 @@ def exercise(test, payload, head, peers=None):
         with tarfile.open(fileobj=BytesIO(payload), mode="r:") as archive:
             binary = sha256(archive.extractfile("persistent").read()).hexdigest()
         peers.attest = lambda key: owns_marker(name, binary, key)
+        peers.inspect_journal = lambda checkpoint: inspect_journal(name, checkpoint)
     expected = expected_ids(head, test)
     script = target_code(head) + target_program(head)
     script += f"\nexercise({test!r},{len(payload)},{sha256(payload).hexdigest()!r})"
@@ -290,6 +322,10 @@ def exercise(test, payload, head, peers=None):
             if result == {"operation": "cut"}:
                 interrupt(name, proc, peers)
                 return
+            if result.get("operation") == "reversal":
+                approve_reversal(peers, result["state"], peers.reversal_authority)
+                sites.launcher.send(proc, True)
+                continue
             if "failed" in result:
                 diagnostic(result)
             if "counts" in result:
@@ -312,6 +348,7 @@ def installed(test, payload, packages, head):
         relay = Failover if test == "test_native_failover" else Peers
         peer = relay(group, bindings, stack, test)
         if relay is Failover:
+            peer.reversal_authority = Signer(stack)
             exercise(test, payload, head, peer)
             sites.require(peer.removed and peer.completed is None)
         exercise(test, payload, head, peer)
@@ -341,7 +378,7 @@ def main(source):
         for run in runs:
             run.result()
     sites.require(build_release.revision() == head)
-    print("115 isolated checks and seven installed drills verified")
+    print("118 isolated checks and seven installed drills verified")
 
 
 if __name__ == "__main__":

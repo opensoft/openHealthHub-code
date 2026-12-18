@@ -5,6 +5,7 @@ from pathlib import Path
 import secrets
 import shutil
 import tarfile
+import tempfile
 import sys
 
 from persistent.custody import token
@@ -134,6 +135,43 @@ class Drill:
         return "eligible for separate resume review"
 
 
+def sealed_journal(checkpoint, code, actual):
+    return (token(checkpoint) and type(code) is int and code == 0
+            and actual == checkpoint.encode())
+
+
+def exclusive(exit_code, blocked):
+    require(type(exit_code) is int and exit_code == 1 and blocked is True)
+
+
+def observe_round(expected, report, prior, challenge):
+    require(telemetry.encode(expected) == telemetry.encode(report))
+    require(report["paused"] is report["fenced"] is True)
+    require(token(prior) and token(challenge) and prior != challenge)
+
+
+class Handover:
+    """Detached, single-use decision for this exact restored sender and path."""
+    def __init__(self, public, row, expires):
+        require(number(expires) and elapsed() < expires <= elapsed()+10000)
+        require(row.keys() == {"scope", "checkpoint", "worker", "generation", "path", "origin"})
+        require(row["path"] == "persistent" and number(row["generation"]) and row["generation"] > 1)
+        require(all(token(row[k]) for k in ("scope", "checkpoint", "worker", "origin")))
+        self.public, self.row, self.expires = public, telemetry.encode(row), expires
+        self.request = b"openHealthHub/persistent/handback/v1\0" + telemetry.encode(
+            dict(row=row, expires=expires, nonce=secrets.token_hex(32)))
+        self.consumed = False
+
+    def consume(self, current, proof):
+        from persistent.custody import signed
+        require(not self.consumed)
+        self.consumed = True
+        require(telemetry.encode(current) == self.row)
+        signed(self.public, proof, self.request)
+        require(elapsed() < self.expires)
+        return True
+
+
 # One private, in-memory transfer between the two disposable PG15 targets.
 # Never put bootstrap material in the database archive.
 CHUNK = 32 * 1024
@@ -202,14 +240,18 @@ def install_copy(directory, raw, digest):
                 names.add(path)
             require(Path("postmaster.pid") not in names and Path("global/pg_control") in names)
             require(archive.extractfile("PG_VERSION").read(8) == b"15\n")
-            directory.mkdir(mode=0o700)
-            for item in archive.getmembers():
-                dest = directory / item.name
-                if item.isdir():
-                    dest.mkdir(mode=0o700)
-                else:
-                    with dest.open("xb") as stream:
-                        shutil.copyfileobj(archive.extractfile(item), stream)
-                    dest.chmod(0o600)
+            with tempfile.TemporaryDirectory(dir=directory.parent) as temp:
+                stage = Path(temp) / "cluster"
+                stage.mkdir(mode=0o700)
+                for item in archive.getmembers():
+                    dest = stage / item.name
+                    if item.isdir():
+                        dest.mkdir(mode=0o700)
+                    else:
+                        with dest.open("xb") as stream:
+                            shutil.copyfileobj(archive.extractfile(item), stream)
+                        dest.chmod(0o600)
+                require(not directory.exists() and not directory.is_symlink())
+                stage.rename(directory)
     except (tarfile.TarError, OSError, EOFError, KeyError) as error:
         raise ValueError("recovery held") from error
