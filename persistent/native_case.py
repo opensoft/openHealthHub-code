@@ -2,7 +2,7 @@
 import json
 import sys
 
-from synthetic import keys, module
+from synthetic import module
 from test_exchange import Writer
 
 
@@ -34,10 +34,25 @@ class Native(Writer):
             return bytes.fromhex(signature) if signature else None
         return bytes.fromhex(rpc("public")), decide
 
+    def installed_target(self):
+        services = rpc("topology")
+        for service, role in (("issuer","issuer"), ("vault","vault"), ("administration","editor"),
+                              ("witness","approver"), ("pause","fence"), ("observer","observer")):
+            if service not in services:
+                services[service] = self.keys[role].resources()
+        return dict(self.exchange.profile.TARGET, services=services)
+
     def setUp(self):
         self.exchange = module(self, "exchange")
         self.assertTrue(hasattr(self.exchange, "deliver") and hasattr(self.exchange, "review"))
-        self.keys = keys(self, trial=self._testMethodName == 'test_native_trial')
+        from contextlib import ExitStack
+        from custodians import Custodian, HOLDERS
+        from synthetic import trial_key
+        stack = self.enterContext(ExitStack())
+        separate = self._testMethodName == "test_native_failover"
+        remote = set((*self.exchange.Session.votes, "fence")) if separate else set()
+        self.keys = {role: Custodian(stack,role) for role in sorted(HOLDERS - remote)}
+        self.keys.update(worker=trial_key(stack), replacement=trial_key(stack))
         self.binding = rpc("binding")
         self.replacing = False
         if self._testMethodName == "test_native_failover":

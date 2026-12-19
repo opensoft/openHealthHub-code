@@ -25,6 +25,7 @@ import service
 from installed import run as sites
 from persistent.peer_case import MEASURED, Peers, verify_fence
 from persistent.history import History
+from persistent.enrollment import Enrollment, observe, remember
 from persistent.standby import Failover, verify_status
 from persistent.recovery import Handover, MARKERS, check_private, observe_round, sealed_journal
 from persistent.exchange import now
@@ -42,7 +43,7 @@ NATIVE = ("test_native_commit_and_fresh_review", "test_native_lost_reply",
           "test_native_historical_withdrawal")
 INSTALLED = (*NATIVE, MEASURED, "test_native_trial")
 GROUPS = {"controls": 34, "evidence": 51, "fast": 41, "stop": 1, "deadline": 1, "retry": 1,
-          "trial_signer": 6}
+          "trial_signer": 8}
 BRANCH = "015-persistent-deployment-profile"
 
 
@@ -118,7 +119,14 @@ def fixed_uploads(head, *, history=False):
         sites.require(paths == [sites.launcher.HERE / sites.SITE])
         return {sites.SITE: member(paths[0])}
 
-    with patch.object(sites, "upload", upload), patch.object(sites.launcher, "upload", fixture):
+    check = sites.check_sites
+
+    def capture(rows):
+        check(rows)
+        remember(rows)
+
+    with patch.object(sites, "check_sites", capture), patch.object(sites, "upload", upload), \
+            patch.object(sites.launcher, "upload", fixture):
         yield
 
 
@@ -159,7 +167,7 @@ def package(head, binary):
     files = {"persistent": binary, "source-revision": head.encode(),
              "probe.py": build_release.read(head, "recovery/probe.py")}
     sources = ("synthetic.py", "profile.py", "custody.py", "operator.md", "exchange.py",
-               "trial_signer.py", "test_trial_signer.py",
+               "trial_signer.py", "test_trial_signer.py", "custodians.py",
                "test_profile.py", "test_custody.py", "test_roster.py", "test_exchange.py", "native_case.py",
                "test_endurance.py", "test_recovery.py", "test_readiness.py", "test_continuity.py",
                "readiness.py", "endurance.py", "retention.py", "recovery.py")
@@ -323,6 +331,7 @@ def exercise(test, payload, head, peers=None, meter=None, name=None):
             binary = sha256(archive.extractfile("persistent").read()).hexdigest()
         peers.attest = lambda key: owns_marker(name, binary, key)
         peers.inspect_journal = lambda checkpoint: inspect_journal(name, checkpoint)
+    enrollment = None
     expected = expected_ids(head, test)
     script = target_code(head) + target_program(head)
     script += f"\nexercise({test!r},{len(payload)},{sha256(payload).hexdigest()!r})"
@@ -341,6 +350,12 @@ def exercise(test, payload, head, peers=None, meter=None, name=None):
         while True:
             result = sites.launcher.receive(proc, 325 if test in ("deadline", "fast") else 195)
             check_private(json.dumps(result, separators=(",", ":")).encode())
+            if result == {"operation": "topology"}:
+                sites.require(peers is not None and (not meter or meter.live()))
+                if enrollment is None:
+                    enrollment = Enrollment(lambda: observe(peers, name, "sha256:"+sandbox.IMAGES["target"]))
+                sites.launcher.send(proc, enrollment.read())
+                continue
             if result == {"operation": "cut"}:
                 interrupt(name, proc, peers)
                 return
@@ -411,6 +426,7 @@ def installed(test, payload, packages, head, live=None, guard=None):
             relay = History
         extra = (control_scope(head),) if relay is Failover else ()
         peer = relay(group, bindings, stack, test, *extra)
+        peer.names = live_sites(active, group)
         if relay is Failover:
             peer.reversal_authority = Signer(stack)
             exercise(test, payload, head, peer)

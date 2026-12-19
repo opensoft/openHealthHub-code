@@ -339,6 +339,7 @@ class Segment(Control):
             self.channels = Terminal(self.names)
             stack.callback(self.channels.close)
             self.peer = Warm(group, bindings, stack, self)
+            self.peer.names = self.names[:-1]
             self.mark("writer")
             q.exercise(self.peer.test, s.payload, self.heads[-1], self.peer, self, self.writer)
             require(self.closed and self.peer.completed == self.peer.test)
@@ -434,6 +435,7 @@ class Series:
 
         def inventory(rows):
             check(rows)
+            q.remember(rows)
             control = self.local.control
             require(control.inventory is None)
             control.inventory = set()

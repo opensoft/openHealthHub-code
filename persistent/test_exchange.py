@@ -55,11 +55,14 @@ class Writer(unittest.TestCase):
         source = (ROOT.parent / "source-revision").read_text()
         raw = profile.inventory(source, members)
         self.rig = Rig(self, self.keys, digest(raw), live=True)
-        row = target()
+        observe = getattr(self, "installed_target", None)
+        if observe is None:
+            row = target()
+            observe = lambda: row
         inputs = dict(manifest=raw, signature=release.sign(profile.DOMAIN + raw),
                       approval=profile.Approval(release.public, digest(raw),
                                                 digest(members["operator.md"])),
-                      observe=lambda: row)
+                      observe=observe)
         topology = profile.snapshot(inputs["observe"])
         proof = release.sign(self.exchange.enrollment_message(digest(raw), self.binding,
                                                                decision, topology))

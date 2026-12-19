@@ -200,6 +200,7 @@ class Control:
                 group, bindings = sites.install(active, label, packages, supervise=True)
             self.names = live_sites(active, group)+[self.writer]
             peer = Warm(group, bindings, stack, self)
+            peer.names = self.names[:-1]
             self.mark("writer")
             q.exercise(peer.test, payload, head, peer, self, self.writer)
             require(self.closed)
