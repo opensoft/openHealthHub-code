@@ -5,6 +5,17 @@ from distribution import seal
 from persistent.custody import DER, valid_key
 from persistent.exchange import ACCEPTED, Session, canonical, digest, now
 from persistent.synthetic import Signer
+from persistent.endurance import number
+from hashlib import sha256
+
+
+def effect(before, after):
+    sites.require(before.keys() == after.keys())
+    for name in ("accepted", "receipts", "events", "deliveries"):
+        sites.require(number(after[name]) and after[name] == before[name]+1)
+    for name in ("billing", "batches", "outbound"):
+        sites.require(number(after[name]) and after[name] == before[name])
+    sites.require(after["outbound"] == 0)
 
 
 def verify_fence(receipts, peer):
@@ -126,6 +137,11 @@ class Peers:
         sites.require(state["paused"] and state["fenced"] and state["reads"] == 1)
         sites.require(state["jobs"] == state["settled"] == state["attempts"] == 1)
         sites.require(self.query["request_id"] == nonce and self.saved is None)
+        sites.require(self.fence_generation == len(self.workers) == state["generation"] == 1)
+        sites.require(self.attestor and self.attest(self.attestor[12:].hex())
+                      and self.inspect_journal(state["checkpoint"]))
+        self.original_attestor = self.attestor
+        self.cold_request = None
         self.saved = state, self.histories()
         return True
 
@@ -142,10 +158,22 @@ class Peers:
         sites.require(self.failed_at is not None and self.saved and self.current())
         return self.saved[0]["checkpoint"]
 
-    def restored(self, state):
+    def restored(self, state, status=None):
         sites.require(self.test in ("test_native_failover", "test_native_cold_restore")
                       and self.failed_at is not None and self.duration is None)
         sites.require(self.current() and self.saved == (state, self.histories()))
+        if self.test == "test_native_cold_restore":
+            from persistent.standby import verify_status
+            sites.require(self.attestor != self.original_attestor and self.cold_request)
+            request, prior, start, expires = self.cold_request
+            self.cold_request = None
+            verify_status(self.attestor, status, state["checkpoint"], request, start-10,
+                          min(now(), expires-1))
+            sites.require(status["generation"] == state["generation"] and
+                          status["challenge"] != prior and now() < expires)
+            sites.require(self.attest(self.attestor[12:].hex())
+                          and self.inspect_journal(state["checkpoint"]) and self.current()
+                          and now() < expires)
         self.duration = now()-self.failed_at
         sites.require(0 < self.duration <= 3_600_000)
         return True
@@ -204,6 +232,12 @@ class Peers:
         self.used.add(data["challenge"])
         cmd = data["command"]
         op = cmd["op"]
+        if (self.test == "test_native_cold_restore" and self.failed_at is not None
+                and op == "check"):
+            sites.require(data["checkpoint"] == self.saved[0]["checkpoint"]
+                          and data["generation"] == self.saved[0]["generation"])
+            self.cold_request = sha256(payload.encode()).hexdigest(), data["challenge"], now(), data["expires"]
+            return None
         if op == "start":
             sites.require(data["generation"] == len(self.workers) < 2)
             sites.require(cmd["worker"] not in self.workers and self.current())
@@ -363,11 +397,7 @@ class Peers:
         sites.require(source["reads"] == [nonce])
         after = [self.relay.handle(i, "ledger") for i in range(3)]
         sites.require(after[1:] == self.before[1:])
-        for key in ("billing", "batches"):
-            sites.require(after[0][key] == self.before[0][key])
-        for key in ("accepted", "receipts", "deliveries", "events"):
-            sites.require(after[0][key] == self.before[0][key] + 1)
-        sites.require(after[0]["outbound"] == 0)
+        effect(self.before[0], after[0])
         # Independently commit a different notification on the direct pair.
         control = self.bindings[2] | self.relay.handle(2, "sign", visit=0)
         sites.require(control["message_id"] != self.job["event"]["message_id"])
@@ -377,6 +407,7 @@ class Peers:
         sites.require(self.relay.handle(2, "finish", accepted=True) == 1)
         final = [self.relay.handle(i, "ledger") for i in (0, 1, 2)]
         sites.require(final[:2] == after[:2])
+        effect(after[2], final[2])
         self.counts = dict(commits=final[0]["accepted"]-self.before[0]["accepted"],
                            receipts=len(practice), reads=len(source["reads"]),
                            direct=final[2]["accepted"]-self.before[2]["accepted"],

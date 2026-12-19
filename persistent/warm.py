@@ -4,7 +4,7 @@ import json
 from distribution import seal
 from installed import run as sites
 from persistent.exchange import ACCEPTED, Session, canonical, digest, now
-from persistent.peer_case import Peers, verify_fence
+from persistent.peer_case import Peers, effect, verify_fence
 from persistent.qualification import Load, require
 from persistent.endurance import number
 
@@ -18,15 +18,6 @@ def reserve(count, started, stamp):
     require(all(number(n) for n in (count, started, stamp))
             and count+7 <= 64 and 0 <= stamp-started < 235000)
     return True
-
-
-def effect(before, after):
-    require(before.keys() == after.keys())
-    for name in ("accepted", "receipts", "events", "deliveries"):
-        require(number(after[name]) and after[name] == before[name]+1)
-    for name in ("billing", "batches", "outbound"):
-        require(number(after[name]) and after[name] == before[name])
-    require(after["outbound"] == 0)
 
 
 def histories(source, practice, prior, mid, reads):

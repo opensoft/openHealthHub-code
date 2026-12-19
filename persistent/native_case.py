@@ -290,14 +290,9 @@ class Native(Writer):
         self.ok("admit", item=job)
         self.assertTrue(self.exchange.deliver(self.api, job, rpc))
         nonce = self.exchange.review(self.api, job, rpc)
-        self.ok("pause")
-        self.ok("fence")
+        self.fenced()
         point = self.api.recovery_point()
-        names = ("checkpoint", "chain", "generation", "settled", "reads", "count", "attempts",
-                 "fenced", "paused", "retired", "jobs")
-        def snapshot():
-            return {key: self.api.state[key] for key in names}
-        self.assertTrue(rpc("checkpoint", state=snapshot(), nonce=nonce))
+        self.assertTrue(rpc("checkpoint", state=self.snapshot(), nonce=nonce))
         self.assertTrue(rpc("loss"))
         import probe
         probe.execute("pg_ctl", "-D", probe.DATA, "-m", "immediate", "-w", "stop")
@@ -308,7 +303,10 @@ class Native(Writer):
         self.api.recover(point, lambda: rpc("witness"))
         self.deny("lease", delivery=job["event"]["delivery_id"])
         self.deny("check")
-        self.assertTrue(rpc("restored", state=snapshot()))
+        keys = ("checkpoint", "generation", "paused", "fenced", "challenge",
+                "observed_at", "request_hash", "observation")
+        status = {key: self.api.state[key] for key in keys}
+        self.assertTrue(rpc("restored", state=self.snapshot(), status=status))
         self.assertTrue(rpc("compare", nonce=nonce))
 
     def test_native_recovered_reply(self):
