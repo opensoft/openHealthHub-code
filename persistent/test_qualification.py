@@ -62,7 +62,7 @@ class Qualification(unittest.TestCase):
         peer.relay.call.assert_called_once_with(peer.sites[0], "due", mid="message", attempt=1)
 
     def test_all_evidence_units_are_mandatory(self):
-        self.assertEqual(self.api["GROUPS"].get("evidence"), 47)
+        self.assertEqual(self.api["GROUPS"].get("evidence"), 51)
         with self.assertRaises(ValueError):
             self.api["check_result"]("evidence", [29, 0, 0, 0])
 
@@ -561,7 +561,7 @@ class Qualification(unittest.TestCase):
         cases = ["test_native_commit_and_fresh_review", "test_native_lost_reply",
                  "test_native_revoke_during_prepare", "test_native_recovered_reply",
                  "test_native_explicit_retry", "test_native_cold_restore",
-                 "test_native_failover"]
+                 "test_native_failover", "test_native_historical_withdrawal"]
         check(cases)
         for invalid in (cases[:-1], cases + cases[:1], cases[:-1] + ["unverified"]):
             with self.assertRaises(ValueError):

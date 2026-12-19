@@ -89,6 +89,14 @@ class HandoffTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 h.inspect_contact("coordinator",public["coordinator"],scope,invalid)
 
+    def test_contact_launch_retired_before_process_creation(self):
+        h, scope, _, public = self.fixture()
+        packet = h.Contact(scope, public).message("coordinator")
+        with patch.object(h.subprocess, "Popen", side_effect=ValueError("spawn")), \
+                patch.object(h.subprocess, "run", side_effect=ValueError("prompt")):
+            self.assertRaisesRegex(ValueError, "retired", h.local, scope)
+            self.assertRaisesRegex(ValueError, "retired", h.prompt, "coordinator", scope, packet)
+
     def test_cancelled_unavailable_or_timed_out_prompt_never_produces_proof(self):
         h,scope,keys,public = self.fixture()
         packet=h.Contact(scope,public).message("coordinator")

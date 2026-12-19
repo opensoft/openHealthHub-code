@@ -31,9 +31,9 @@ class Trial(unittest.TestCase):
 
     def test_qualification_requires_isolated_trial_signers(self):
         runner = self.trial.q
-        self.assertEqual(runner.GROUPS.get("trial_signer"), 6)
+        self.assertEqual(runner.GROUPS.get("trial_signer"), 8)
         names = runner.expected_ids(runner.revisions()[-1], "trial_signer")
-        self.assertEqual(len(set(names)), 6)
+        self.assertEqual(len(set(names)), 8)
         self.assertTrue(all(name.startswith("test_trial_signer.TrialSigning.") for name in names))
         with self.assertRaises(ValueError):
             runner.check_result("trial_signer", [5, 0, 0, 0])

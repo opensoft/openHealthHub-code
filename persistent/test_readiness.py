@@ -24,6 +24,60 @@ class Decisions(unittest.TestCase):
     def report(self, site=None):
         return self.api.report(self.candidate, self.evidence, self.providers, site or {})
 
+    def accepted(self, site):
+        if hasattr(self.api, "acceptance_scope"):
+            site["acceptance"] = dict(scope=self.api.acceptance_scope(self.scope, site),
+                                      proof=fresh())
+
+    def test_simulation_never_substitutes_for_endurance(self):
+        self.assertTrue({"timing_trial", "simulation", "automated_response", "turnover",
+                         "abandonment"} <= set(self.api.SYNTHETIC))
+        self.assertNotIn("endurance", self.api.SYNTHETIC)
+        self.evidence["endurance"] = self.evidence.pop("simulation")
+        self.assertFalse(self.report()["qualified"])
+
+    def test_held_gate_reasons_are_bounded(self):
+        self.providers["Sourcery"]["findings"] = 1
+        self.assertIn("Sourcery", self.report()["open_gates"])
+        self.providers["Sourcery"]["findings"] = 0
+        self.providers["Sourcery"]["proof"] = self.providers["SonarCloud"]["proof"]
+        self.assertIn("duplicate_proof", self.report()["open_gates"])
+        self.evidence["security"]["reviewer"] = self.primary
+        self.assertIn("independence", self.report()["open_gates"])
+        self.evidence["private-marker"] = {}
+        self.assertIn("unknown_gate", self.report()["open_gates"])
+        self.assertNotIn("private-marker", str(self.report()))
+        self.providers["private-marker"] = {}
+        self.assertIn("unknown_provider", self.report()["open_gates"])
+
+    def test_equivalence_requires_known_primary(self):
+        self.evidence.pop("review")
+        self.providers["SonarCloud"].update(outcome="cancelled", alternative=dict(
+            scope=self.scope, provider="SonarCloud", reviewer=self.independent,
+            diagnostic=fresh(), retry=fresh(), coverage=fresh(), decision=fresh(),
+            outcome="equivalent", gaps=0, findings=0))
+        self.assertFalse(self.report()["hosted"])
+
+    def test_site_acceptance_precedes_installation_and_attendance_precedes_activation(self):
+        site = {k: dict(scope=self.scope, proof=fresh())
+                for k in (*self.api.SITE, *self.api.ROUTE) if k != "installation"}
+        self.accepted(site)
+        self.assertTrue(self.report(site).get("site_acceptance"))
+        self.assertFalse(self.report(site)["installation_evidence"])
+        site["installation"] = dict(scope=self.api.site_scope(self.scope, site), proof=fresh())
+        site.pop("attendance", None)
+        site["activation"]["scope"] = self.api.route_scope(self.scope, site)
+        self.assertTrue(self.report(site)["installation_evidence"])
+        self.assertFalse(self.report(site)["activation_evidence"])
+        site["attendance"] = dict(scope=self.scope, proof=fresh())
+        self.assertFalse(self.report(site)["activation_evidence"])
+        site["activation"]["scope"] = self.api.route_scope(self.scope, site)
+        self.assertTrue(self.report(site)["activation_evidence"])
+        site["region"]["proof"] = fresh()
+        self.assertFalse(self.report(site)["site_acceptance"])
+        self.accepted(site)
+        self.assertFalse(self.report(site)["installation_evidence"])
+
     def test_duplicate_receipt_with_both_provider_names_correct(self):
         self.assertTrue(self.report()["hosted"])
         self.providers["Sourcery"]["proof"] = self.providers["SonarCloud"]["proof"]
@@ -38,6 +92,7 @@ class Decisions(unittest.TestCase):
     def test_decisions_bound_to_actual_target_and_other_proofs(self):
         site = {key: dict(scope=self.scope, proof=fresh())
                 for key in (*self.api.SITE, *self.api.ROUTE)}
+        self.accepted(site)
         self.assertTrue(hasattr(self.api, "site_scope"))
         site["installation"]["scope"] = self.api.site_scope(self.scope, site)
         site["activation"]["scope"] = self.api.route_scope(self.scope, site)
@@ -69,7 +124,9 @@ class Decisions(unittest.TestCase):
 
     def test_each_scenario_required(self):
         ids = {k for k in self.evidence if k.startswith("PD")}
-        self.assertEqual(len(ids), 31)
+        expected = {f"PD{n}.{i}" for n, size in enumerate((3, 3, 4, 6, 9, 3, 3, 3, 3), 1)
+                    for i in range(1, size+1)}
+        self.assertEqual(ids, expected)
         for key in ids:
             self.evidence[key]["skipped"] = 1
             self.assertFalse(self.report()["synthetic"])
@@ -131,6 +188,7 @@ class Decisions(unittest.TestCase):
         self.assertFalse(result["installation_evidence"])
         self.assertFalse(result["activation_evidence"])
         site = {key: dict(scope=self.scope, proof=fresh()) for key in self.api.SITE}
+        self.accepted(site)
         site["installation"]["scope"] = self.api.site_scope(self.scope, site)
         self.assertTrue(self.report(site)["installation_evidence"])
         self.assertFalse(self.report(site)["activation_evidence"])

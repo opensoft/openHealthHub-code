@@ -16,6 +16,34 @@ class TrialSigning(unittest.TestCase):
         from trial_signer import TrialSigner
         return TrialSigner
 
+    def test_separate_installed_custodians(self):
+        self.assertIsNotNone(importlib.util.find_spec("custodians"))
+        from custodians import Custodian
+        with ExitStack() as stack:
+            first = Custodian(stack, "issuer")
+            second = Custodian(stack, "vault")
+            self.assertNotEqual(first.process.pid, second.process.pid)
+            self.assertNotEqual(first.public, second.public)
+            self.assertFalse(hasattr(first, "key"))
+            for holder in (first, second):
+                with self.assertRaises(ValueError):
+                    holder.sign(b"other-role")
+        self.assertIsNotNone(first.process.poll())
+        self.assertIsNotNone(second.process.poll())
+
+    def test_custody_reader_cannot_resign_changed_roles(self):
+        self.assertIsNotNone(importlib.util.find_spec("custodians"))
+        from custodians import Custodian
+        with ExitStack() as stack:
+            keys = synthetic.keys(self, trial=True)
+            keys["vault"] = Custodian(stack, "vault")
+            keys["issuer"] = Custodian(stack, "issuer")
+            rig = synthetic.Rig(self, keys, synthetic.fresh(), live=True)
+            rig.authority.stop_identity()
+            rig.change("source", key=keys["replacement"].public.hex(), generation=2)
+            with self.assertRaises(ValueError):
+                rig.authority.stop_identity()
+
     def test_no_process_per_signature(self):
         # Measure representative role and roster signatures, never a receipt.
         with ExitStack() as stack:

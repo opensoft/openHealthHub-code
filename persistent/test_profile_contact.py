@@ -44,8 +44,9 @@ class LocalProfilePair(unittest.TestCase):
 
     def test_closed_before_verification_never_produces_credit(self):
         self.assertTrue(self.desk.program("a"*64).endswith(b'")\n'))
-        with patch.object(self.desk.subprocess,"Popen",side_effect=OSError):
-            self.assertRaises(OSError,self.desk.run,"a"*64)
+        with patch.object(self.desk, "program", side_effect=ValueError("prepared")) as prepare:
+            self.assertRaisesRegex(ValueError, "retired", self.desk.run, "a"*64)
+            prepare.assert_not_called()
 
 if __name__=="__main__":
     unittest.main()

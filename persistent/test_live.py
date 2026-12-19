@@ -30,14 +30,12 @@ class LaunchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.live.prepare(fresh(), ["f"*40]*3, fleet.keys, {"presence": humans["presence"]})
 
-    def test_isolated_entry_reaches_the_installation_gate(self):
+    def test_attended_qualification_retired_before_any_probe(self):
         from unittest.mock import patch
-        with patch.object(self.live, "cleared", side_effect=ValueError("gate")):
-            try:
-                with self.assertRaisesRegex(ValueError, "gate"):
-                    self.live.run_day(Path("."))
-            except ModuleNotFoundError:
-                self.fail("isolated entry cannot find the installed runner")
+        with patch.object(self.live, "cleared", side_effect=ValueError("gate")) as probe:
+            with self.assertRaisesRegex(ValueError, "retired"):
+                self.live.run_day(Path("."))
+            probe.assert_not_called()
 
     def test_closed_fault_labels_only(self):
         self.assertTrue(hasattr(self.live, "reason"))
