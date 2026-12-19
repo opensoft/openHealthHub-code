@@ -228,6 +228,31 @@ class Transfer:
         self.closed = True
 
 
+# Distinctive, fixed strings present in the installed synthetic facts fixture.
+# Keep the private values and bytes inside the fixture boundary.
+MARKERS = (b"encounter-diagnosis", b"confirm_all_diagnoses", b"2026-12-12T10:00:00Z",
+           b"http://hl7.org/fhir/sid/icd-10-cm", b"SYN-")
+
+
+def check_private(data):
+    require(type(data) is bytes and all(marker not in data for marker in MARKERS))
+
+
+def check_backup(raw):
+    """Inspect the decompressed stream, including markers split between blocks."""
+    import gzip
+    require(type(raw) is bytes and 0 < len(raw) <= LIMIT)
+    carry, total = b"", 0
+    length = max(map(len, MARKERS))
+    with gzip.GzipFile(fileobj=BytesIO(raw)) as source:
+        while block := source.read(65536):
+            total += len(block)
+            require(total <= 144*1024*1024)
+            check_private(carry + block)
+            carry = block[-length:]
+    require(total > 0)
+
+
 def cold_image(directory):
     require(directory.resolve() == directory and not (directory / "postmaster.pid").exists())
     buffer = BytesIO()
@@ -245,6 +270,7 @@ def install_copy(directory, raw, digest):
     """Only a bounded, stopped cluster into an absent private directory."""
     require(directory.resolve() == directory and not directory.exists())
     require(type(raw) is bytes and 0 < len(raw) <= LIMIT and sha256(raw).hexdigest() == digest)
+    check_backup(raw)
     names = set()
     total = 0
     try:

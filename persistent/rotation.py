@@ -509,6 +509,7 @@ def qualify(source):
     result = Series(inputs,"simulation",predecessor=gate).run()
     require(q.revisions() == heads and result["candidate"] == timing["candidate"])
     result["job_ms"] = elapsed()-start
+    q.check_private(json.dumps(result).encode())
     return result
 
 

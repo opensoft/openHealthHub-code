@@ -143,6 +143,7 @@ class Failover(Peers):
                RECOVERY + checkpoint.encode() + bytes.fromhex(boot))
         sites.require(self.scope == json.loads(bytes.fromhex(boot))["scope"])
         self.image.seal(digest)
+        recovery.check_backup(b"".join(self.image.parts))
         self.point = point
         return True
 

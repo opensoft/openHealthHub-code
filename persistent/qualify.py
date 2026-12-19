@@ -25,7 +25,7 @@ import service
 from installed import run as sites
 from persistent.peer_case import MEASURED, Peers, verify_fence
 from persistent.standby import Failover, verify_status
-from persistent.recovery import Handover, observe_round, sealed_journal
+from persistent.recovery import Handover, MARKERS, check_private, observe_round, sealed_journal
 from persistent.exchange import now
 from persistent.synthetic import Signer
 from persistent.qualification import Plan, Roster, boot_limit, elapsed as observed_ms, full_day, plan, utc_ms
@@ -249,6 +249,8 @@ def inspect_journal(target, checkpoint):
     """Fresh independent PostgreSQL transaction and exclusion probe, no raw payload."""
     sql = ("SELECT encode(sha256(body),'hex') FROM public.persistent WHERE id=1 "
            "AND NOT pg_try_advisory_lock(15015)")
+    for marker in MARKERS:
+        sql += f" AND position(decode('{marker.hex()}','hex') in body)=0"
     result = subprocess.run(["docker", "exec", target, "/usr/lib/postgresql/15/bin/psql",
                              "-XAtq", "-h", "/tmp/source/socket", "-d", "postgres",
                              "-v", "ON_ERROR_STOP=1", "-c", sql], capture_output=True, timeout=4)
@@ -334,6 +336,7 @@ def exercise(test, payload, head, peers=None, meter=None, name=None):
             view = view[count:]
         while True:
             result = sites.launcher.receive(proc, 325 if test in ("deadline", "fast") else 195)
+            check_private(json.dumps(result, separators=(",", ":")).encode())
             if result == {"operation": "cut"}:
                 interrupt(name, proc, peers)
                 return
