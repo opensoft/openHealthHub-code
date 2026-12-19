@@ -400,17 +400,47 @@ class IndependentObservation(unittest.TestCase):
                 q.preflight("a"*40)
             launch.assert_called_once()
 
+    def recovery_peer(self, test):
+        peer = self.peer()
+        del peer.histories
+        peer.test, peer.fence_generation = test, 1
+        peer.committed = lambda: {"status": "accepted"}
+        peer.relay, peer.sites, peer.job = Mock(), [0], {}
+        base = dict(accepted=0, receipts=0, events=0, deliveries=0, billing=0, batches=0, outbound=0,
+                    evidence=0, encounters=0)
+        peer.before = [base]*3
+        observed = dict(base, accepted=1, receipts=1, events=1, deliveries=1, encounters=1, evidence=2)
+        peer.snapshots = [observed, base.copy(), base.copy()]
+        peer.relay.handle.side_effect = lambda index, op: peer.snapshots[index]
+        peer.relay.call.return_value = {"reads": ["nonce"], "receipts": {"first": 1}}
+        return peer
+
+    def test_recovery_requires_effect_before_saving_or_returning(self):
+        for test in ("test_native_cold_restore", "test_native_failover"):
+            for index, field, value in ((0,"evidence",1), (0,"evidence",3), (0,"encounters",0),
+                                        (0,"encounters",2), (1,"accepted",1), (2,"events",1)):
+                with self.subTest(test=test, pair=index, field=field, value=value):
+                    peer = self.recovery_peer(test)
+                    ledger = peer.snapshots[index]
+                    expected = ledger[field]
+                    ledger[field] = value
+                    with self.assertRaises(ValueError):
+                        peer.checkpoint(self.state, "nonce")
+                    self.assertIsNone(peer.saved)
+                    ledger[field] = expected
+                    peer.checkpoint(self.state, "nonce")
+                    self.assertEqual(peer.saved[1], peer.histories())
+                    ledger[field] = value
+                    with self.assertRaises(ValueError):
+                        peer.histories()
+                    self.assertIsNone(peer.duration)
+
     def test_consumed_read_must_match_before_checkpoint_or_handback(self):
         for test in ("test_native_cold_restore", "test_native_failover"):
             for reads in ([], ["foreign"], ["nonce", "extra"], ["nonce", "nonce"]):
                 with self.subTest(test=test, reads=reads):
-                    peer = self.peer()
-                    del peer.histories
-                    peer.test, peer.fence_generation = test, 1
-                    peer.committed = lambda: {"status": "accepted"}
-                    peer.relay, peer.sites, peer.job = Mock(), [0], {}
-                    peer.relay.handle.return_value = {"accepted": 1}
-                    peer.relay.call.return_value = {"reads": reads, "receipts": {"first": 1}}
+                    peer = self.recovery_peer(test)
+                    peer.relay.call.return_value["reads"] = reads
                     with self.assertRaises(ValueError):
                         peer.checkpoint(self.state, "nonce")
                     self.assertIsNone(peer.saved)

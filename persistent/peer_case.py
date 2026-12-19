@@ -169,10 +169,12 @@ class Peers:
 
     def histories(self):
         committed = self.committed()
-        ledger = self.relay.handle(0, "ledger")
+        ledgers = [self.relay.handle(i, "ledger") for i in range(3)]
+        sites.require(ledgers[1:] == self.before[1:])
+        reviewed_effect(self.before[0], ledgers[0])
         source = self.relay.call(self.sites[0], "observe", tasks=[self.job], held=[])
         sites.require(source.get("reads") == [self.query["request_id"]])
-        return digest([committed, ledger, source])
+        return digest([committed, ledgers, source])
 
     def loss(self):
         sites.require(self.saved is not None and self.failed_at is None)
