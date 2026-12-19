@@ -39,10 +39,7 @@ def abort(stop, primary):
 
 class Journal:
     """Private observer channel. Each nonce causes a new independent psql session."""
-    script = """
-import re, subprocess, sys
-sql = ("SELECT encode(sha256(body),'hex') FROM public.persistent WHERE id=1 "
-       "AND NOT pg_try_advisory_lock(15015)")
+    script = "import re, subprocess, sys\nsql = " + repr(q.journal_query()) + """
 for request in sys.stdin.buffer:
     if not re.fullmatch(rb'[a-f0-9]{32}\\n',request):
         raise ValueError("invalid challenge")

@@ -259,12 +259,17 @@ if owners != [["@ohh15-"+key]]:
     return result.returncode == 0 and not result.stdout and not result.stderr
 
 
-def inspect_journal(target, checkpoint):
-    """Fresh independent PostgreSQL transaction and exclusion probe, no raw payload."""
+def journal_query():
     sql = ("SELECT encode(sha256(body),'hex') FROM public.persistent WHERE id=1 "
            "AND NOT pg_try_advisory_lock(15015)")
     for marker in MARKERS:
         sql += f" AND position(decode('{marker.hex()}','hex') in body)=0"
+    return sql
+
+
+def inspect_journal(target, checkpoint):
+    """Fresh independent PostgreSQL transaction and exclusion probe, no raw payload."""
+    sql = journal_query()
     result = subprocess.run(["docker", "exec", target, "/usr/lib/postgresql/15/bin/psql",
                              "-XAtq", "-h", "/tmp/source/socket", "-d", "postgres",
                              "-v", "ON_ERROR_STOP=1", "-c", sql], capture_output=True, timeout=4)
