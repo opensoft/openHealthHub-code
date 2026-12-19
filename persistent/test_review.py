@@ -223,7 +223,7 @@ class IndependentObservation(unittest.TestCase):
         self.assertIn("approval", inspect.signature(Policy).parameters)
         from hashlib import sha256
         guide = "a"*64
-        payload = json.dumps({"guide":guide}).encode()
+        payload = json.dumps({"members":{"operator.md":guide}}).encode()
         approval = dict(profile=sha256(payload).hexdigest(), guide=guide)
         signer = Policy("release", approval=approval)
         domain = b"openHealthHub/persistent/profile/v1\0"
