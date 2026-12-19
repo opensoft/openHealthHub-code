@@ -24,6 +24,7 @@ import seal
 import service
 from installed import run as sites
 from persistent.peer_case import MEASURED, Peers, verify_fence
+from persistent.history import History
 from persistent.standby import Failover, verify_status
 from persistent.recovery import Handover, MARKERS, check_private, observe_round, sealed_journal
 from persistent.exchange import now
@@ -37,7 +38,8 @@ from persistent.retention import disposal
 
 NATIVE = ("test_native_commit_and_fresh_review", "test_native_lost_reply",
           "test_native_revoke_during_prepare", "test_native_recovered_reply",
-          "test_native_explicit_retry", "test_native_cold_restore", "test_native_failover")
+          "test_native_explicit_retry", "test_native_cold_restore", "test_native_failover",
+          "test_native_historical_withdrawal")
 INSTALLED = (*NATIVE, MEASURED, "test_native_trial")
 GROUPS = {"controls": 34, "evidence": 51, "fast": 41, "stop": 1, "deadline": 1, "retry": 1,
           "trial_signer": 6}
@@ -99,11 +101,13 @@ def pinned_gate(head):
 
 
 @contextmanager
-def fixed_uploads(head):
+def fixed_uploads(head, *, history=False):
     """Use committed fixture bytes throughout the serialized peer installation."""
     def member(path):
         sites.require(path.resolve() == path and path.is_relative_to(CODE))
         data = build_release.read(head, str(path.relative_to(CODE)))
+        if history and path == CODE / 'recovery/guarded.py':
+            data += b'\n' + build_release.read(head, 'persistent/history_site.py')
         sites.require(0 < len(data) < 131072)
         return b64encode(data).decode()
 
@@ -383,7 +387,8 @@ def installed(test, payload, packages, head, live=None, guard=None):
         guard.stop.arm(label, writer)
     if live:
         sites.require(live() and test == MEASURED)
-    with fixed_uploads(head), ExitStack() as stack, sites.pool() as active, supervised_io(live):
+    history = test == 'test_native_historical_withdrawal'
+    with fixed_uploads(head, history=history), ExitStack() as stack, sites.pool() as active, supervised_io(live):
         if guard:
             send = sites.launcher.send
             first = True
@@ -402,6 +407,8 @@ def installed(test, payload, packages, head, live=None, guard=None):
         else:
             group, bindings = sites.install(active, label, packages, supervise=True)
         relay = Failover if test == "test_native_failover" else Peers
+        if history:
+            relay = History
         extra = (control_scope(head),) if relay is Failover else ()
         peer = relay(group, bindings, stack, test, *extra)
         if relay is Failover:

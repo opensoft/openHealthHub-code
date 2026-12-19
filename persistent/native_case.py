@@ -284,6 +284,28 @@ class Native(Writer):
     def test_native_revoke_during_prepare(self):
         self.exercise_interruption(False)
 
+    def test_native_historical_withdrawal(self):
+        self.start()
+        job = rpc("notification")
+        self.ok("admit", item=job)
+        self.assertTrue(self.exchange.deliver(self.api, job, rpc))
+        nonce = self.exchange.review(self.api, job, rpc)
+        self.ok("unlink")
+        withdrawal = rpc("revoked", nonce=nonce)
+        prior = job["event"]["delivery_id"]
+        delivery = withdrawal["event"]["delivery_id"]
+        self.deny("lease", delivery=delivery)
+        self.deny("history", item=withdrawal, prior=prior)
+        self.assertTrue(rpc("authorize_prior"))
+        self.deny("history", item=withdrawal, prior=delivery)
+        self.ok("history", item=withdrawal, prior=prior)
+        self.assertTrue(self.exchange.deliver(self.api, withdrawal, rpc))
+        self.assertEqual(self.api.state["settled"], 2)
+        self.assertEqual(self.api.state["reads"], 1)
+        self.fenced()
+        self.deny("lease", delivery=delivery)
+        self.assertTrue(rpc("withdrawn"))
+
     def test_native_cold_restore(self):
         self.start()
         job = rpc("notification")
