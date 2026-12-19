@@ -138,7 +138,7 @@ class Rotation(unittest.TestCase):
         c = object.__new__(self.r.Segment)
         c.series, c.index, c.bound, c.origin = s, 0, 480000, object()
         c.offset, c.plan = 0, self.day
-        c.reader = Mock()
+        c.reader, c.channels = Mock(), Mock()
         c.writer, c.rows = "private", s.rows
         c.inventory = {"fresh"}
         c.live = lambda:True
@@ -146,6 +146,8 @@ class Rotation(unittest.TestCase):
         s.wait, s.chain, s.trust = Mock(), Mock(), set()
         with patch.object(self.r.Control,"step",return_value={}):
             c.step(0,None,None)
+        c.channels.open.assert_called_once()
+        c.channels.read.assert_not_called()
         self.assertFalse(s.opened[0].is_set())
 
     def test_next_install_waits_for_first_fenced_generation(self):
