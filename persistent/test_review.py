@@ -314,13 +314,19 @@ class IndependentObservation(unittest.TestCase):
                     outbound=0, encounters=1, evidence=1)
         history.prior_counts = [base]*3
         after = dict(base, accepted=1, receipts=1, events=1, deliveries=1)
-        for replies in (["a"*64,"b"*64], [None,"b"*64], ["a"*64,None]):
+        for replies in (["a"*64,"a"*64], ["a"*64,"b"*64], [None,"b"*64], ["a"*64,None]):
             history.relay = Mock()
             history.relay.handle.side_effect = [dict(count=2),history.retained,"hold_for_review",
                                                 "review_correction_or_void",after,base,base]
             history.relay.call.side_effect = replies
-            with self.assertRaises(ValueError):
-                history.committed()
+            if replies[0] == replies[1]:
+                try:
+                    self.assertEqual(history.committed()["delivery_id"], "current")
+                except ValueError:
+                    self.fail("no committed binding comparison")
+            else:
+                with self.assertRaises(ValueError):
+                    history.committed()
 
     def test_historical_withdrawal_requires_installed_proof(self):
         self.assertIn("test_native_historical_withdrawal", q.NATIVE)
