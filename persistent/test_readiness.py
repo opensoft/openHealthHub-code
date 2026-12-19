@@ -195,6 +195,12 @@ class Decisions(unittest.TestCase):
         site.update({key: dict(scope=self.scope, proof=fresh()) for key in self.api.ROUTE})
         site["activation"]["scope"] = self.api.route_scope(self.scope, site)
         self.assertTrue(self.report(site)["activation_evidence"])
+        held = self.report(site | {"private-marker": dict(proof=fresh(), scope=self.scope)})
+        self.assertTrue(held["qualified"])
+        self.assertIn("unknown_site_input", held["site_gaps"])
+        self.assertNotIn("private-marker", str(held))
+        self.assertFalse(held["site_acceptance"] or held["installation_evidence"]
+                         or held["activation_evidence"])
         for key in list(site):
             row = site.pop(key)
             self.assertFalse(self.report(site)["activation_evidence"])

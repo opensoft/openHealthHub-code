@@ -117,6 +117,19 @@ class Continuity(unittest.TestCase):
             segment.before(dict(operation="decide", payload=json.dumps(
                 dict(command=dict(op="start", worker=worker)))))
 
+    def test_observer_heartbeat_never_uses_a_spent_read_budget(self):
+        clock = Mock(return_value=1)
+        stop = Mock()
+        def delay(*args, **kwargs):
+            clock.return_value = 5002
+        stop.beat.side_effect = delay
+        with patch.object(expiry.selectors, "DefaultSelector") as make:
+            selector = make.return_value.__enter__.return_value
+            selector.select.return_value = []
+            with self.assertRaises(ValueError):
+                expiry.bounded_line(None, 7, 5001, stop, clock=clock)
+            selector.select.assert_not_called()
+
     def test_terminal_deadline_is_in_the_raw_clock_domain(self):
         with patch.object(expiry, "elapsed", return_value=r.elapsed()+40000):
             left, right = os.pipe()
@@ -202,6 +215,7 @@ class IndependentObservation(unittest.TestCase):
         for cmd in (dict(op="admit", item={"event":{}}),
                     dict(op="start", worker="b"*64, until=r.now()+20000)):
             history = object.__new__(q.History)
+            history.test = "test_native_historical_withdrawal"
             history.original = {"delivery_id":"prior"}
             history.job = {"event":{}}
             history.workers, history.used = [], set()
@@ -300,11 +314,11 @@ class IndependentObservation(unittest.TestCase):
                     outbound=0, encounters=1, evidence=1)
         history.prior_counts = [base]*3
         after = dict(base, accepted=1, receipts=1, events=1, deliveries=1)
-        for absent in (0,1):
+        for replies in (["a"*64,"b"*64], [None,"b"*64], ["a"*64,None]):
             history.relay = Mock()
             history.relay.handle.side_effect = [dict(count=2),history.retained,"hold_for_review",
                                                 "review_correction_or_void",after,base,base]
-            history.relay.call.side_effect = lambda site,*a,**k: site != absent
+            history.relay.call.side_effect = replies
             with self.assertRaises(ValueError):
                 history.committed()
 
