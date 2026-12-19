@@ -144,6 +144,9 @@ class Control:
         require(self.actual >= 3*self.plan.window and not self.measuring)
         self.mark("terminal")
         self.closed = True
+        self.terminal_peak()
+
+    def terminal_peak(self):
         with ThreadPoolExecutor(max_workers=7) as readers:
             self.memory, _ = capacity(readers.map(peak, self.names))
 

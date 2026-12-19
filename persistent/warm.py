@@ -2,6 +2,7 @@
 import json
 
 from distribution import seal
+from installed import run as sites
 from persistent.exchange import ACCEPTED, Session, canonical, digest, now
 from persistent.peer_case import Peers, verify_fence
 from persistent.qualification import Load, require
@@ -138,9 +139,21 @@ class Warm(Peers):
                 and self.relay.handle(0, "status", visit=len(self.tasks),
                                       revision=result["revision"]) == "unchanged")
 
+    def read_group(self, operation):
+        # Independent peers can service read-only requests concurrently.
+        # Drain every reply in wire order before the next operation.
+        require(operation in ("ledger","observe") and len(self.sites) == len(set(self.sites)) == 6)
+        targets = self.sites
+        request = dict(action=operation)
+        if operation == "observe":
+            targets = targets[:2]
+            request.update(tasks=self.tasks+[self.job],held=[])
+        for target in targets:
+            sites.launcher.send(target,request)
+        return [sites.receive(target,20) for target in targets]
+
     def observe(self):
-        source, practice = (self.relay.call(p, "observe", tasks=self.tasks+[self.job], held=[])
-                            for p in self.sites[:2])
+        source, practice = self.read_group("observe")
         histories(source, practice, self.history, self.job["event"]["message_id"], self.reads)
         return practice
 
@@ -152,7 +165,8 @@ class Warm(Peers):
                     action=self.action, status="accepted")
 
     def ledgers(self):
-        return [self.relay.handle(i, "ledger") for i in range(3)]
+        results = self.read_group("ledger")
+        return [results[i] | results[i+1] for i in (0,2,4)]
 
     def compare(self, nonce):
         require(self.reviewed and nonce == self.query["request_id"] and nonce not in self.reads)

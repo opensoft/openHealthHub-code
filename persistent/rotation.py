@@ -107,6 +107,60 @@ for request in sys.stdin.buffer:
             proc.stdout.close()
 
 
+class Terminal:
+    """Attach while paused. Sample each cgroup once, on a terminal challenge."""
+    script = """
+import sys
+from pathlib import Path
+print("armed",flush=True)
+challenge = sys.stdin.buffer.readline(34)
+if len(challenge) != 33 or not challenge.endswith(b'\\n'):
+    raise ValueError("missing challenge")
+root = Path("/sys/fs/cgroup")
+events = dict(row.split() for row in (root/"memory.events").read_text().splitlines())
+print(challenge[:-1].decode("ascii"),int((root/"memory.peak").read_text()),
+      int(events["max"]),int(events["oom"]),flush=True)
+"""
+
+    def __init__(self, names):
+        require(len(names) == len(set(names)) == 7)
+        self.names = names
+        self.pipes = {}
+
+    @staticmethod
+    def parse(challenge, reply):
+        require(re.fullmatch(rb"[a-f0-9]{32} [1-9][0-9]* [0-9]+ [0-9]+\n",reply)
+                and reply[:32] == challenge)
+        return tuple(map(int,reply.split()[1:]))
+
+    def open(self):
+        require(not self.pipes)
+        for name in self.names:
+            program = "python3" if name.startswith("ohh-015-writer-") else "env/bin/python"
+            self.pipes[name] = subprocess.Popen(
+                ["docker","exec","-i",name,program,"-IBu","-c",self.script],
+                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0)
+        for proc in self.pipes.values():
+            require(select.select([proc.stdout],[],[],4)[0] and proc.stdout.readline(7) == b"armed\n")
+
+    def read(self, name):
+        proc = self.pipes[name]
+        nonce = uuid4().hex.encode()
+        require(proc.poll() is None)
+        reply, errors = proc.communicate(nonce+b"\n",timeout=4)
+        require(proc.returncode == 0 and not errors)
+        return self.parse(nonce,reply)
+
+    def close(self):
+        for proc in self.pipes.values():
+            if proc.poll() is None:
+                proc.kill()
+        for proc in self.pipes.values():
+            proc.wait(timeout=4)
+            for stream in (proc.stdin,proc.stdout,proc.stderr):
+                stream.close()
+
+
 class Visits:
     """Prepare additional inert encounter identifiers, shared only within a pair."""
     def __init__(self, size):
@@ -206,6 +260,7 @@ class Segment(Control):
         s = self.series
         if not index:
             self.mark("handover")
+            self.channels.open()
             self.reader.open()
             require(self.reader.verify(self.writer, checkpoint))
             s.ready[self.index].set()
@@ -247,7 +302,7 @@ class Segment(Control):
     def terminal_peak(self):
         with ThreadPoolExecutor(max_workers=8) as readers:
             shutdown = readers.submit(self.reader.close)
-            self.memory, _ = capacity(readers.map(peak, self.names))
+            self.memory, _ = capacity(readers.map(self.channels.read, self.names))
             shutdown.result()
 
     def finish(self):
@@ -255,7 +310,6 @@ class Segment(Control):
         self.series.chain.reconcile(self.index, self.peer, self.rows)
         self.checked = elapsed()
         if len(self.rows) == self.plan.count:
-            self.reader.close()
             super().finish()
         else:
             require(not self.measuring and self.rows[-1].fenced)
@@ -274,6 +328,8 @@ class Segment(Control):
             stack.callback(self.reader.close)
             group, bindings = sites.install(active, self.label, s.packages, supervise=True)
             self.names = live_sites(active, group)+[self.writer]
+            self.channels = Terminal(self.names)
+            stack.callback(self.channels.close)
             self.peer = Warm(group, bindings, stack, self)
             self.mark("writer")
             q.exercise(self.peer.test, s.payload, self.heads[-1], self.peer, self, self.writer)

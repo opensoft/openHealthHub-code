@@ -172,12 +172,13 @@ class Rotation(unittest.TestCase):
         c = object.__new__(self.r.Segment)
         c.reader = Mock()
         c.names = [str(i) for i in range(7)]
-        with patch.object(self.r,"peak",return_value=(120,0,0)) as poll:
+        c.channels = Mock()
+        with patch.object(c.channels,"read",return_value=(120,0,0)) as poll:
             c.terminal_peak()
             self.assertEqual(poll.call_count,7)
             self.assertEqual(c.memory,840)
             c.reader.close.assert_called_once()
-        with patch.object(self.r,"peak",return_value=(120,1,0)):
+        with patch.object(c.channels,"read",return_value=(120,1,0)):
             with self.assertRaises(ValueError):
                 c.terminal_peak()
 
