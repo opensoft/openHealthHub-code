@@ -184,18 +184,91 @@ class IndependentObservation(unittest.TestCase):
         peer.lookup, peer.interrupted = True, None
         peer.job = dict(event=dict(message_id="first"))
         peer.bindings, peer.sites = [{}, {}, {}], range(3)
-        base = dict(accepted=0, receipts=0, events=0, deliveries=0, billing=0, batches=0, outbound=0)
+        base = dict(accepted=0, receipts=0, events=0, deliveries=0, billing=0, batches=0, outbound=0,
+                    evidence=0, encounters=0)
         peer.before = [base]*3
-        good = dict(base, accepted=1, receipts=1, events=1, deliveries=1)
+        good = dict(base, accepted=1, receipts=1, events=1, deliveries=1, encounters=1)
         ledger = {"first":1}
         peer.relay = Mock()
         for name, wrong in (("accepted",2), ("receipts",0), ("events",0), ("deliveries",0),
-                            ("billing",1), ("batches",1), ("outbound",1)):
+                            ("evidence",1), ("encounters",0), ("billing",1), ("batches",1), ("outbound",1)):
             peer.relay.call.side_effect = [dict(receipts=ledger, reads=["nonce"]), ledger]
             peer.relay.handle.side_effect = [good,base,base,dict(message_id="other"),True,True,
                                              "read_final_facts",1,good,base,good | {name:wrong}]
             with self.assertRaises(ValueError):
                 peer.compare("nonce")
+
+    def test_rejected_recovery_never_sets_duration(self):
+        for offset in (-1, 3_600_001):
+            peer = self.peer()
+            peer.test = "test_native_failover"
+            peer.saved = self.state, peer.histories()
+            peer.failed_at = 100
+            with patch.object(peer_case, "now", return_value=100+offset):
+                with self.assertRaises(ValueError):
+                    peer.restored(self.state)
+            self.assertIsNone(peer.duration)
+
+    def test_synthetic_role_keys_stay_separate_during_failover(self):
+        with ExitStack() as stack, patch.object(q.sites, "Handoff"):
+            peer = q.Failover([], [], stack, "test_native_failover", "c"*64)
+            roles = list(peer.roles.values())
+            self.assertTrue(all(hasattr(key, "process") for key in roles))
+            self.assertEqual(6, len({key.process.pid for key in roles}))
+            self.assertEqual(6, len({key.public for key in roles}))
+
+    def test_installed_signing_is_bound_to_external_control_approval(self):
+        from persistent.custodians import Policy
+        import inspect
+        self.assertIn("approval", inspect.signature(Policy).parameters)
+        from hashlib import sha256
+        guide = "a"*64
+        payload = json.dumps({"guide":guide}).encode()
+        approval = dict(profile=sha256(payload).hexdigest(), guide=guide)
+        signer = Policy("release", approval=approval)
+        domain = b"openHealthHub/persistent/profile/v1\0"
+        with self.assertRaises(ValueError):
+            signer.accept(domain+payload+b" ")
+        signer.accept(domain+payload)
+        signer = Policy("release", approval=approval | {"guide":"b"*64})
+        with self.assertRaises(ValueError):
+            signer.accept(domain+payload)
+
+    def test_real_inventory_must_be_read_again_with_stable_container_ids(self):
+        from persistent import enrollment as e
+        rows = [dict(role=role, site=str(n), ledger=n, mount=str(n), chart_signer=n,
+                     practice_signer=n) for n, role in enumerate(["chart","practice"]*3)]
+        names = [str(i//2)+"-"+row["role"] for i,row in enumerate(rows)]
+        peer = Row(names=names, sites=[Mock(poll=lambda: None) for _ in names],
+                   signer=Row(public=b"key"), relay=Mock())
+        engine = [dict(State=dict(Running=True,Pid=i),HostConfig=dict(Tmpfs="volatile"))
+                  for i in range(7)]
+        e.remember(rows)
+        peer.relay.call.side_effect = rows + [rows[0] | {"ledger":99}] + rows[1:]
+        with patch.object(e, "engine", return_value=json.dumps(engine)), \
+                patch.object(e, "subject", side_effect=lambda name, *_:name):
+            view = e.Enrollment(lambda: e.observe(peer, "writer", "image"))
+            with self.assertRaises(ValueError):
+                view.read()
+
+    def test_same_counts_cannot_hide_substituted_historical_commit(self):
+        history = object.__new__(q.History)
+        history.original = dict(delivery_id="prior")
+        history.job = dict(event=dict(route_id="route", destination_id="practice", delivery_id="current"))
+        history.current = lambda: True
+        history.finished, history.action, history.revision = True, "review_withdrawal", "version"
+        history.retained, history.sites = {"evidence":"saved"}, [0,1]
+        base = dict(accepted=0, receipts=0, events=0, deliveries=0, billing=0, batches=0,
+                    outbound=0, encounters=1, evidence=1)
+        history.prior_counts = [base]*3
+        after = dict(base, accepted=1, receipts=1, events=1, deliveries=1)
+        for absent in (0,1):
+            history.relay = Mock()
+            history.relay.handle.side_effect = [dict(count=2),history.retained,"hold_for_review",
+                                                "review_correction_or_void",after,base,base]
+            history.relay.call.side_effect = lambda site,*a,**k: site != absent
+            with self.assertRaises(ValueError):
+                history.committed()
 
     def test_historical_withdrawal_requires_installed_proof(self):
         self.assertIn("test_native_historical_withdrawal", q.NATIVE)
