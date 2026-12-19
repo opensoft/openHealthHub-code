@@ -562,6 +562,7 @@ class Qualification(unittest.TestCase):
                  "test_native_revoke_during_prepare", "test_native_recovered_reply",
                  "test_native_explicit_retry", "test_native_cold_restore",
                  "test_native_failover", "test_native_historical_withdrawal"]
+        self.assertEqual(tuple(cases), self.api["NATIVE"])
         check(cases)
         for invalid in (cases[:-1], cases + cases[:1], cases[:-1] + ["unverified"]):
             with self.assertRaises(ValueError):
