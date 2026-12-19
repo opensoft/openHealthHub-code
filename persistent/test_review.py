@@ -117,6 +117,17 @@ class Continuity(unittest.TestCase):
             segment.before(dict(operation="decide", payload=json.dumps(
                 dict(command=dict(op="start", worker=worker)))))
 
+    def test_terminal_deadline_is_in_the_raw_clock_domain(self):
+        with patch.object(expiry, "elapsed", return_value=r.elapsed()+40000):
+            left, right = os.pipe()
+            with os.fdopen(left, "rb", 0) as stream, os.fdopen(right, "wb", 0) as sender:
+                sender.write(b"armed\n")
+                try:
+                    answer = expiry.bounded_line(stream, 7, r.elapsed()+100)
+                except ValueError:
+                    self.fail("boot offset consumed raw deadline")
+                self.assertEqual(answer, b"armed\n")
+
     def test_partial_record_cannot_exceed_a_single_deadline(self):
         self.assertTrue(hasattr(expiry, "bounded_line"))
         left, right = os.pipe()
