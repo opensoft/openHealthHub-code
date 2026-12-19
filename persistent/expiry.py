@@ -95,20 +95,20 @@ def finish_probe(proc):
     require(proc.wait(timeout=3) == 0)
 
 
-def bounded_line(stream, limit, deadline, stop=None):
+def bounded_line(stream, limit, deadline, stop=None, *, clock=q.observed_ms):
     """Require a complete, bounded record on the original elapsed deadline."""
     data = bytearray()
     with selectors.DefaultSelector() as selector:
         selector.register(stream, selectors.EVENT_READ)
         while len(data) < limit:
-            remaining = deadline-elapsed()
+            remaining = deadline-clock()
             require(remaining > 0)
             if stop:
                 stop.beat(elapsed()+5000)
             if not selector.select(min(.4, remaining/1000)):
                 continue
             chunk = os.read(stream.fileno(), limit-len(data))
-            require(chunk and elapsed() < deadline)
+            require(chunk and clock() < deadline)
             data.extend(chunk)
             if b"\n" in chunk:
                 require(data.count(b"\n") == 1 and data.endswith(b"\n"))
@@ -126,7 +126,7 @@ def drill(head, mode):
         stop.arm("ohh-015-"+uuid4().hex, name)
         proc = active[name] = subprocess.Popen(q.command(name, 35, script), bufsize=0,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        born,copied,restored = json.loads(bounded_line(proc.stdout, 128, start+20000, stop))
+        born,copied,restored = json.loads(bounded_line(proc.stdout, 128, start+20000, stop, clock=elapsed))
         book = inventory(born,copied,restored,abandonment=not limits)
         require(start <= born < copied < restored <= elapsed())
         row, = json.loads(engine("container","inspect",name))
