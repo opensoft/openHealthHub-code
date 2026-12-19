@@ -59,9 +59,10 @@ class Writer(unittest.TestCase):
         if observe is None:
             row = target()
             observe = lambda: row
+        approval = (self.external_approval if observe == getattr(self, "installed_target", None)
+                    else profile.Approval(release.public, digest(raw), digest(members["operator.md"])))
         inputs = dict(manifest=raw, signature=release.sign(profile.DOMAIN + raw),
-                      approval=profile.Approval(release.public, digest(raw),
-                                                digest(members["operator.md"])),
+                      approval=approval,
                       observe=observe)
         topology = profile.snapshot(inputs["observe"])
         proof = release.sign(self.exchange.enrollment_message(digest(raw), self.binding,

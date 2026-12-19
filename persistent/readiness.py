@@ -118,7 +118,7 @@ def report(candidate, evidence, providers, site):
     limited = [name for name in eligible if providers[name]["outcome"] != "passed"]
     qualified = local and synthetic and hosted
     seen = set(proofs)
-    gaps = []
+    gaps = ["unknown_site_input"] if site.keys() - set(SITE + ROUTE) else []
     for name in (*SITE, *ROUTE):
         row = site.get(name)
         expected = scope
@@ -142,7 +142,7 @@ def report(candidate, evidence, providers, site):
         reasons.add("unknown_provider")
     if primary and passed.get("security", {}).get("reviewer") == primary:
         reasons.add("independence")
-    accepted = qualified and not set(SITE[:-1]).intersection(gaps)
+    accepted = qualified and "unknown_site_input" not in gaps and not set(SITE[:-1]).intersection(gaps)
     installed = accepted and "installation" not in gaps
     return dict(local=local, synthetic=synthetic, hosted=hosted, qualified=qualified,
                 limited=limited, site_gaps=gaps, installation_evidence=installed,

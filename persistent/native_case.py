@@ -11,6 +11,14 @@ def rpc(operation, **fields):
     return json.loads(sys.stdin.readline())
 
 
+class ExternalRelease:
+    def __init__(self, public):
+        self.public = public
+
+    def sign(self, message):
+        return bytes.fromhex(rpc("profile_signature", message=message.hex()))
+
+
 class RemoteRole:
     """Only public keys and scoped detached replies cross the private pipe."""
     def __init__(self, role):
@@ -52,8 +60,10 @@ class Native(Writer):
         separate = self._testMethodName == "test_native_failover"
         remote = set((*self.exchange.Session.votes, "fence")) if separate else set()
         expected = rpc("profile_approval")
-        self.keys = {role: Custodian(stack, role, approval=expected if role == "release" else None)
-                     for role in sorted(HOLDERS - remote)}
+        self.external_approval = self.exchange.profile.Approval(
+            bytes.fromhex(expected["signer"]), expected["profile"], expected["guide"])
+        self.keys = {role: Custodian(stack, role) for role in sorted(HOLDERS - remote - {"release"})}
+        self.keys["release"] = ExternalRelease(self.external_approval.signer)
         self.keys.update(worker=trial_key(stack), replacement=trial_key(stack))
         self.binding = rpc("binding")
         self.replacing = False

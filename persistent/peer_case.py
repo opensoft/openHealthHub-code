@@ -54,6 +54,8 @@ class Peers:
 
     def __init__(self, processes, bindings, stack, test):
         self.test = test
+        self.stack = stack
+        self.release = None
         self.saved = self.failed_at = self.duration = None
         self.interrupted = self.retry_grant = None
         self.lookup = self.retrying = False

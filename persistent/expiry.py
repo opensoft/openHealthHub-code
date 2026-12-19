@@ -103,8 +103,11 @@ def bounded_line(stream, limit, deadline, stop=None, *, clock=q.observed_ms):
         while len(data) < limit:
             remaining = deadline-clock()
             require(remaining > 0)
-            if stop:
+            # A beat can take four seconds. Never start one in the final tail.
+            if stop and remaining > 4000:
                 stop.beat(elapsed()+5000)
+                remaining = deadline-clock()
+                require(remaining > 0)
             if not selector.select(min(.4, remaining/1000)):
                 continue
             chunk = os.read(stream.fileno(), limit-len(data))

@@ -22,6 +22,15 @@ class History(Peers):
             return self.relay.call(self.sites[0], "prior", event=self.job["event"]) is True
         return self.relay.handle(0, "prior", event=self.job["event"]) is True
 
+    def decide(self, payload):
+        if self.original:
+            import json
+            command = json.loads(payload)["command"]
+            if command["op"] in ("start", "admit"):
+                self.pending = None
+                return None
+        return super().decide(payload)
+
     def permitted(self, cmd):
         if cmd["op"] == "history" and self.original:
             return (cmd == dict(op="history", item=self.job, prior=self.original["delivery_id"])
@@ -74,8 +83,9 @@ class History(Peers):
             return super().committed()
         event = self.job["event"]
         require(self.finished and self.current() and self.action == "review_withdrawal")
-        for site in self.sites[:2]:
-            require(self.relay.call(site, "committed_withdrawal", event=event) is True)
+        chart, practice = (self.relay.call(site, "committed_withdrawal", event=event)
+                           for site in self.sites[:2])
+        require(type(chart) is str and len(chart) == 64 and chart == practice)
         require(self.relay.handle(0, "withdrawn", visit=0)["count"] == 2)
         require(self.relay.handle(0, "preservation") == self.retained)
         require(self.relay.handle(0, "status", visit=0, revision=self.revision) == "hold_for_review")

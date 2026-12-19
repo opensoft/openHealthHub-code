@@ -25,9 +25,15 @@ def handle(peer, data):
         check(tx.prior(event))
         with reading() as sql:
             if peer.role == "chart":
-                return tx.chart_accepted(sql, event)
+                check(tx.chart_accepted(sql, event))
+                row, = sql("SELECT binding FROM ehr_outbox WHERE pair=%s AND scope=%s "
+                           "AND source_event=%s AND message_id=%s",
+                           (peer.gate.pair_id(peer.cfg), tx.channel.scope,
+                            event["source_event_id"], event["message_id"]))
+                return row[0]
             original, bound, signed, stamp = tx.withdrawal
-            return original == event and tx.receipt(sql, bound, signed, event["change"], True) == stamp
+            check(original == event and tx.receipt(sql, bound, signed, event["change"], True) == stamp)
+            return bound[2]
     if (data.get("action") == "crash_receive" and event["change"]["type"] == "withdrawal"):
         check(peer.role == "practice" and data["boundary"] == "ordinary" and tx.prior(event))
         message = tx.channel.unpack("notify", packet(data["frame"]))

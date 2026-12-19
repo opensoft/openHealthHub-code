@@ -28,7 +28,7 @@ from persistent.history import History
 from persistent.enrollment import Enrollment, observe, remember
 from persistent.standby import Failover, verify_status
 from persistent.recovery import Handover, MARKERS, check_private, observe_round, sealed_journal
-from persistent.exchange import now
+from persistent.exchange import now, controls, profile, ENROLL
 from persistent.synthetic import Signer
 from persistent.qualification import Plan, Roster, boot_limit, elapsed as observed_ms, full_day, plan, utc_ms
 from persistent.guardian import Guardian
@@ -331,11 +331,32 @@ if (root/"candidate.partial").read_bytes() != (root/"persistent").read_bytes()[:
     peer.outage.lost()
 
 
+class Release:
+    """Keep one independently pinned synthetic holder across a replacement."""
+    def __init__(self, stack, head):
+        from persistent.custodians import Custodian
+        guide = sha256(build_release.read(head, "persistent/operator.md")).hexdigest()
+        self.raw = profile.inventory(head, controls())
+        bound = dict(profile=sha256(self.raw).hexdigest(), guide=guide)
+        self.holder = Custodian(stack, "release", external=True, approval=bound)
+        self.approval = profile.Approval(self.holder.public, bound["profile"], guide)
+        self.signature = self.holder.sign(profile.DOMAIN+self.raw)
+        self.public = dict(**bound, signer=self.holder.public.hex())
+
+    def sign(self, message):
+        if message.startswith(ENROLL):
+            return self.holder.sign(message)
+        sites.require(message == profile.DOMAIN+self.raw)
+        return self.signature
+
+
 def exercise(test, payload, head, peers=None, meter=None, name=None):
     name = name or "ohh-015-writer-" + uuid4().hex
     if peers is not None:
         with tarfile.open(fileobj=BytesIO(payload), mode="r:") as archive:
             binary = sha256(archive.extractfile("persistent").read()).hexdigest()
+        if peers.release is None:
+            peers.release = Release(peers.stack, head)
         peers.attest = lambda key: owns_marker(name, binary, key)
         peers.inspect_journal = lambda checkpoint: inspect_journal(name, checkpoint)
     enrollment = None
@@ -359,8 +380,17 @@ def exercise(test, payload, head, peers=None, meter=None, name=None):
             check_private(json.dumps(result, separators=(",", ":")).encode())
             if result == {"operation": "profile_approval"}:
                 sites.require(peers is not None and enrollment is None)
-                guide = build_release.read(head, "persistent/operator.md")
-                sites.launcher.send(proc, dict(profile=control_scope(head), guide=sha256(guide).hexdigest()))
+                sites.launcher.send(proc, peers.release.public)
+                continue
+            if result.get("operation") == "profile_signature":
+                sites.require(peers is not None and result.keys() == {"operation", "message"})
+                message = bytes.fromhex(result["message"])
+                if message.startswith(ENROLL):
+                    body = json.loads(message[len(ENROLL):])
+                    sites.require(enrollment is not None and body["binding"] == peers.bindings[0]
+                                  and body["decision"] == peers.signer.public.hex()
+                                  and body["writer"] == binary)
+                sites.launcher.send(proc, peers.release.sign(message).hex())
                 continue
             if result == {"operation": "topology"}:
                 sites.require(peers is not None and (not meter or meter.live()))
