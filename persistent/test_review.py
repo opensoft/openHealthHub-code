@@ -238,7 +238,7 @@ class IndependentObservation(unittest.TestCase):
         from persistent import enrollment as e
         rows = [dict(role=role, site=str(n), ledger=n, mount=str(n), chart_signer=n,
                      practice_signer=n) for n, role in enumerate(["chart","practice"]*3)]
-        names = [str(i//2)+"-"+row["role"] for i,row in enumerate(rows)]
+        names = ["test-"+str(i//2)+"-"+row["role"] for i,row in enumerate(rows)]
         peer = Row(names=names, sites=[Mock(poll=lambda: None) for _ in names],
                    signer=Row(public=b"key"), relay=Mock())
         engine = [dict(State=dict(Running=True,Pid=i),HostConfig=dict(Tmpfs="volatile"))
