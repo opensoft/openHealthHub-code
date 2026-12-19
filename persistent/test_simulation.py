@@ -136,6 +136,11 @@ class Grants(unittest.TestCase):
             self.s.inventory([dict.fromkeys(self.s.ROLES, b"x"*44)]*3)
 
     def test_distinct_holders_and_withdrawal(self):
+        for index, role in enumerate(self.s.ROLES):
+            with self.subTest(role=role):
+                self.withdraw(index)
+
+    def withdraw(self, index):
         with self.s.Holders() as h:
             self.assertEqual(len({p.pid for p in h.children}), 21)
             self.assertEqual(len({key for row in h.keys for key in row.values()}), 21)
@@ -143,8 +148,8 @@ class Grants(unittest.TestCase):
             h.opening(0)
             h.pulse(0, 1)
             self.assertTrue(h.current(0))
-            h.children[0].terminate()
-            h.children[0].wait(timeout=3)
+            h.children[index].terminate()
+            h.children[index].wait(timeout=3)
             self.assertFalse(h.current(0))
             with self.assertRaises(ValueError):
                 h.pulse(0, 1)

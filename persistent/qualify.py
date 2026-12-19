@@ -132,6 +132,17 @@ def fixed_uploads(head, *, history=False):
         yield
 
 
+def stop_evidence(offsets):
+    # Real offsets from the first completed observation in the stalled-writer drill.
+    if (type(offsets) is not list or len(offsets) != 7
+            or not all(type(t) is int and 0 <= t < 350000 for t in offsets)
+            or offsets != sorted(offsets) or not 30000 <= offsets[0] < 35000
+            or not 35000 <= offsets[1] <= offsets[2] < 40000
+            or offsets[4] - offsets[3] < 250):
+        raise ValueError("incomplete stop evidence")
+    return offsets
+
+
 def check_result(group, counts):
     expected = 1 if group in INSTALLED else GROUPS.get(group)
     if (not expected or counts != [expected, 0, 0, 0]
@@ -350,6 +361,18 @@ class Release:
         return self.signature
 
 
+def installation_observation(public, target, observed):
+    """Commit to the actual release holder and measured inputs. Never export raw identities."""
+    from persistent.custody import token, valid_key
+    from persistent.exchange import digest
+    if (not valid_key(public) or not token(target) or type(observed) is not dict
+            or not {"hub","chart","practice","direct-chart","direct-practice"} <= observed.keys()
+            or not all(type(row) is dict and token(row.get("trust")) for row in observed.values())):
+        raise ValueError("incomplete installation observation")
+    return dict(release_key_sha256=sha256(public).hexdigest(), target_sha256=target,
+                observer_sha256=digest(observed))
+
+
 def exercise(test, payload, head, peers=None, meter=None, name=None):
     name = name or "ohh-015-writer-" + uuid4().hex
     if peers is not None:
@@ -390,7 +413,16 @@ def exercise(test, payload, head, peers=None, meter=None, name=None):
                     sites.require(enrollment is not None and body["binding"] == peers.bindings[0]
                                   and body["decision"] == peers.signer.public.hex()
                                   and body["writer"] == binary)
-                sites.launcher.send(proc, peers.release.sign(message).hex())
+                signature = peers.release.sign(message)
+                if message.startswith(ENROLL):
+                    sites.require(body["scope"] == peers.release.approval.digest
+                                  and seal.authentic(peers.release.approval.signer, signature, message))
+                    observation = installation_observation(peers.release.approval.signer,
+                                                           body["target"], enrollment.initial)
+                    phase = "replacement" if getattr(peers, "removed", False) else "original"
+                    print("Synthetic enrollment", test, phase, getattr(meter, "index", 0),
+                          json.dumps(observation, sort_keys=True), flush=True)
+                sites.launcher.send(proc, signature.hex())
                 continue
             if result == {"operation": "topology"}:
                 sites.require(peers is not None and (not meter or meter.live()))
@@ -411,10 +443,14 @@ def exercise(test, payload, head, peers=None, meter=None, name=None):
                 sites.require(result["group"] == test and proc.wait(timeout=10) == 0)
                 check_result(test, result["counts"])
                 successes(expected, result["successes"], result["exceptional"])
+                if test == "stop":
+                    print("Stop offsets ms", json.dumps(stop_evidence(result.get("stop_ms"))),
+                          flush=True)
                 if test in INSTALLED:
                     verify_completion(test, peers.completed)
                     if peers.duration is not None:
-                        print("Observed cold recovery ms", peers.duration, flush=True)
+                        print("Recovery offsets ms", test, peers.reconciled_ms,
+                              peers.duration, flush=True)
                 break
             sites.require(peers is not None)
             if meter and not meter.before(result):
@@ -483,6 +519,10 @@ def installed(test, payload, packages, head, live=None, guard=None):
         exercise(test, payload, head, peer, meter, writer)
         verify_completion(test, peer.completed)
     if not meter:
+        if peer.duration is not None:
+            closed = now() - peer.failed_at
+            sites.require(closed >= peer.duration)
+            print("Recovery closure ms", test, closed, flush=True)
         return test
     row = meter.close()
     return (row, meter.load.report()) if guard else row
@@ -518,8 +558,12 @@ def day_inputs(source):
     sites.require(binary == compile_writer(head))
     print("Repeated offline writer SHA-256", sha256(binary).hexdigest(), flush=True)
     payload = package(head, binary)
-    scope = installation_scope(*heads, payload, control_scope(head))
+    profile_hash = control_scope(head)
+    scope = installation_scope(*heads, payload, profile_hash)
     sites.require(revisions() == heads)
+    print("Frozen installation", json.dumps(dict(heads=heads, candidate=scope,
+          distribution=sha256(payload).hexdigest(), profile=profile_hash,
+          binary=sha256(binary).hexdigest()), sort_keys=True), flush=True)
     return heads, packages, payload, scope
 
 

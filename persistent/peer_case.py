@@ -170,6 +170,7 @@ class Peers:
         sites.require(self.test in ("test_native_failover", "test_native_cold_restore")
                       and self.failed_at is not None and self.duration is None)
         sites.require(self.current() and self.saved == (state, self.histories()))
+        reconciled = now()-self.failed_at
         if self.test == "test_native_cold_restore":
             from persistent.standby import verify_status
             sites.require(self.attestor != self.original_attestor and self.cold_request)
@@ -183,7 +184,8 @@ class Peers:
                           and self.inspect_journal(state["checkpoint"]) and self.current()
                           and now() < expires)
         duration = now()-self.failed_at
-        sites.require(0 < duration <= 3_600_000)
+        sites.require(0 < reconciled <= duration <= 3_600_000)
+        self.reconciled_ms = reconciled
         self.duration = duration
         return True
 

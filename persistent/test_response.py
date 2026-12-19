@@ -62,15 +62,24 @@ class Responses(unittest.TestCase):
 
     def test_automated_responsive_and_unavailable_cases(self):
         self.assertTrue(hasattr(self.monitor, "escalation_failed"))
+        self.offsets = []
         with patch.object(recovery, "elapsed", self.real_clock):
             for responsive in (True, False, None):
                 self.reset()
+                delivery = []
+                def delivered(notice):
+                    delivery.append(self.real_clock() - self.monitor.start)
+                    self.alerts.append(notice)
+                self.monitor.emit = delivered
+                primary_ms = backup_ms = None
                 for index in range(4):
                     due = self.monitor.start+5000*index
                     while self.real_clock() < due:
                         time.sleep(max(0, (due-self.real_clock())/1000))
                     self.assertLess(self.real_clock(), due+5000)
                     packet = recovery.telemetry.sign(self.key, index, status(storage=index >= 2, queued=0))
+                    if index == 0:
+                        incident = self.real_clock() - self.monitor.start
                     view = self.monitor.sample(packet)
                     if index == 0:
                         self.assertIn("storage", view["opened"])
@@ -81,6 +90,7 @@ class Responses(unittest.TestCase):
                         proof = self.first.sign(raw)
                         if responsive:
                             self.assertTrue(self.monitor.acknowledge(primary, proof))
+                            primary_ms = self.real_clock() - self.monitor.start
                             self.assertFalse(self.monitor.acknowledge(primary, proof))
                     if index == 1 and not responsive:
                         self.assertFalse(self.monitor.acknowledge(primary, proof))
@@ -89,10 +99,14 @@ class Responses(unittest.TestCase):
                         if responsive is False:
                             receipt = self.backup.sign(self.monitor.receipt(secondary))
                             self.assertTrue(self.monitor.acknowledge(secondary, receipt))
+                            backup_ms = self.real_clock() - self.monitor.start
                             self.assertFalse(self.monitor.acknowledge(secondary, receipt))
                     if index == 2:
                         self.assertIn("storage", view["incidents"])
                 self.assertIn("storage", view["cleared"])
+                self.offsets.append([incident, delivery[0], primary_ms,
+                                     None if responsive else delivery[1], backup_ms,
+                                     self.real_clock() - self.monitor.start])
                 self.assertEqual(len(self.alerts), 1 if responsive else 2)
                 self.assertIs(self.monitor.escalation_failed, responsive is None)
                 self.assertFalse(hasattr(self.monitor, "resume"))

@@ -82,12 +82,15 @@ class Ledger(unittest.TestCase):
 
     def test_missing_role_fails_before_effect_or_release(self):
         peer = object.__new__(self.w.Warm)
-        peer.control = Mock()
+        peer.control = Mock(measuring=True)
         peer.control.live.return_value = False
         peer.relay = Mock()
-        for op in ("commit", "end", "notification", "prepare", "read", "decide"):
+        for op in ("notification", "prepare", "commit", "current", "read", "end",
+                   "begin", "finish", "confirm", "committed", "final", "accepted", "decide"):
             with self.assertRaises(ValueError):
                 peer.handle(op)
+            peer.control.live.assert_called_once_with()
+            peer.control.live.reset_mock()
         self.assertEqual(peer.relay.mock_calls, [])
 
     def test_writer_must_retire_on_earliest_bound(self):

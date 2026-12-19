@@ -17,6 +17,65 @@ q = r.q
 
 
 class CollectedProof(unittest.TestCase):
+    def test_every_timing_matches_the_observer(self):
+        from persistent.simulation import Interval
+        self.assertTrue(hasattr(r, "interval_timings"))
+        for kind in ("trial", "simulation"):
+            plan = r.Schedule(kind)
+            times = [[5000*i + n for n in (1, 2, 30)] for i in range(plan.count)]
+            rows = [Interval(i, *t, i*3//plan.count, i//2+1, 7-i%2, i%2 == 1,
+                             tuple(f"private-{i}-{n}" for n in range(5)), (1,1,1,1,0))
+                    for i, t in enumerate(times)]
+            self.assertEqual(r.interval_timings(plan, rows, times), times)
+            for altered in (times[::96], times[::-1], [[1, 2, 31]]+times[1:],
+                            [[True, 2, 30]]+times[1:], times+[times[0]]):
+                with self.assertRaises(ValueError):
+                    r.interval_timings(plan, rows, altered)
+
+    def test_redacted_installed_observations(self):
+        self.assertTrue(hasattr(q, "installation_observation"))
+        from hashlib import sha256
+        from persistent.custody import DER
+        public = DER + b"a"*32
+        target = "b"*64
+        devices = {k: {"trust": str(i)*64, "identity": "sensitive"}
+                   for i, k in enumerate(("hub","chart","practice","direct-chart","direct-practice"), 1)}
+        a = q.installation_observation(public, target, devices)
+        self.assertEqual(set(a), {"release_key_sha256", "target_sha256", "observer_sha256"})
+        self.assertEqual(a["release_key_sha256"], sha256(public).hexdigest())
+        self.assertTrue(all(len(v)==64 and int(v, 16) for v in a.values()))
+        self.assertNotIn("sensitive", str(a))
+        for args in ((public, "c"*64, devices), (DER+b"b"*32, target, devices),
+                     (public, target, devices | {"hub":{"trust":"7"*64}})):
+            self.assertNotEqual(a, q.installation_observation(*args))
+        for args in ((b"", target, devices), (public, "raw", devices), (public, target, {})):
+            with self.assertRaises(ValueError):
+                q.installation_observation(*args)
+
+    def test_installed_stop_requires_timed_pause_and_observed_fence(self):
+        self.assertTrue(hasattr(q, "stop_evidence"))
+        good = [30007, 35003, 35014, 35030, 35280, 35291, 35300]
+        self.assertEqual(q.stop_evidence(good), good)
+        for bad in (None, [], good[1:], good+[35400], good[::-1], [True]+good[1:],
+                    [29999]+good[1:], good[:4]+[35030]+good[5:], good[:-1]+["other"]):
+            with self.assertRaises(ValueError):
+                q.stop_evidence(bad)
+
+    def test_real_response_offsets(self):
+        self.assertTrue(hasattr(r, "response_timings"))
+        rows = [[2, 3, 11, None, None, 15002], [2, 4, None, 5001, 5010, 15004],
+                [3, 4, None, 5001, None, 15009]]
+        self.assertEqual(r.response_timings(rows), rows)
+        for i, j, value in ((0,2,None), (0,2,5000), (0,3,5010), (1,2,42), (1,3,4999),
+                            (1,4,10000), (1,4,5000), (2,4,5021), (2,5,14999), (0,1,True)):
+            bad = [row[:] for row in rows]
+            bad[i][j] = value
+            with self.assertRaises(ValueError):
+                r.response_timings(bad)
+        for bad in ([], rows[:1], rows[::-1], rows+[rows[0]]):
+            with self.assertRaises(ValueError):
+                r.response_timings(bad)
+
     def test_standalone_requires_clean_assembly_and_spec_at_entry(self):
         with patch.object(q, "revisions", side_effect=ValueError("dirty")), \
                 patch.object(q.build_release, "revision", side_effect=AssertionError("compiled")):
@@ -46,6 +105,9 @@ class CollectedProof(unittest.TestCase):
             with self.assertRaises(ValueError):
                 q.main(None)
             self.assertNotIn("drills verified", output.getvalue())
+            from hashlib import sha256
+            self.assertIn(sha256(b"archive").hexdigest(), output.getvalue())
+            self.assertIn("1"*64, output.getvalue())
 
     def test_drills_and_trial_share_one_frozen_input(self):
         heads = q.revisions()
@@ -249,6 +311,15 @@ class IndependentObservation(unittest.TestCase):
                 profile.verified(raw, release.sign(profile.DOMAIN+raw), members, release.approval)
             with self.assertRaises(ValueError):
                 release.sign(profile.DOMAIN+raw+b" ")
+
+    def test_history_reconciliation_precedes_verified_pause(self):
+        peer = self.peer()
+        peer.test = "test_native_failover"
+        peer.saved = self.state, peer.histories()
+        peer.failed_at = 100
+        with patch.object(peer_case, "now", side_effect=[123, 128]):
+            peer.restored(self.state)
+        self.assertEqual((getattr(peer, "reconciled_ms", None), peer.duration), (23, 28))
 
     def test_rejected_recovery_never_sets_duration(self):
         for offset in (-1, 3_600_001):

@@ -33,9 +33,12 @@ class Results(unittest.TestResult):
     def __init__(self):
         super().__init__()
         self.successes = []
+        self.stop_offsets = None
 
     def addSuccess(self, case):
         self.successes.append(case.id())
+        if case._testMethodName == "test_real_escalation_and_independent_stop":
+            self.stop_offsets = case.stop_offsets
         super().addSuccess(case)
 
     def record(self, case, error):
@@ -91,5 +94,6 @@ def exercise(group, length, expected):
     finally:
         probe.pg("stop")
     print(json.dumps({"group": group, "counts": counts, "successes": result.successes,
+                      "stop_ms": result.stop_offsets,
                       "exceptional": len(result.expectedFailures)+len(result.unexpectedSuccesses)}),
           flush=True)

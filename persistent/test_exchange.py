@@ -392,7 +392,11 @@ class Writer(unittest.TestCase):
         key = bytes.fromhex(fresh())
         stack = self.enterContext(ExitStack())
         primary, backup = Signer(stack), Signer(stack)
-        receiver = recovery.Monitor(key, notices.append, primary.public, backup.public)
+        offsets = []
+        def deliver(notice):
+            offsets.append(now() - origin)
+            notices.append(notice)
+        receiver = recovery.Monitor(key, deliver, primary.public, backup.public)
         origin = receiver.start
         for step in range(8):
             due = origin + step*5000
@@ -411,12 +415,37 @@ class Writer(unittest.TestCase):
         self.assertEqual([item["to"] for item in notices], ["primary", "backup"])
         proof = backup.sign(receiver.receipt(notices[-1]))
         self.assertTrue(receiver.acknowledge(notices[-1], proof))
+        offsets.append(now() - origin)
         os.kill(process.pid, signal.SIGSTOP)
-        fence = self.keys["fence"]
-        self.assertEqual(recovery.emergency(self.api, fence.sign), "fenced")
-        self.assertIsNotNone(process.poll())
-        self.assertEqual(sql("SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND granted"), "0")
-        self.assertEqual((self.work / "witness").read_text(), checkpoint)
+
+        def pause():
+            # Send the normal signed pause but leave termination to the external holder.
+            request = {k: self.api.state[k] for k in ("challenge", "checkpoint", "generation")}
+            request.update(expires=now()+1800, command={"op":"pause"})
+            signed = self.exchange.canonical(self.api.frame(request)) + b"\n"
+            self.exchange.write_frame(process.stdin.fileno(), signed, request["expires"])
+            offsets.append(now() - origin)
+            try:
+                self.exchange.read_frame(process.stdout.fileno(), now()+250)
+            except TimeoutError:
+                offsets.append(now() - origin)
+                raise
+            return True
+
+        def fence():
+            self.assertEqual(len(offsets), 5)
+            self.assertIsNone(process.poll())
+            self.assertEqual(recovery.emergency(self.api, self.keys["fence"].sign), "fenced")
+            offsets.append(now() - origin)
+
+        def ceased():
+            return (process.poll() is not None and
+                    sql("SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND granted") == "0"
+                    and (self.work / "witness").read_text() == checkpoint)
+
+        self.assertEqual(recovery.stop(pause, fence, ceased), "fenced")
+        offsets.append(now() - origin)
+        self.stop_offsets = offsets
         with self.assertRaises(ValueError):
             self.api.open()
 

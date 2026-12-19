@@ -470,6 +470,7 @@ class Series:
         services = [ms for row in rows for ms in row["services"]]
         require(len(timings) == len(services) == self.plan.count)
         data.update(heads=self.heads,candidate=self.candidate,setup_ms=self.actors.origin-self.start,
+                    role_inventory_sha256=self.actors.bound["trust"],
                     sets=len(rows),set_transitions_ms=[r["transition_ms"] for r in rows[:-1]],
                     **measure_load(rows,self.plan),
                     peak_set_bytes=max(r["peak"] for r in rows),service_max_ms=max(services),
@@ -478,9 +479,40 @@ class Series:
                     schedule_ms=5000,decision_limit=64,
                     stale_denials=sum(row.fenced for row in self.rows),
                     modeled_window_seconds=[self.plan.modeled_seconds(x) for x in data["windows_ms"]],
-                    timing_ms=timings if self.plan.kind == "trial" else timings[::96])
+                    timing_ms=interval_timings(self.plan, self.rows, timings))
         self.passed = True
         return data
+
+
+def interval_timings(plan, rows, timings):
+    """Retain only the three actual offsets per interval, never participant identities."""
+    require(len(rows) == len(timings) == plan.count)
+    for index, (row, stamps) in enumerate(zip(rows, timings)):
+        row.check(plan, index)
+        require(stamps == [row.sample, row.start, row.finish] and
+                all(type(t) is int for t in stamps))
+    return timings
+
+
+def response_timings(rows):
+    """Incident, delivery, primary receipt, escalation, backup receipt and clearance."""
+    require(type(rows) is list and len(rows) == 3)
+    for index, row in enumerate(rows):
+        require(type(row) is list and len(row) == 6 and
+                all(t is None or type(t) is int for t in row))
+        incident, delivery, primary, escalation, backup, clear = row
+        require(None not in (incident, delivery, clear) and 0 <= incident <= delivery < 5000
+                and 15000 <= clear < 20000)
+        if index == 0:
+            require(primary is not None and delivery <= primary < 5000
+                    and escalation is backup is None)
+        else:
+            require(primary is None and escalation is not None and 5000 <= escalation < 10000)
+            if index == 1:
+                require(backup is not None and escalation <= backup < 10000)
+            else:
+                require(backup is None)
+    return rows
 
 
 def response_results(ids, exceptional):
