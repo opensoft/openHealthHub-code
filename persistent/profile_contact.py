@@ -46,24 +46,7 @@ def receive(stream,timeout):
 
 
 def run(scope):
-    body=program(scope)
-    with subprocess.Popen([str(NODE),"--disable-proto=throw","-"], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0) as child:
-        try:
-            with child.stdin as pipe:
-                rest=memoryview(body)
-                while rest:
-                    count=pipe.write(rest)
-                    require(count and count>0)
-                    rest=rest[count:]
-            address=local_address(receive(child.stdout,12),scope)
-            print("Local contact",address,scope[:12],flush=True)
-            result=json.loads(receive(child.stdout,320))
-            require(checked(child.wait(timeout=14),result))
-            return result
-        finally:
-            if child.poll() is None:
-                child.terminate()
+    raise ValueError("browser enrollment retired")
 
 
 if __name__=="__main__":

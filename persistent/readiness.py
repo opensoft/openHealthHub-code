@@ -11,17 +11,18 @@ import re
 ARTIFACTS = ("binary", "configuration", "signer", "guide", "trust", "profile",
              "distribution", "contracts", "dependencies", "mapping")
 REVISIONS = ("assembly", "spec", "code", "chart", "practice", "chart_spec", "practice_spec")
-SCENARIOS = tuple(f"PD{group}.{i}" for group, n in enumerate((3, 3, 4, 6, 3, 3, 3, 3, 3), 1)
+SCENARIOS = tuple(f"PD{group}.{i}" for group, n in enumerate((3, 3, 4, 6, 9, 3, 3, 3, 3), 1)
                   for i in range(1, n+1))
 LOCAL = ("inherited_1075", "strict", "assembly_gate", "build", "review", "security")
-SYNTHETIC = (*SCENARIOS, "installed", "controlled", "endurance", "retention", "recovery")
+SYNTHETIC = (*SCENARIOS, "installed", "controlled", "timing_trial", "simulation",
+             "automated_response", "turnover", "abandonment", "retention", "recovery")
 HOSTED = ("spec_ci", "code_ci", "assembly_ci", "private_pins", "heads", "protections")
 REQUIRED = (*LOCAL, *SYNTHETIC, *HOSTED)
 PROVIDERS = ("SonarCloud", "Sourcery")
 SITE = ("site", "region", "target", "parties", "nominee", "custodians", "operations",
-        "policies", "reversal", "independent_review", "change_window", "installation")
+        "policies", "reversal", "independent_review", "change_window", "acceptance", "installation")
 ROUTE = ("activation", "source_grant", "destination_grant", "publication", "link",
-         "consent", "stop", "route_window", "monitoring")
+         "consent", "stop", "route_window", "monitoring", "attendance")
 COUNTS = ("skipped", "gaps", "findings", "threads")
 
 
@@ -62,7 +63,7 @@ def provider(row, name, scope, primary):
         return False
     if row.get("outcome") == "passed":
         return exact(row, scope, *fields)
-    if (row["required"] or row.get("outcome") not in ("cancelled", "skipped", "unavailable")
+    if (not digest(primary) or row["required"] or row.get("outcome") not in ("cancelled", "skipped", "unavailable")
             or not exact(row, scope, *fields, "alternative")):
         return False
     alt = row["alternative"]
@@ -77,6 +78,10 @@ def provider(row, name, scope, primary):
 def boundary(scope, site, fields):
     return sha256(json.dumps([scope, {k: site.get(k) for k in fields}],
                              sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def acceptance_scope(scope, site):
+    return boundary(scope, site, SITE[:-2])
 
 
 def site_scope(scope, site):
@@ -117,6 +122,8 @@ def report(candidate, evidence, providers, site):
     for name in (*SITE, *ROUTE):
         row = site.get(name)
         expected = scope
+        if name == "acceptance":
+            expected = acceptance_scope(scope, site)
         if name == "installation":
             expected = site_scope(scope, site)
         if name == "activation":
@@ -125,8 +132,19 @@ def report(candidate, evidence, providers, site):
             gaps.append(name)
         else:
             seen.add(row["proof"])
-    installed = qualified and not set(SITE).intersection(gaps)
+    reasons = set(REQUIRED) - passed.keys()
+    reasons.update(set(PROVIDERS) - set(eligible))
+    if len(proofs) != len(set(proofs)):
+        reasons.add("duplicate_proof")
+    if evidence.keys() - set(REQUIRED):
+        reasons.add("unknown_gate")
+    if providers.keys() - set(PROVIDERS):
+        reasons.add("unknown_provider")
+    if primary and passed.get("security", {}).get("reviewer") == primary:
+        reasons.add("independence")
+    accepted = qualified and not set(SITE[:-1]).intersection(gaps)
+    installed = accepted and "installation" not in gaps
     return dict(local=local, synthetic=synthetic, hosted=hosted, qualified=qualified,
                 limited=limited, site_gaps=gaps, installation_evidence=installed,
                 activation_evidence=installed and not gaps, authorized=False,
-                open_gates=sorted(set(REQUIRED)-passed.keys()))
+                site_acceptance=accepted, open_gates=sorted(reasons))

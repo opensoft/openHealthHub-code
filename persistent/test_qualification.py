@@ -34,7 +34,10 @@ class Qualification(unittest.TestCase):
         self.assertIn("target_program", self.api)
         from unittest.mock import patch
         with patch.object(Path, "read_text", return_value="private-marker"):
-            self.assertNotIn("private-marker", self.api["target_program"]("4359534"))
+            head = self.api["revisions"]()[-1]
+            expected = self.api["build_release"].read(head, "persistent/target_case.py").decode()
+            self.assertEqual(expected, self.api["target_program"](head))
+            self.assertNotIn("private-marker", expected)
 
     def test_relay_refuses_stale_practice_revision(self):
         from unittest.mock import Mock

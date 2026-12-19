@@ -39,7 +39,7 @@ NATIVE = ("test_native_commit_and_fresh_review", "test_native_lost_reply",
           "test_native_revoke_during_prepare", "test_native_recovered_reply",
           "test_native_explicit_retry", "test_native_cold_restore", "test_native_failover")
 INSTALLED = (*NATIVE, MEASURED, "test_native_trial")
-GROUPS = {"controls": 34, "evidence": 47, "fast": 41, "stop": 1, "deadline": 1, "retry": 1,
+GROUPS = {"controls": 34, "evidence": 51, "fast": 41, "stop": 1, "deadline": 1, "retry": 1,
           "trial_signer": 6}
 BRANCH = "015-persistent-deployment-profile"
 
@@ -448,6 +448,7 @@ def day_inputs(source):
     sites.verify_abandonment(sites.launcher, sites.WEB, sites.GATE)
     binary = compile_writer(head)
     sites.require(binary == compile_writer(head))
+    print("Repeated offline writer SHA-256", sha256(binary).hexdigest(), flush=True)
     payload = package(head, binary)
     scope = installation_scope(*heads, payload, control_scope(head))
     sites.require(revisions() == heads)
@@ -479,41 +480,13 @@ def check_day(source):
 
 
 def qualify_day(source, schedule, streams):
-    """Entry for a trusted local coordinator supplying preconnected holder channels."""
-    from types import SimpleNamespace
-    sites.require(type(schedule) is Plan and type(streams) is list)
-    schedule = plan(schedule.scope, schedule.start, schedule.attended, schedule.keys)
-    roster = Roster(schedule, streams)
-    try:
-        heads, packages, payload, scope = day_inputs(source)
-        sites.require(scope == schedule.scope and utc_ms() < schedule.start)
-        sites.require(roster.ready())
-        while utc_ms() < schedule.start:
-            time.sleep(min(1, max(0, schedule.start-utc_ms())/1000))
-        sites.require(0 <= utc_ms()-schedule.start < 250)
-        with Guardian() as stop:
-            control = SimpleNamespace(link=roster, stop=stop)
-            report = full_day(lambda guard: cohort(guard, heads, packages, payload), schedule, control)
-        sites.require(revisions() == heads)
-        return report
-    finally:
-        roster.close()
+    raise ValueError("attended qualification retired")
 
 
 def main(source, *, rehearsal=False):
-    sites.require(Path.cwd().resolve() == CODE.parent)
-    for root in (CODE.parent, CODE, CODE.parent / "spec"):
-        selected = subprocess.check_output(["git", "--no-optional-locks", "-C", root,
-                                            "branch", "--show-current"], text=True)
-        sites.require(selected.strip() == BRANCH)
-    head = build_release.revision()
-    packages = sites.inputs(source)
-    preflight(head)
-    sites.verify_abandonment(sites.launcher, sites.WEB, sites.GATE)
-    binary = compile_writer(head)
-    sites.require(binary == compile_writer(head))
-    print("Repeated offline writer SHA-256", sha256(binary).hexdigest(), flush=True)
-    payload = package(head, binary)
+    inputs = day_inputs(source)
+    heads, packages, payload, scope = inputs
+    head = heads[-1]
     if rehearsal:
         def task(live):
             sites.require(build_release.revision() == head)
@@ -521,7 +494,7 @@ def main(source, *, rehearsal=False):
         with ExitStack() as stack:
             guard = Rehearsal(stack, payload)
             report = rehearse(task, guard)
-            sites.require(guard.stopped and build_release.revision() == head)
+            sites.require(guard.stopped and revisions() == heads)
         print("Rehearsal only", json.dumps(report, sort_keys=True))
         return
     # The timed groups have independent namespaces, databases, clocks,
@@ -531,8 +504,9 @@ def main(source, *, rehearsal=False):
         check_cases([installed(case, payload, packages, head) for case in NATIVE])
         for run in runs:
             run.result()
-    sites.require(build_release.revision() == head)
-    print(sum(GROUPS.values()), "isolated checks and seven installed drills verified")
+    sites.require(revisions() == heads)
+    print(sum(GROUPS.values()), "isolated checks and", len(NATIVE), "installed drills verified")
+    return inputs
 
 
 if __name__ == "__main__":

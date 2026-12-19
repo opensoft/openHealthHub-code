@@ -125,6 +125,8 @@ class Targets:
         for _ in range(20):
             if not self.present():
                 require(not failed)
+                live = engine("ps", "-aq", "--no-trunc").decode().split()
+                require(set(self.seen.values()).isdisjoint(live))
                 return
             time.sleep(.2)
         raise ValueError("unconfirmed shutdown")

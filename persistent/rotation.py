@@ -140,8 +140,9 @@ print(challenge[:-1].decode("ascii"),int((root/"memory.peak").read_text()),
             self.pipes[name] = subprocess.Popen(
                 ["docker","exec","-i",name,program,"-IBu","-c",self.script],
                 stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0)
+        deadline = elapsed()+4000
         for proc in self.pipes.values():
-            require(select.select([proc.stdout],[],[],4)[0] and proc.stdout.readline(7) == b"armed\n")
+            require(expiry.bounded_line(proc.stdout, 7, deadline) == b"armed\n")
 
     def read(self, name):
         proc = self.pipes[name]
@@ -255,6 +256,13 @@ class Segment(Control):
 
     def live(self):
         return not self.series.cancelled.is_set() and super().live()
+
+    def before(self, request):
+        if request.get("operation") == "decide":
+            command = json.loads(request["payload"])["command"]
+            if command["op"] == "start":
+                require(digest(command["worker"]) not in self.series.chain.seen)
+        return super().before(request)
 
     def step(self, index, peer, checkpoint):
         s = self.series
@@ -476,18 +484,24 @@ class Series:
         return data
 
 
+def response_results(ids, exceptional):
+    methods = ("test_expiry_even_when_poll_is_delayed", "test_proof_crossing_deadline_is_stale",
+               "test_backup_failure_survives_two_healthy_observations",
+               "test_automated_responsive_and_unavailable_cases")
+    q.successes(["persistent.test_response.Responses."+name for name in methods], ids, exceptional)
+
+
 def qualify(source):
     require(isinstance(source, Path) and source.is_dir())
     heads = q.revisions()
     start = elapsed()
-    q.main(source)
-    subprocess.run([sys.executable, "-IB", str(Path(__file__).with_name("test_response.py"))],
+    inputs = q.main(source)
+    subprocess.run([sys.executable, "-IB", str(Path(__file__).with_name("response_gate.py"))],
                    check=True, timeout=120)
     expiry.check(heads[-1])
     print("Drills verified ms", elapsed()-start, flush=True)
     trial.check_clocks()
-    inputs = q.day_inputs(source)
-    require(heads == inputs[0])
+    require(heads == inputs[0] == q.revisions())
     gate = Series(inputs,"trial")
     timing = gate.run()
     print("Zero credit", json.dumps(timing,sort_keys=True),flush=True)

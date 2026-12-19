@@ -55,6 +55,8 @@ class Control:
         if self.measuring:
             return not self.retiring and self.actors.current(self.slot) and now() < self.cutoff()
         if hasattr(self, "origin") and not self.closed:
+            if self.rows and not self.rows[-1].fenced and not self.actors.current(self.slot):
+                return False
             if elapsed() >= self.actors.origin+(len(self.rows)+1)*5000:
                 return False
         return now()-self.birth < 600000

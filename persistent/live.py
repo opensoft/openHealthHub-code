@@ -156,36 +156,7 @@ class Relay:
             require(not self.thread.is_alive())
 
     def connect(self, stack, fleet, scope, heads):
-        self.child = stack.enter_context(subprocess.Popen(
-            [str(NODE), "--disable-proto=throw", "-e", program(scope, heads)],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0))
-        stack.callback(self.cleanup)
-        output = self.child.stdout
-
-        def receive(seconds):
-            require(seconds > 0 and select.select([output], [], [], seconds)[0])
-            return frame(output)
-
-        address = port(receive(12))
-        print(f"Eagle http://127.0.0.1:{address}/ installation {scope[:12]}", flush=True)
-        incoming = receive(900)
-        require(incoming.keys() == {"keys"})
-        data = prepare(scope, heads, fleet.keys, incoming["keys"])
-        self.send(plan=data, messages={r: enrol(data, r).decode() for r in HUMAN})
-        print("Check roster", data["roster"][:12], "first shift UTC", iso(data["start"]),
-              "to", iso(data["start"]+q.WINDOW), flush=True)
-        signed_plan = receive((data["start"]-q.utc_ms())/1000-12)
-        require(signed_plan.keys() == {"proofs"})
-        self.schedule = verify(data, signed_plan["proofs"])
-        fleet.arm(data, signed_plan["proofs"])
-        pipes = [dict(row) for row in fleet.streams]
-        for role in ("operator", "presence"):
-            ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-            self.sockets[role] = stack.enter_context(theirs)
-            pipes[0][role] = stack.enter_context(ours)
-        self.thread = threading.Thread(target=self.dispatch, daemon=True)
-        self.thread.start()
-        return self.schedule, pipes
+        raise ValueError("live channel retired")
 
 
 def iso(ms):
@@ -244,34 +215,7 @@ class ReportingStop:
 
 
 def run_day(source):
-    from persistent import qualify
-    from persistent.guardian import Guardian
-    cleared()
-    heads, packages, payload, scope = qualify.day_inputs(source)
-    require(qualify.revisions() == heads)
-    print("Frozen inputs", *heads, flush=True)
-    with ExitStack() as stack:
-        fleet = stack.enter_context(Fleet())
-        bridge = Relay()
-        print("20 private holders available. No open grant.", flush=True)
-        schedule, pipes = bridge.connect(stack, fleet, scope, heads)
-        roster = Shifts(schedule, pipes, bridge)
-        stack.callback(roster.close)
-        require(qualify.revisions() == heads and roster.ready())
-        bridge.send(status="ready")
-        print("22 channels verified. Waiting for bounded grants.", flush=True)
-        while q.utc_ms() < schedule.start:
-            require(not bridge.interlock.lost.wait(min(1, max(0, schedule.start-q.utc_ms())/1000)))
-        require(0 <= q.utc_ms()-schedule.start < 250)
-        with Guardian() as stop:
-            bridge.interlock.attach(stop.trip)
-            control = SimpleNamespace(link=roster, stop=ReportingStop(stop, bridge))
-            report = q.full_day(lambda guard: qualify.cohort(guard, heads, packages, payload),
-                                schedule, control)
-        require(qualify.revisions() == heads and roster.slot == 3)
-    require(all(process.returncode == 0 for process in fleet.children))
-    cleared()
-    return report
+    raise ValueError("attended qualification retired")
 
 
 if __name__ == "__main__":

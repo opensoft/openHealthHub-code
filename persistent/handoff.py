@@ -112,21 +112,7 @@ def exchange(record, pipes):
 
 
 def prompt(role, scope, packet):
-    require(role in DISPLAY and token(scope))
-    name, title, description = DISPLAY[role]
-    marker = json.loads(packet[len(DOMAIN):])["keys"][role]
-    require(token(marker))
-    values = {"WHO": name+"   /   "+title, "NAME":name, "PURPOSE":description,
-              "STEP":str(ROLES.index(role)+1), "SET":scope[:12], "KEY":marker[:12]}
-    template = Path(__file__).with_name("handoff.ps1").read_text()
-    for key, value in values.items():
-        template = template.replace("%"+key+"%",value)
-    require(fingerprint(WINDOWS.read_bytes()) == SHELL_HASH)
-    command = b64encode(template.encode("utf-16-le")).decode()
-    result = subprocess.run([str(WINDOWS), "-NoLogo", "-NoProfile", "-NonInteractive",
-                             "-STA", "-WindowStyle", "Hidden", "-EncodedCommand", command],
-                            stdin=subprocess.DEVNULL, capture_output=True, timeout=130)
-    require(result.returncode == 0 and result.stdout.strip() == b"confirmed" and not result.stderr)
+    raise ValueError("interactive handoff retired")
 
 
 def holder(channel, role, scope):
@@ -142,23 +128,7 @@ def holder(channel, role, scope):
 
 
 def local(scope):
-    require(token(scope))
-    clients, keys, children = {}, {}, []
-    with ExitStack() as stack:
-        for role in ROLES:
-            client, endpoint = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-            with endpoint:
-                child = subprocess.Popen([sys.executable, "-IB", str(Path(__file__).resolve()),
-                                          str(endpoint.fileno()), role, scope],
-                                         pass_fds=(endpoint.fileno(),), stdin=subprocess.DEVNULL,
-                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                children.append(stack.enter_context(child))
-            clients[role] = stack.enter_context(client)
-            client.settimeout(6)
-            keys[role] = client.recv(45)
-        result = exchange(Contact(scope,keys),clients)
-        require(all(child.wait(timeout=5) == 0 for child in children))
-        return result
+    raise ValueError("interactive handoff retired")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 """Separate real-time destruction and supervisor loss drills on disposable targets."""
 import json
+import os
 from pathlib import Path
 import selectors
 import subprocess
@@ -94,6 +95,27 @@ def finish_probe(proc):
     require(proc.wait(timeout=3) == 0)
 
 
+def bounded_line(stream, limit, deadline, stop=None):
+    """Require a complete, bounded record on the original elapsed deadline."""
+    data = bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(stream, selectors.EVENT_READ)
+        while len(data) < limit:
+            remaining = deadline-elapsed()
+            require(remaining > 0)
+            if stop:
+                stop.beat(elapsed()+5000)
+            if not selector.select(min(.4, remaining/1000)):
+                continue
+            chunk = os.read(stream.fileno(), limit-len(data))
+            require(chunk and elapsed() < deadline)
+            data.extend(chunk)
+            if b"\n" in chunk:
+                require(data.count(b"\n") == 1 and data.endswith(b"\n"))
+                return bytes(data)
+    raise ValueError("incomplete observation")
+
+
 def drill(head, mode):
     require(mode in ("normal","disconnect","silence"))
     name = "ohh-015-writer-"+uuid4().hex
@@ -104,12 +126,7 @@ def drill(head, mode):
         stop.arm("ohh-015-"+uuid4().hex, name)
         proc = active[name] = subprocess.Popen(q.command(name, 35, script), bufsize=0,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        with selectors.DefaultSelector() as selector:
-            selector.register(proc.stdout,selectors.EVENT_READ)
-            while not selector.select(.4):
-                require(elapsed()-start < 20000)
-                stop.beat(elapsed()+5000)
-        born,copied,restored = json.loads(proc.stdout.readline(128))
+        born,copied,restored = json.loads(bounded_line(proc.stdout, 128, start+20000, stop))
         book = inventory(born,copied,restored,abandonment=not limits)
         require(start <= born < copied < restored <= elapsed())
         row, = json.loads(engine("container","inspect",name))
