@@ -526,19 +526,38 @@ def qualify(source):
     require(isinstance(source, Path) and source.is_dir())
     heads = q.revisions()
     start = elapsed()
-    inputs = q.main(source)
-    subprocess.run([sys.executable, "-IB", str(Path(__file__).with_name("response_gate.py"))],
-                   check=True, timeout=120)
-    expiry.check(heads[-1])
-    print("Drills verified ms", elapsed()-start, flush=True)
-    trial.check_clocks()
-    require(heads == inputs[0] == q.revisions())
-    gate = Series(inputs,"trial")
-    timing = gate.run()
-    print("Zero credit", json.dumps(timing,sort_keys=True),flush=True)
-    require(timing["least_margin_ms"] > 0 and timing["intervals"] == 12 and timing["sets"] == 2)
-    result = Series(inputs,"simulation",predecessor=gate).run()
-    require(q.revisions() == heads and result["candidate"] == timing["candidate"])
+    # Compare individual peer keys across all stages, even during concurrent
+    # inert setup. A failover changes the writer on the same installed peers.
+    peer_keys = set()
+    lock = threading.Lock()
+    check = q.sites.check_sites
+
+    def inventory(rows):
+        check(rows)
+        with lock:
+            distinct(peer_keys, rows[::2])
+
+    def complete(sets):
+        require(len(peer_keys) == sets * 3 * len(TRUST))
+
+    with patch.object(q.sites, "check_sites", inventory):
+        inputs = q.main(source)
+        complete(len(q.NATIVE))
+        subprocess.run([sys.executable, "-IB", str(Path(__file__).with_name("response_gate.py"))],
+                       check=True, timeout=120)
+        expiry.check(heads[-1])
+        print("Drills verified ms", elapsed()-start, flush=True)
+        trial.check_clocks()
+        require(heads == inputs[0] == q.revisions())
+        gate = Series(inputs,"trial")
+        timing = gate.run()
+        complete(len(q.NATIVE) + 2)
+        print("Zero credit", json.dumps(timing,sort_keys=True),flush=True)
+        require(timing["least_margin_ms"] > 0 and timing["intervals"] == 12 and timing["sets"] == 2)
+        result = Series(inputs,"simulation",predecessor=gate).run()
+        complete(len(q.NATIVE) + 2 + 12)
+        require(q.revisions() == heads and result["candidate"] == timing["candidate"])
+    result["distinct_peer_keys"] = len(peer_keys)
     result["job_ms"] = elapsed()-start
     q.check_private(json.dumps(result).encode())
     return result

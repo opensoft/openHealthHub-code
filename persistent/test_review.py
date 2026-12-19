@@ -17,6 +17,55 @@ q = r.q
 
 
 class CollectedProof(unittest.TestCase):
+    @staticmethod
+    def peer_material(i):
+        return [{k: f"{i}-{n}-{k}" for k in r.TRUST} for n in range(3)]
+
+    def exercise_peer_sets(self, repeat=None, omit=None):
+        heads = ("1"*40, "2"*40, "3"*40)
+        frozen = heads, (), b"archive", "4"*64
+
+        def install(i):
+            if i == omit:
+                return
+            rows = self.peer_material(i)
+            if repeat and i == repeat[1]:
+                rows[2]["link_key"] = f"{repeat[0]}-0-chart_signer"
+            with q.fixed_uploads(heads[-1]):
+                q.sites.check_sites([row for row in rows for _ in range(2)])
+
+        def drills(source):
+            for i in range(8):
+                install(i)
+            return frozen
+
+        def series(stage):
+            trial = stage.plan.kind == "trial"
+            for i in (range(8, 10) if trial else range(10, 22)):
+                install(i)
+            stage.passed = True
+            return dict(candidate=frozen[-1], least_margin_ms=1,
+                        intervals=stage.plan.count, sets=stage.chain.sets)
+
+        with patch.object(q, "revisions", return_value=heads), patch.object(q, "main", drills), \
+                patch.object(q.sites, "check_sites"), patch.object(q, "remember"), \
+                patch.object(r.subprocess, "run"), patch.object(expiry, "check"), \
+                patch.object(r.trial, "check_clocks"), patch.object(r.Series, "run", series), \
+                redirect_stdout(StringIO()):
+            return r.qualify(Path("."))
+
+    def test_peer_trust_cannot_repeat_between_any_two_sets(self):
+        for first, second in ((0, 7), (7, 8), (8, 9), (8, 10), (1, 21), (10, 11)):
+            with self.subTest(first=first, second=second), self.assertRaises(ValueError):
+                self.exercise_peer_sets(repeat=(first, second))
+
+    def test_peer_trust_requires_every_set_and_expires_with_run(self):
+        for missing in (0, 9, 21):
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                self.exercise_peer_sets(omit=missing)
+        for _ in range(2):
+            self.assertEqual(self.exercise_peer_sets().get("distinct_peer_keys"), 330)
+
     def test_concurrent_observations_remain_complete(self):
         import threading
         import time
@@ -177,8 +226,14 @@ class CollectedProof(unittest.TestCase):
     def test_drills_and_trial_share_one_frozen_input(self):
         heads = q.revisions()
         frozen = heads, (), b"archive", "1"*64
-        with patch.object(q, "day_inputs", return_value=frozen) as prepare, \
-                patch.object(q, "main", return_value=frozen) as drills, \
+        def native(source):
+            for i in range(len(q.NATIVE)):
+                q.sites.check_sites([row for row in self.peer_material(i) for _ in range(2)])
+            return frozen
+
+        with patch.object(q.sites, "check_sites"), \
+                patch.object(q, "day_inputs", return_value=frozen) as prepare, \
+                patch.object(q, "main", side_effect=native) as drills, \
                 patch.object(r.subprocess, "run"), patch.object(expiry, "check"), \
                 patch.object(r.trial, "check_clocks"), patch.object(q, "revisions", return_value=heads), \
                 patch.object(r, "Series", side_effect=ValueError("trial")) as runner, \
