@@ -89,6 +89,10 @@ class HandoffTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 h.inspect_contact("coordinator",public["coordinator"],scope,invalid)
 
+    def test_retired_powershell_contact_cannot_launch(self):
+        path = Path(__file__).with_name("handoff.ps1")
+        self.assertFalse(path.exists())
+
     def test_contact_launch_retired_before_process_creation(self):
         h, scope, _, public = self.fixture()
         packet = h.Contact(scope, public).message("coordinator")
