@@ -46,8 +46,9 @@ class Verification(unittest.TestCase):
         raw = self.c.ROSTER+data
         self.c.signed(key,signature,raw)
         self.c.verify_roster(key,signature,raw)
+        scope = fresh()
         with self.assertRaises(ValueError):
-            self.c.attested(lambda _: (data,signature),key,fresh(),native=True)
+            self.c.attested(lambda _: (data,signature),key,scope,native=True)
         for k,s,m in ((self.keys["issuer"].public,signature,raw),
                       (key,signature[:-1],raw),(key[1:],signature,raw),
                       (key,bytes(64),raw),(key,signature,raw+b"\x00")):

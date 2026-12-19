@@ -309,11 +309,11 @@ class Peers:
             return (self.finished and self.voted == cmd["token"] and self.current()
                     and cmd["proof"] == self.committed())
         if op in ("read", "release") and self.query and self.current():
-            expected = dict(op=op, delivery=event["delivery_id"], nonce=self.query["request_id"],
-                            consent=True, finality=True, revision=self.job["sequence"],
-                            source=event["source_id"], link=event["link_id"], lineage=digest(event),
-                            mapping=event["mapping_pin"], facts="2.0", relationship="1.0",
-                            purpose=event["purpose"])
+            expected = {"op": op, "delivery": event["delivery_id"], "nonce": self.query["request_id"],
+                            "consent": True, "finality": True, "revision": self.job["sequence"],
+                            "source": event["source_id"], "link": event["link_id"], "lineage": digest(event),
+                            "mapping": event["mapping_pin"], "facts": "2.0", "relationship": "1.0",
+                            "purpose": event["purpose"]}
             if cmd == expected:
                 if op == "read":
                     return self.packet is None and self.read_vote is None
@@ -348,7 +348,7 @@ class Peers:
         sites.require(self.current() and self.job is None)
         event = self.bindings[0] | self.relay.handle(0, "sign", visit=0)
         row, = self.relay.call(self.sites[0], "sweep")
-        self.job = dict(sequence=row["sequence"], event=self.bindings[0] | row["event"])
+        self.job = {"sequence": row["sequence"], "event": self.bindings[0] | row["event"]}
         sites.require(self.job["event"] == event)
         return self.job
 
@@ -424,9 +424,9 @@ class Peers:
         require(practice[event["message_id"]])
         # Only project fields already checked by both native applications.
         encoded = json.dumps(event, sort_keys=True, separators=(",", ":")).encode()
-        return dict(route_id=event["route_id"], recipient_id=event["destination_id"],
-                    delivery_id=event["delivery_id"], event_sha256=sha256(encoded).hexdigest(),
-                    action=self.action, status="accepted")
+        return {"route_id": event["route_id"], "recipient_id": event["destination_id"],
+                    "delivery_id": event["delivery_id"], "event_sha256": sha256(encoded).hexdigest(),
+                    "action": self.action, "status": "accepted"}
 
     def compare(self, nonce):
         sites.require(self.reviewed and nonce == self.query["request_id"])
@@ -447,10 +447,10 @@ class Peers:
         final = [self.relay.handle(i, "ledger") for i in (0, 1, 2)]
         sites.require(final[:2] == after[:2])
         direct_effect(after[2], final[2])
-        self.counts = dict(commits=final[0]["accepted"]-self.before[0]["accepted"],
-                           receipts=len(practice), reads=len(source["reads"]),
-                           direct=final[2]["accepted"]-self.before[2]["accepted"],
-                           backlog=final[0]["outbound"])
+        self.counts = {"commits": final[0]["accepted"]-self.before[0]["accepted"],
+                           "receipts": len(practice), "reads": len(source["reads"]),
+                           "direct": final[2]["accepted"]-self.before[2]["accepted"],
+                           "backlog": final[0]["outbound"]}
         if self.test in ("test_native_failover", "test_native_cold_restore"):
             sites.require(self.duration is not None)
         if self.test in ("test_native_failover", "test_native_commit_and_fresh_review"):

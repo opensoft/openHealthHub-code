@@ -107,7 +107,7 @@ class Warm(Peers):
         require(self.current() and self.running and self.job is None)
         event = self.bindings[0] | self.relay.handle(0, "sign", visit=len(self.tasks))
         row, = self.relay.call(self.sites[0], "sweep")
-        self.job = dict(sequence=row["sequence"], event=self.bindings[0] | row["event"])
+        self.job = {"sequence": row["sequence"], "event": self.bindings[0] | row["event"]}
         require(self.job["event"] == event and self.job["sequence"] == 1)
         return self.job
 
@@ -135,7 +135,7 @@ class Warm(Peers):
         # Drain every reply in wire order before the next operation.
         require(operation in ("ledger","observe") and len(self.sites) == len(set(self.sites)) == 6)
         targets = self.sites
-        request = dict(action=operation)
+        request = {"action": operation}
         if operation == "observe":
             targets = targets[:2]
             request.update(tasks=self.tasks+[self.job],held=[])
@@ -151,9 +151,9 @@ class Warm(Peers):
     def committed(self):
         self.observe()
         event = self.job["event"]
-        return dict(route_id=event["route_id"], recipient_id=event["destination_id"],
-                    delivery_id=event["delivery_id"], event_sha256=digest(event),
-                    action=self.action, status="accepted")
+        return {"route_id": event["route_id"], "recipient_id": event["destination_id"],
+                    "delivery_id": event["delivery_id"], "event_sha256": digest(event),
+                    "action": self.action, "status": "accepted"}
 
     def ledgers(self):
         results = self.read_group("ledger")
@@ -186,7 +186,7 @@ class Warm(Peers):
     def fenced(self, receipts, budget):
         require(self.running and self.plan["retire"] and self.reviewed)
         require(verify_fence(receipts, self))
-        require(budget == dict(count=self.total, prior_counts=self.generations[:63]))
+        require(budget == {"count": self.total, "prior_counts": self.generations[:63]})
         self.generations.insert(0, self.total)
         self.running = self.opened_generation = False
         return True

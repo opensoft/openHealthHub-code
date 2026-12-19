@@ -35,9 +35,9 @@ class Intake(unittest.TestCase):
         def installer(challenge):
             self.calls.append(challenge)
             return self.signers["installer"].sign(challenge)
-        args = dict(manifest=self.raw, signature=self.sig, members=self.members,
-                    approval=self.approval, observe=lambda: self.observation,
-                    authority=self.rig.authority, installer=installer)
+        args = {"manifest": self.raw, "signature": self.sig, "members": self.members,
+                    "approval": self.approval, "observe": lambda: self.observation,
+                    "authority": self.rig.authority, "installer": installer}
         return self.api.start(**(args | change))
 
     def refuse(self, **change):
@@ -128,8 +128,10 @@ class Intake(unittest.TestCase):
 
     def test_changed_target_during_verification(self):
         rows = iter([self.observation, target()])
+        def observe():
+            return next(rows)
         with self.assertRaisesRegex(ValueError, "^target$"):
-            self.start(observe=lambda: next(rows))
+            self.start(observe=observe)
 
     def test_guide_swap_while_installer_is_signing(self):
         def substitute(request):

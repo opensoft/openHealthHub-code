@@ -96,9 +96,9 @@ class Challenge:
         slot = packet["slot"]
         require(number(slot) and slot < 3)
         self.keys = schedule.keys[slot]
-        self.body = canonical(dict(roster=roster_hash(schedule), scope=schedule.scope, start=schedule.start,
-                                   end=schedule.end(slot), attended=slot == schedule.attended,
-                                   request=packet, nonce=secrets.token_hex(32)))
+        self.body = canonical({"roster": roster_hash(schedule), "scope": schedule.scope, "start": schedule.start,
+                                   "end": schedule.end(slot), "attended": slot == schedule.attended,
+                                   "request": packet, "nonce": secrets.token_hex(32)})
         self.used = False
 
     def message(self, role):
@@ -296,9 +296,9 @@ class Load:
 
     def report(self):
         require(self.service and self.peak and self.commits)
-        return dict(commits=sum(self.commits.values()), service_ms=self.service, peak_backlog=self.high,
-                    peak_decisions=self.peak, decision_limit=64,
-                    peak_commits_per_second=max(self.commits.values()), refused=self.refused)
+        return {"commits": sum(self.commits.values()), "service_ms": self.service, "peak_backlog": self.high,
+                    "peak_decisions": self.peak, "decision_limit": 64,
+                    "peak_commits_per_second": max(self.commits.values()), "refused": self.refused}
 
 
 class Inventory:
@@ -340,7 +340,7 @@ class Watchdog:
 def status(slot, backlog, measuring):
     require(number(slot) and slot < 3 and number(backlog) and backlog <= 1
             and type(measuring) is bool)
-    return dict(readiness="measuring" if measuring else "paused", backlog=backlog, window=slot)
+    return {"readiness": "measuring" if measuring else "paused", "backlog": backlog, "window": slot}
 
 
 class Controller:
@@ -368,8 +368,8 @@ class Controller:
 
     def authorize(self, slot, operation, deadline, row=None):
         require(not self.failed and not self.finished)
-        packet = dict(operation=operation, slot=slot, tick=self.day.pulses,
-                      interval=self.day.intervals, row=row)
+        packet = {"operation": operation, "slot": slot, "tick": self.day.pulses,
+                      "interval": self.day.intervals, "row": row}
         challenge = self.request(self.plan, packet)
         proofs = self.link.exchange(challenge, deadline)
         require(challenge.verify(proofs) and elapsed() < deadline)
@@ -434,7 +434,7 @@ class Controller:
             # Validate the closed row before any external communication.
             self.day.record(self.day.intervals, row)
             self.authorize(self.opened-1, "measure", self.lease.cutoff(),
-                           dict(outcome=row, capacity=load))
+                           {"outcome": row, "capacity": load})
             for k in ("peak_backlog", "peak_decisions", "service_ms", "peak_commits_per_second"):
                 self.peak[k] = max(load[k], self.peak.get(k, 0))
         except Exception:
@@ -449,9 +449,9 @@ class Controller:
             totals = self.day.finish()
             require(self.stop.close() is True)
             self.finished = True
-            return dict(totals=totals, samples=self.day.pulses, peaks=self.peak,
-                        boundaries=[self.plan.start, *self.closed], seconds=DAY//1000,
-                        observed_closures=self.observed)
+            return {"totals": totals, "samples": self.day.pulses, "peaks": self.peak,
+                        "boundaries": [self.plan.start, *self.closed], "seconds": DAY//1000,
+                        "observed_closures": self.observed}
         except Exception:
             self.halt()
             raise ValueError("day incomplete") from None
@@ -522,8 +522,8 @@ class Roster:
     def incident(self, slot, cause):
         require(slot == self.slot < 3 and cause == "stall")
         for role in ("operator", "backup"):
-            decision = Challenge(self.schedule, dict(operation="incident", slot=slot,
-                                                       cause=cause, recipient=role))
+            decision = Challenge(self.schedule, {"operation": "incident", "slot": slot,
+                                                       "cause": cause, "recipient": role})
             message = decision.message(role)
             deadline = elapsed()+PERIOD
             try:
@@ -539,7 +539,7 @@ class Roster:
         # Reachability only. No future authorization or human attendance inferred.
         require(self.slot == 0 and utc_ms() < self.schedule.start)
         for slot, channel in enumerate(self.channels):
-            packet = dict(operation="readiness", slot=slot, tick=0, interval=0, row=None)
+            packet = {"operation": "readiness", "slot": slot, "tick": 0, "interval": 0, "row": None}
             challenge = Challenge(self.schedule, packet)
             deadline = elapsed()+PERIOD
             require(challenge.verify(channel.exchange(challenge, deadline)) and elapsed() < deadline)

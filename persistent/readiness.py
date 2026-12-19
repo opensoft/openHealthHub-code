@@ -99,6 +99,39 @@ def references(provider):
             yield provider["alternative"][key]
 
 
+def site_gaps(site, scope, proofs):
+    seen = set(proofs)
+    gaps = ["unknown_site_input"] if site.keys() - set(SITE + ROUTE) else []
+    for name in (*SITE, *ROUTE):
+        row = site.get(name)
+        expected = scope
+        if name == "acceptance":
+            expected = acceptance_scope(scope, site)
+        if name == "installation":
+            expected = site_scope(scope, site)
+        if name == "activation":
+            expected = route_scope(scope, site)
+        if not exact(row, expected, "proof") or not digest(row["proof"]) or row["proof"] in seen:
+            gaps.append(name)
+        else:
+            seen.add(row["proof"])
+    return gaps
+
+
+def open_gates(evidence, passed, providers, eligible, proofs, primary):
+    reasons = set(REQUIRED) - passed.keys()
+    reasons.update(set(PROVIDERS) - set(eligible))
+    if len(proofs) != len(set(proofs)):
+        reasons.add("duplicate_proof")
+    if evidence.keys() - set(REQUIRED):
+        reasons.add("unknown_gate")
+    if providers.keys() - set(PROVIDERS):
+        reasons.add("unknown_provider")
+    if primary and passed.get("security", {}).get("reviewer") == primary:
+        reasons.add("independence")
+    return sorted(reasons)
+
+
 def report(candidate, evidence, providers, site):
     scope = fingerprint(candidate)
     passed = {k: row for k, row in evidence.items() if k in REQUIRED and cleared(row, scope)}
@@ -117,34 +150,11 @@ def report(candidate, evidence, providers, site):
               and len(eligible) == len(PROVIDERS))
     limited = [name for name in eligible if providers[name]["outcome"] != "passed"]
     qualified = local and synthetic and hosted
-    seen = set(proofs)
-    gaps = ["unknown_site_input"] if site.keys() - set(SITE + ROUTE) else []
-    for name in (*SITE, *ROUTE):
-        row = site.get(name)
-        expected = scope
-        if name == "acceptance":
-            expected = acceptance_scope(scope, site)
-        if name == "installation":
-            expected = site_scope(scope, site)
-        if name == "activation":
-            expected = route_scope(scope, site)
-        if not exact(row, expected, "proof") or not digest(row["proof"]) or row["proof"] in seen:
-            gaps.append(name)
-        else:
-            seen.add(row["proof"])
-    reasons = set(REQUIRED) - passed.keys()
-    reasons.update(set(PROVIDERS) - set(eligible))
-    if len(proofs) != len(set(proofs)):
-        reasons.add("duplicate_proof")
-    if evidence.keys() - set(REQUIRED):
-        reasons.add("unknown_gate")
-    if providers.keys() - set(PROVIDERS):
-        reasons.add("unknown_provider")
-    if primary and passed.get("security", {}).get("reviewer") == primary:
-        reasons.add("independence")
+    gaps = site_gaps(site, scope, proofs)
+    reasons = open_gates(evidence, passed, providers, eligible, proofs, primary)
     accepted = qualified and "unknown_site_input" not in gaps and not set(SITE[:-1]).intersection(gaps)
     installed = accepted and "installation" not in gaps
-    return dict(local=local, synthetic=synthetic, hosted=hosted, qualified=qualified,
-                limited=limited, site_gaps=gaps, installation_evidence=installed,
-                activation_evidence=installed and not gaps, authorized=False,
-                site_acceptance=accepted, open_gates=sorted(reasons))
+    return {"local": local, "synthetic": synthetic, "hosted": hosted, "qualified": qualified,
+                "limited": limited, "site_gaps": gaps, "installation_evidence": installed,
+                "activation_evidence": installed and not gaps, "authorized": False,
+                "site_acceptance": accepted, "open_gates": reasons}

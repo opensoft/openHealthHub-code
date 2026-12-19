@@ -15,7 +15,7 @@ from persistent.qualification import require, token
 NODE = Path("/mnt/c/Program Files/nodejs/node.exe")
 NODE_HASH = "f13ac3ca23248dc389507e8fe38c34489ab7edb3e6d6700eb6da6a0b7e128eaf"
 SCRIPT = Path(__file__).with_name("comet_contact.cjs")
-SCRIPT_HASH = "fb0d5e96018cc202ed0647effc45798b0eecc543af2c622caf79102ae2ce0edd"
+SCRIPT_HASH = "8fa3b97c988521e3143ff377e0efd0cf0e4a02087db669081b0fa33571d6db28"
 
 
 def program(scope):
@@ -32,7 +32,7 @@ def local_address(line,scope):
 
 
 def checked(exit_status,result):
-    expected = dict(contacts=3,overlap=True,attendance=False,grants=0,qualification_seconds=0)
+    expected = {"contacts": 3,"overlap": True,"attendance": False,"grants": 0,"qualification_seconds": 0}
     require(exit_status==0 and type(result) is dict and set(result)==set(expected))
     require(all(type(result[key]) is type(value) and result[key]==value for key,value in expected.items()))
     return True

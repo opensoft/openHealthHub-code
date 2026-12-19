@@ -16,18 +16,18 @@ class Decisions(unittest.TestCase):
         self.evidence = {}
         for gate in self.api.REQUIRED:
             reviewer = self.independent if gate == "security" else self.primary
-            self.evidence[gate] = dict(scope=self.scope, outcome="passed", reviewer=reviewer,
-                                       proof=fresh(), skipped=0, findings=0, threads=0, gaps=0)
-        self.providers = {name: dict(scope=self.scope, provider=name, outcome="passed", proof=fresh(),
-                                     findings=0, required=False) for name in self.api.PROVIDERS}
+            self.evidence[gate] = {"scope": self.scope, "outcome": "passed", "reviewer": reviewer,
+                                       "proof": fresh(), "skipped": 0, "findings": 0, "threads": 0, "gaps": 0}
+        self.providers = {name: {"scope": self.scope, "provider": name, "outcome": "passed", "proof": fresh(),
+                                     "findings": 0, "required": False} for name in self.api.PROVIDERS}
 
     def report(self, site=None):
         return self.api.report(self.candidate, self.evidence, self.providers, site or {})
 
     def accepted(self, site):
         if hasattr(self.api, "acceptance_scope"):
-            site["acceptance"] = dict(scope=self.api.acceptance_scope(self.scope, site),
-                                      proof=fresh())
+            site["acceptance"] = {"scope": self.api.acceptance_scope(self.scope, site),
+                                      "proof": fresh()}
 
     def test_simulation_never_substitutes_for_endurance(self):
         self.assertTrue({"timing_trial", "simulation", "automated_response", "turnover",
@@ -52,24 +52,24 @@ class Decisions(unittest.TestCase):
 
     def test_equivalence_requires_known_primary(self):
         self.evidence.pop("review")
-        self.providers["SonarCloud"].update(outcome="cancelled", alternative=dict(
-            scope=self.scope, provider="SonarCloud", reviewer=self.independent,
-            diagnostic=fresh(), retry=fresh(), coverage=fresh(), decision=fresh(),
-            outcome="equivalent", gaps=0, findings=0))
+        self.providers["SonarCloud"].update(outcome="cancelled", alternative={
+            "scope": self.scope, "provider": "SonarCloud", "reviewer": self.independent,
+            "diagnostic": fresh(), "retry": fresh(), "coverage": fresh(), "decision": fresh(),
+            "outcome": "equivalent", "gaps": 0, "findings": 0})
         self.assertFalse(self.report()["hosted"])
 
     def test_site_acceptance_precedes_installation_and_attendance_precedes_activation(self):
-        site = {k: dict(scope=self.scope, proof=fresh())
+        site = {k: {"scope": self.scope, "proof": fresh()}
                 for k in (*self.api.SITE, *self.api.ROUTE) if k != "installation"}
         self.accepted(site)
         self.assertTrue(self.report(site).get("site_acceptance"))
         self.assertFalse(self.report(site)["installation_evidence"])
-        site["installation"] = dict(scope=self.api.site_scope(self.scope, site), proof=fresh())
+        site["installation"] = {"scope": self.api.site_scope(self.scope, site), "proof": fresh()}
         site.pop("attendance", None)
         site["activation"]["scope"] = self.api.route_scope(self.scope, site)
         self.assertTrue(self.report(site)["installation_evidence"])
         self.assertFalse(self.report(site)["activation_evidence"])
-        site["attendance"] = dict(scope=self.scope, proof=fresh())
+        site["attendance"] = {"scope": self.scope, "proof": fresh()}
         self.assertFalse(self.report(site)["activation_evidence"])
         site["activation"]["scope"] = self.api.route_scope(self.scope, site)
         self.assertTrue(self.report(site)["activation_evidence"])
@@ -90,7 +90,7 @@ class Decisions(unittest.TestCase):
         self.assertFalse(self.report()["hosted"])
 
     def test_decisions_bound_to_actual_target_and_other_proofs(self):
-        site = {key: dict(scope=self.scope, proof=fresh())
+        site = {key: {"scope": self.scope, "proof": fresh()}
                 for key in (*self.api.SITE, *self.api.ROUTE)}
         self.accepted(site)
         self.assertTrue(hasattr(self.api, "site_scope"))
@@ -98,13 +98,13 @@ class Decisions(unittest.TestCase):
         site["activation"]["scope"] = self.api.route_scope(self.scope, site)
         self.assertTrue(self.report(site)["activation_evidence"])
         for key in ("region", "target", "parties"):
-            modified = site | {key: dict(scope=self.scope, proof=fresh())}
+            modified = site | {key: {"scope": self.scope, "proof": fresh()}}
             result = self.report(modified)
             self.assertTrue(result["qualified"])
             self.assertFalse(result["installation_evidence"] or result["activation_evidence"])
-        alt = dict(scope=self.scope, provider="SonarCloud", reviewer=self.independent,
-                   diagnostic=fresh(), retry=fresh(), coverage=fresh(), decision=fresh(),
-                   outcome="equivalent", gaps=0, findings=0)
+        alt = {"scope": self.scope, "provider": "SonarCloud", "reviewer": self.independent,
+                   "diagnostic": fresh(), "retry": fresh(), "coverage": fresh(), "decision": fresh(),
+                   "outcome": "equivalent", "gaps": 0, "findings": 0}
         self.providers["SonarCloud"].update(outcome="cancelled", alternative=alt)
         site["installation"]["proof"] = alt["decision"]
         self.assertFalse(self.report(site)["installation_evidence"])
@@ -154,9 +154,9 @@ class Decisions(unittest.TestCase):
         row = self.providers["SonarCloud"]
         row["outcome"] = "cancelled"
         self.assertFalse(self.report()["hosted"])
-        details = dict(scope=self.scope, provider="SonarCloud", reviewer=self.independent,
-                       diagnostic=fresh(), retry=fresh(), coverage=fresh(), decision=fresh(),
-                       outcome="equivalent", gaps=0, findings=0)
+        details = {"scope": self.scope, "provider": "SonarCloud", "reviewer": self.independent,
+                       "diagnostic": fresh(), "retry": fresh(), "coverage": fresh(), "decision": fresh(),
+                       "outcome": "equivalent", "gaps": 0, "findings": 0}
         row["alternative"] = details
         result = self.report()
         self.assertTrue(result["hosted"])
@@ -187,15 +187,15 @@ class Decisions(unittest.TestCase):
         self.assertTrue(result["site_gaps"])
         self.assertFalse(result["installation_evidence"])
         self.assertFalse(result["activation_evidence"])
-        site = {key: dict(scope=self.scope, proof=fresh()) for key in self.api.SITE}
+        site = {key: {"scope": self.scope, "proof": fresh()} for key in self.api.SITE}
         self.accepted(site)
         site["installation"]["scope"] = self.api.site_scope(self.scope, site)
         self.assertTrue(self.report(site)["installation_evidence"])
         self.assertFalse(self.report(site)["activation_evidence"])
-        site.update({key: dict(scope=self.scope, proof=fresh()) for key in self.api.ROUTE})
+        site.update({key: {"scope": self.scope, "proof": fresh()} for key in self.api.ROUTE})
         site["activation"]["scope"] = self.api.route_scope(self.scope, site)
         self.assertTrue(self.report(site)["activation_evidence"])
-        held = self.report(site | {"private-marker": dict(proof=fresh(), scope=self.scope)})
+        held = self.report(site | {"private-marker": {"proof": fresh(), "scope": self.scope}})
         self.assertTrue(held["qualified"])
         self.assertIn("unknown_site_input", held["site_gaps"])
         self.assertNotIn("private-marker", str(held))

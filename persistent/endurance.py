@@ -141,11 +141,11 @@ class Watch:
                 self.day.check(type(row) is dict and row.keys() == METRICS | {"fenced", "removed"})
                 self.day.check(all(number(row[key]) for key in METRICS))
                 self.day.check(row["removed"] is row["fenced"] is True)
-            body = seal.encode(dict(scope=self.scope, start=self.day.origin, role=operator,
-                                    operation=operation, window=slot, attended=slot == self.attended,
-                                    sample=self.day.pulses, interval=self.day.intervals,
-                                    deadline=self.day.origin+(slot+1)*WINDOW, row=row,
-                                    challenge=secrets.token_hex(32)))
+            body = seal.encode({"scope": self.scope, "start": self.day.origin, "role": operator,
+                                    "operation": operation, "window": slot, "attended": slot == self.attended,
+                                    "sample": self.day.pulses, "interval": self.day.intervals,
+                                    "deadline": self.day.origin+(slot+1)*WINDOW, "row": row,
+                                    "challenge": secrets.token_hex(32)})
             for role in (*self.authorities, operator):
                 message = b"openHealthHub/persistent/window/v1\0" + role.encode() + b"\0" + body
                 signed(self.keys[role], provers[role](message), message)

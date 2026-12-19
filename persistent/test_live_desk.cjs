@@ -41,7 +41,11 @@ assert.throws(()=>checkLive(tMsg,"operator",exp,1200))
 const markup=livePage("nonce")
 assert(markup.includes("navigator.locks") && markup.includes("visibilitychange"))
 assert(!/localStorage|sessionStorage|document.cookie|eval\(/.test(markup))
-new Function(markup.split('<script nonce="nonce">')[1].split("</script>")[0])
+const scriptSource=markup.split('<script nonce="nonce">')[1].split("</script>")[0]
+const syntax=require("node:child_process").spawnSync(process.execPath, ["--check"], {
+  input:scriptSource, encoding:"utf8", timeout:5000, windowsHide:true
+})
+assert.equal(syntax.status, 0, "Embedded desk script must parse")
 console.log("Passed loopback, manual actions, role proof, shift bounds, page controls and script parsing")
 assert.equal(typeof openDelay,"function","Two host clocks must agree before presenting an opening")
 assert.equal(openDelay("open",1000,975),25)

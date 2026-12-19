@@ -48,14 +48,14 @@ def observe(peer, writer, image):
     for n, service in ((0, "chart"), (1, "practice"), (4, "direct-chart"), (5, "direct-practice")):
         row = rows[n]
         sites.require(names[n].endswith(f"-{n//2}-"+row["role"]))
-        records[service] = dict(identity=token("identity", [keys[n], row["site"]]),
-                                store=token("store",row["ledger"]),
-                                namespace=token("namespace",row["mount"]),
-                                trust=token("trust",row[row["role"]+"_signer"]))
-    records["hub"] = dict(identity=token("identity", keys[-1]),
-                          store=token("store", [keys[-1], found[-1]["HostConfig"]["Tmpfs"]]),
-                          namespace=token("namespace", found[-1]["State"]["Pid"]),
-                          trust=token("trust",peer.signer.public.hex()))
+        records[service] = {"identity": token("identity", [keys[n], row["site"]]),
+                                "store": token("store",row["ledger"]),
+                                "namespace": token("namespace",row["mount"]),
+                                "trust": token("trust",row[row["role"]+"_signer"])}
+    records["hub"] = {"identity": token("identity", keys[-1]),
+                          "store": token("store", [keys[-1], found[-1]["HostConfig"]["Tmpfs"]]),
+                          "namespace": token("namespace", found[-1]["State"]["Pid"]),
+                          "trust": token("trust",peer.signer.public.hex())}
     if hasattr(peer, "roles"):
         for service, role in (("witness","approver"),("pause","fence"),("observer","observer")):
             records[service] = peer.roles[role].resources()

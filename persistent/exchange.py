@@ -53,10 +53,10 @@ def controls():
 
 
 def enrollment_message(scope, binding, decision, target):
-    return ENROLL + canonical(dict(
-        scope=scope, binding=binding, decision=decision.hex(), target=target,
-        writer=sha256(WRITER.read_bytes()).hexdigest(),
-        controller=sha256(Path(__file__).read_bytes()).hexdigest()))
+    return ENROLL + canonical({
+        "scope": scope, "binding": binding, "decision": decision.hex(), "target": target,
+        "writer": sha256(WRITER.read_bytes()).hexdigest(),
+        "controller": sha256(Path(__file__).read_bytes()).hexdigest()})
 
 
 def verify_enrollment(enrollment, authority, binding, decision, installer):
@@ -160,10 +160,10 @@ class Session:
         self.worker = signers["worker"]
         self.process = None
         self.state = None
-        self.boot = canonical(dict(
-            binding=binding, scope=authority.scope, secret=list(secrets.token_bytes(32)),
-            roots={role: signers[role].public[12:].hex() for role in (*self.votes, "fence")}
-            | {"decision": decision[12:].hex()}))
+        self.boot = canonical({
+            "binding": binding, "scope": authority.scope, "secret": list(secrets.token_bytes(32)),
+            "roots": {role: signers[role].public[12:].hex() for role in (*self.votes, "fence")}
+            | {"decision": decision[12:].hex()}})
 
     def _terminate(self):
         # Do not wait on the RPC lock or ask an unresponsive writer to stop.
@@ -338,8 +338,8 @@ def deliver(session, job, peer):
     # accept the signed answer and both committed histories must agree.
     require(peer("finish") is True)
     proof = peer("committed")
-    expected = dict(route_id=event["route_id"], recipient_id=event["destination_id"],
-                    delivery_id=delivery, event_sha256=digest(event), action=action, status="accepted")
+    expected = {"route_id": event["route_id"], "recipient_id": event["destination_id"],
+                    "delivery_id": delivery, "event_sha256": digest(event), "action": action, "status": "accepted"}
     require(type(proof) is dict and proof == expected and peer("current") is True)
     require(session.send("settle", proof=proof, token=lease["token"])["ok"])
     return True
@@ -355,10 +355,10 @@ def review(session, job, peer):
     try:
         require(query["encounter_ref"] == event["encounter_ref"])
         require(all(event[k] == v for k, v in seal.CONTRACTS.items()))
-        request = dict(delivery=event["delivery_id"], nonce=nonce, consent=True, finality=True,
-                       revision=job["sequence"], source=event["source_id"], link=event["link_id"],
-                       lineage=digest(event), mapping=event["mapping_pin"], facts="2.0",
-                       relationship="1.0", purpose=event["purpose"])
+        request = {"delivery": event["delivery_id"], "nonce": nonce, "consent": True, "finality": True,
+                       "revision": job["sequence"], "source": event["source_id"], "link": event["link_id"],
+                       "lineage": digest(event), "mapping": event["mapping_pin"], "facts": "2.0",
+                       "relationship": "1.0", "purpose": event["purpose"]}
         require(session.send("read", **request)["ok"])
         require(peer("read", event=event, nonce=nonce) is True)
         require(peer("current") is True and peer("final", event=event, nonce=nonce) is True)

@@ -29,9 +29,9 @@ def binding(plan, coordinator, heads):
     require(plan.attended == 0 and valid_key(coordinator))
     require(len(heads) == 3 and all(re.fullmatch("[0-9a-f]{40}", h) for h in heads))
     require(all(coordinator not in group.values() for group in plan.keys))
-    return dict(scope=plan.scope, start=plan.start, heads=list(heads), coordinator=coordinator.hex(),
-                roster=q.roster_hash(plan), purpose="015-isolated-synthetic-only",
-                windows=[{r: k.hex() for r, k in row.items()} for row in plan.keys])
+    return {"scope": plan.scope, "start": plan.start, "heads": list(heads), "coordinator": coordinator.hex(),
+                "roster": q.roster_hash(plan), "purpose": "015-isolated-synthetic-only",
+                "windows": [{r: k.hex() for r, k in row.items()} for row in plan.keys]}
 
 
 def enrol(data, role):
@@ -54,9 +54,9 @@ def packet(plan, slot, body):
     data = json.loads(body)
     require(body == canonical(data) and token(data["nonce"]))
     request = data["request"]
-    require(body == canonical(dict(scope=plan.scope, start=plan.start, end=plan.end(slot),
-                                   roster=q.roster_hash(plan), attended=slot == 0,
-                                   nonce=data["nonce"], request=request)))
+    require(body == canonical({"scope": plan.scope, "start": plan.start, "end": plan.end(slot),
+                                   "roster": q.roster_hash(plan), "attended": slot == 0,
+                                   "nonce": data["nonce"], "request": request}))
     require(number(request["slot"]) and request["slot"] == slot)
     return request
 
@@ -65,7 +65,7 @@ def closure(plan, slot, body, signatures):
     require(slot in (1, 2))
     previous = slot-1
     request = packet(plan, previous, body)
-    expected = dict(slot=previous, operation="close", tick=slot*TICKS, interval=slot*SETS, row=None)
+    expected = {"slot": previous, "operation": "close", "tick": slot*TICKS, "interval": slot*SETS, "row": None}
     require(canonical(request) == canonical(expected))
     require(signatures.keys() == plan.keys[previous].keys())
     for role, key in plan.keys[previous].items():
@@ -138,7 +138,7 @@ class Policy:
         op = req["operation"]
         if op == "incident":
             require(self.open and self.role in {"operator", "backup"})
-            require(req == dict(operation=op, cause="stall", recipient=self.role, slot=self.slot))
+            require(req == {"operation": op, "cause": "stall", "recipient": self.role, "slot": self.slot})
             return op
         require(req.keys() == {"operation", "slot", "tick", "interval", "row"})
         tick, count, row = req["tick"], req["interval"], req["row"]
@@ -219,7 +219,7 @@ def holder(channel, slot, role):
 
 class Fleet:
     def __init__(self):
-        self.children, self.keys, self.streams = [], [], [dict() for _ in range(3)]
+        self.children, self.keys, self.streams = [], [], [{} for _ in range(3)]
 
     def __enter__(self):
         try:

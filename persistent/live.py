@@ -24,7 +24,7 @@ from persistent.profile_contact import NODE, NODE_HASH
 from persistent.qualification import require
 
 DESK = Path(__file__).with_name("live_desk.cjs")
-DIGEST = "370caf5b979e4e48cd35c66e8c2d84ed69f798926b6ba1038e590d9a1f72c148"
+DIGEST = "335514fecedd00f14dd7fdbb3ebcd9e625b3b25526823a4fb2e4cd75447dd737"
 
 
 def program(scope, heads):
@@ -32,7 +32,7 @@ def program(scope, heads):
     require(sha256(NODE.read_bytes()).hexdigest() == NODE_HASH)
     source = DESK.read_bytes()
     require(sha256(source).hexdigest() == DIGEST)
-    config = dict(scope=scope, heads=heads, limit=q.utc_ms()+900000)
+    config = {"scope": scope, "heads": heads, "limit": q.utc_ms()+900000}
     return source.decode()+"\nliveDesk("+canonical(config).decode()+")\n"
 
 
@@ -107,6 +107,20 @@ class Relay:
         signed(self.schedule.keys[0][role], signature, msg)
         require(self.sockets[role].send(signature) == 64)
 
+    def dispatch_one(self, source, roles):
+        if source is self.child.stdout:
+            row = frame(source)
+            if "hold" in row:
+                print("Bridge held", reason(row), flush=True)
+                raise ValueError("closed")
+            self.reply(row)
+        else:
+            role = roles[source]
+            msg = source.recv(4096)
+            require(msg and role not in self.pending)
+            self.pending[role] = msg
+            self.send(role=role, msg=msg.decode("ascii"))
+
     def dispatch(self):
         try:
             roles = {s: r for r, s in self.sockets.items()}
@@ -115,25 +129,17 @@ class Relay:
                 for source in ready:
                     if self.done.is_set():
                         return
-                    if source is self.child.stdout:
-                        row = frame(source)
-                        if "hold" in row:
-                            print("Bridge held", reason(row), flush=True)
-                            raise ValueError("closed")
-                        self.reply(row)
-                    else:
-                        role = roles[source]
-                        msg = source.recv(4096)
-                        require(msg and role not in self.pending)
-                        self.pending[role] = msg
-                        self.send(role=role, msg=msg.decode("ascii"))
+                    self.dispatch_one(source, roles)
         except Exception:
             if not self.done.is_set():
                 print("Live role channel lost. Hold.", flush=True)
                 self.interlock.trip()
         finally:
-            for pipe in self.sockets.values():
-                pipe.close()
+            self.close_channels()
+
+    def close_channels(self):
+        for pipe in self.sockets.values():
+            pipe.close()
 
     def retire(self):
         require(not self.pending and not self.interlock.lost.is_set())

@@ -66,8 +66,8 @@ class Contact:
 
     def message(self, role):
         require(self.pending() == role)
-        return DOMAIN+canonical(dict(role=role, purpose="contact", slot=0, nonce=self.nonce,
-                                     scope=self.scope, keys={k:fingerprint(v) for k,v in self.keys.items()}))
+        return DOMAIN+canonical({"role": role, "purpose": "contact", "slot": 0, "nonce": self.nonce,
+                                     "scope": self.scope, "keys": {k:fingerprint(v) for k,v in self.keys.items()}})
 
     def confirm(self, role, proof):
         try:
@@ -81,7 +81,7 @@ class Contact:
 
     def summary(self):
         require(not self.held and self.cursor == len(ROLES) and elapsed() < self.deadline)
-        return dict(contacts=self.cursor, grants=0, attendance=False, qualification_seconds=0)
+        return {"contacts": self.cursor, "grants": 0, "attendance": False, "qualification_seconds": 0}
 
 
 def check_channels(schedule, streams):
@@ -91,7 +91,7 @@ def check_channels(schedule, streams):
     link = Roster(schedule, streams)
     try:
         require(link.ready() and link.slot == 0)
-        return dict(ready=22, grants=0, attendance=False, qualification_seconds=0)
+        return {"ready": 22, "grants": 0, "attendance": False, "qualification_seconds": 0}
     finally:
         link.close()
 

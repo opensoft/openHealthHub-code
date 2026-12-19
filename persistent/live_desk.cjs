@@ -3,7 +3,9 @@ const httpLive = require("node:http")
 const cryptoLive = require("node:crypto")
 
 function allowLive(req, origin) {
-  if (req.socket.remoteAddress!=="127.0.0.1" || "http://"+req.headers.host!==origin) return false
+  const local = new URL(origin)
+  if (req.socket.remoteAddress!=="127.0.0.1" || local.hostname!=="127.0.0.1" ||
+      local.protocol!=="http:" || local.origin!==origin || req.headers.host!==local.host) return false
   if (req.method==="GET") return ["/","/feed"].includes(req.url) &&
     (!req.headers.origin || req.headers.origin===origin)
   return req.method==="POST" && ["/reply","/stop"].includes(req.url) &&
@@ -25,7 +27,7 @@ function witnessAction(event, visible) {
 
 function openDelay(op, start, now) {
   if (now>=start || op==="readiness") return 0
-  if (op!=="open" || start-now>250) throw Error()
+  if (op!=="open" || start-now>250) throw new Error("Opening outside clock tolerance")
   return start-now
 }
 function holdReason(value) {
@@ -35,16 +37,20 @@ function holdReason(value) {
 
 function checkLive(message, role, plan, now) {
   const prefix="openHealthHub/persistent/day/v1\0"+role+"\0"
-  if (!["presence","operator"].includes(role) || !message.startsWith(prefix)) throw Error()
+  if (!["presence","operator"].includes(role) || !message.startsWith(prefix)) throw new Error("Wrong role or message domain")
   const data=JSON.parse(message.slice(prefix.length)), req=data.request, op=req.operation
   if (data.start!==plan.start || data.scope!==plan.scope || data.roster!==plan.roster ||
       data.end!==plan.start+28800000 || data.attended!==true || req.slot!==0 ||
-      !/^[a-f0-9]{64}$/.test(data.nonce)) throw Error()
+      !/^[a-f0-9]{64}$/.test(data.nonce)) throw new Error("Invalid plan binding")
   if (op==="readiness" && now<plan.start) return op
   if (op==="close" && now>=data.end-1000 && now<data.end+5000) return op
-  if (now<plan.start || now>=data.end || !["pulse","measure","open","incident"].includes(op)) throw Error()
-  if (op==="incident" && role!=="operator") throw Error()
+  if (now<plan.start || now>=data.end || !["pulse","measure","open","incident"].includes(op)) throw new Error("Operation outside active window")
+  if (op==="incident" && role!=="operator") throw new Error("Incident requires operator")
   return op
+}
+
+function requireLive(ok) {
+  if (!ok) throw new Error("Live request held")
 }
 
 function liveDesk(config) {
@@ -64,7 +70,6 @@ function liveDesk(config) {
     server.close()
     setTimeout(()=>process.exit(ok?0:1),150)
   }
-  function requireLive(ok){if(!ok)throw Error()}
   function reply({role,key,signature}) {
     requireLive(!closed && roles.includes(role))
     if(!plan) {
@@ -214,22 +219,22 @@ async function sign(role,msg) {
   const pair=keys.get(role)
   const key=hex(await crypto.subtle.exportKey("spki",pair.publicKey))
   const signature=hex(await crypto.subtle.sign("Ed25519",pair.privateKey,bytes(msg)))
-  if(!running)throw Error()
+  if(!running)throw new Error("Desk stopped")
   const resp=await fetch("/reply",{method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({role,key,signature})})
-  if(!resp.ok)throw Error()
+  if(!resp.ok)throw new Error("Request failed")
 }
 async function join(role) {
   used=true;el("stop").hidden=false
   const pair=await crypto.subtle.generateKey("Ed25519",false,["sign","verify"])
-  if(pair.privateKey.extractable)throw Error()
+  if(pair.privateKey.extractable)throw new Error("Nonexportable key required")
   keys.set(role,pair)
   say("Enrolling · wait for the roster, then confirm the times below.")
   await sign(role,"015-register\\0"+config.scope+"\\0"+role)
   if(role==="coordinator")action("Enroll separate witness control",()=>join("presence"))
 }
 function review({plan:p,messages}) {
-  if(p.scope!==config.scope||p.start<=Date.now()||JSON.stringify(p.heads)!==JSON.stringify(config.heads))throw Error()
+  if(p.scope!==config.scope||p.start<=Date.now()||JSON.stringify(p.heads)!==JSON.stringify(config.heads))throw new Error("Plan changed")
   plan=p
   const local=t=>new Date(t).toLocaleString("en-US",{timeZone:"America/Los_Angeles",timeZoneName:"short"})
   const utc=t=>new Date(t).toISOString()
@@ -239,9 +244,9 @@ function review({plan:p,messages}) {
   el("help").textContent="Confirm only if the installation, public keys, independent controls and all three scheduled shifts are correct. No later shift opens in advance."
   function agree(role,label,next) {
     const expected="openHealthHub/persistent/staffing/v1\\0"+role+"\\0"+JSON.stringify(p)
-    if(messages[role]!==expected)throw Error()
+    if(messages[role]!==expected)throw new Error("Unexpected proof request")
     action(label,async()=>{
-      if(Date.now()>=p.start)throw Error()
+      if(Date.now()>=p.start)throw new Error("Opening expired")
       say("Signed. Keep this profile open.")
       await sign(role,expected)
       if(next)next()
@@ -268,7 +273,7 @@ function setup(configIn){
   config=configIn
   el("title").textContent="First shift · "+config.scope.slice(0,12)
   el("detail").textContent=JSON.stringify(config,null,2)
-  if(!window.isSecureContext || !navigator.locks || !crypto.subtle)throw Error()
+  if(!window.isSecureContext || !navigator.locks || !crypto.subtle)throw new Error("Browser requirements unavailable")
   navigator.locks.request("ohh-015-live",{ifAvailable:true},async lock=>{
     if(!lock)return end("This profile is already in use.",false)
     say("Enroll only your own role in your independently locked profile.")
@@ -295,7 +300,7 @@ feed.onmessage=async e=>{
     const op=checkLive(d.msg,d.role,plan,Date.now())
     if(d.role==="presence" && op!=="readiness"){
       if(!visible())return hiddenPage()
-      if(!ready || witness)throw Error()
+      if(!ready || witness)throw new Error("Witness unavailable")
       el("countdown").textContent=""
       started=true;witness=d.msg
       say("Witness required · "+op+" · "+new Date().toLocaleTimeString())

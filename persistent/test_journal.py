@@ -55,8 +55,9 @@ class Observer(unittest.TestCase):
     def test_dual_failure_preserves_original_and_trips_stop(self):
         guard = Mock()
         guard.trip.side_effect = TimeoutError
+        reason = ValueError("interval-expired")
         with self.assertRaises(ExceptionGroup) as caught:
-            self.r.abort(guard,ValueError("interval-expired"))
+            self.r.abort(guard,reason)
         guard.trip.assert_called_once()
         self.assertEqual([type(e) for e in caught.exception.exceptions],[ValueError,TimeoutError])
 
@@ -68,8 +69,9 @@ class Observer(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.r.distinct(seen,rows)
         rows[2]["key"] = rows[0]["mapping_key"]
+        empty = set()
         with self.assertRaises(ValueError):
-            self.r.distinct(set(),rows)
+            self.r.distinct(empty,rows)
 
 
 if __name__ == "__main__":

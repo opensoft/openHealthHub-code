@@ -56,7 +56,7 @@ class Qualification(unittest.TestCase):
         peer.test = "test_native_explicit_retry"
         peer.sites = [object()]
         peer.interrupted = "original"
-        peer.job = dict(event=dict(message_id="message"))
+        peer.job = {"event": {"message_id": "message"}}
         peer.retrying = False
         peer.current = peer.absent = lambda: True
         peer.relay = Mock()
@@ -78,9 +78,9 @@ class Qualification(unittest.TestCase):
         from persistent.exchange import now
         for expires in (None, now()-1, now()+5000):
             peer = object.__new__(self.api["Peers"])
-            peer.query = dict(request_id="nonce")
-            event = dict(delivery_id="a")
-            peer.job = dict(event=event)
+            peer.query = {"request_id": "nonce"}
+            event = {"delivery_id": "a"}
+            peer.job = {"event": event}
             peer.packet = None
             peer.current = lambda: True
             peer.relay = Mock()
@@ -99,10 +99,10 @@ class Qualification(unittest.TestCase):
         from persistent.exchange import now
         for retrying in (True, False):
             peer = object.__new__(self.api["Peers"])
-            event = dict(delivery_id="a", message_id="b")
+            event = {"delivery_id": "a", "message_id": "b"}
             peer.test = "test_native_explicit_retry"
             peer.sites = [None, None]
-            peer.job = dict(event=event)
+            peer.job = {"event": event}
             peer.attempted = peer.retrying = retrying
             peer.lease_vote = None
             peer.retry_due = now()+2000
@@ -111,7 +111,7 @@ class Qualification(unittest.TestCase):
             peer.relay.handle.return_value = True
             peer.relay.frames = {}
             if retrying:
-                self.assertFalse(peer.permitted(dict(op="lease", delivery="a")))
+                self.assertFalse(peer.permitted({"op": "lease", "delivery": "a"}))
             with self.assertRaises(ValueError):
                 peer.prepare(event)
             self.assertFalse(peer.relay.method_calls)
@@ -143,13 +143,14 @@ class Qualification(unittest.TestCase):
         peer.relay = Mock()
         from persistent.exchange import ACCEPTED
         for op in ("read", "lease"):
-            payload = canonical(dict(command=dict(op=op, delivery="a", nonce="n"),
-                                     expires=now()+1000)).decode()
+            payload = canonical({"command": {"op": op, "delivery": "a", "nonce": "n"},
+                                     "expires": now()+1000}).decode()
             peer.pending = payload
             until = now()-1
             proof = signer.sign(ACCEPTED + until.to_bytes(8, "big") + payload.encode())
+            hex_proof = proof.hex()
             with self.assertRaises(ValueError):
-                peer.accepted(proof.hex(), until=until)
+                peer.accepted(hex_proof, until=until)
         self.assertIsNone(peer.read_vote)
         self.assertIsNone(peer.lease_vote)
         self.assertFalse(peer.relay.method_calls)
@@ -214,7 +215,7 @@ class Qualification(unittest.TestCase):
     def test_day_rehearsal_cannot_infer_fence_or_accept_partial_measures(self):
         self.assertIn("rehearse", self.api)
         check = self.api["interval_row"]
-        counts = dict(commits=1, receipts=1, reads=1, direct=1, backlog=0, refused=1)
+        counts = {"commits": 1, "receipts": 1, "reads": 1, "direct": 1, "backlog": 0, "refused": 1}
         from persistent.endurance import METRICS
         row = check(counts, 50000, 1024, True, True)
         self.assertEqual(set(row), METRICS | {"fenced", "removed"})
@@ -279,7 +280,7 @@ class Qualification(unittest.TestCase):
         self.assertIn("observe_round", self.api)
         verify = self.api["observe_round"]
         challenge = "b"*64
-        check = dict(checkpoint="a"*64, paused=True, fenced=True, generation=2)
+        check = {"checkpoint": "a"*64, "paused": True, "fenced": True, "generation": 2}
         for change in ({"paused": False}, {"generation": True}, {"checkpoint": "c"*64}):
             with self.assertRaises(ValueError):
                 verify(check, check | change, challenge, "d"*64)
@@ -303,10 +304,11 @@ class Qualification(unittest.TestCase):
         peer.current = lambda: False
         peer.point = None
         for role, action in (("operator", "pause"), ("fence", "fence"), ("source", "start")):
-            request = Session.domain + canonical(dict(expires=now()+1000, command={"op": action}))
+            request = Session.domain + canonical({"expires": now()+1000, "command": {"op": action}})
             if role == "source":
+                packet = request.hex()
                 with self.assertRaises(ValueError):
-                    peer.sign_role(role, request.hex())
+                    peer.sign_role(role, packet)
             else:
                 proof = peer.sign_role(role, request.hex())
                 self.assertEqual(len(bytes.fromhex(proof)), 64)
@@ -326,8 +328,9 @@ class Qualification(unittest.TestCase):
             ability.fence(lambda msg: bytes.fromhex(peer.sign_role("fence", msg.hex())))
         request(peer.scope)
         self.assertEqual(seen, [1])
+        other = fresh()
         with self.assertRaises(ValueError):
-            request(fresh())
+            request(other)
         self.assertEqual(seen, [1])
 
     def test_ready_peer_does_not_approve_its_own_return(self):
@@ -346,18 +349,21 @@ class Qualification(unittest.TestCase):
         kind = self.api["Handover"]
         stack = self.enterContext(ExitStack())
         signer, other = Signer(stack), Signer(stack)
-        row = dict(scope=fresh(), checkpoint=fresh(), worker=fresh(),
-                   generation=2, path="persistent", origin=fresh())
+        row = {"scope": fresh(), "checkpoint": fresh(), "worker": fresh(),
+                   "generation": 2, "path": "persistent", "origin": fresh()}
         for change in ({"generation": 3}, {"path": "direct"}, {"checkpoint": fresh()},
                        {"worker": fresh()}, {"scope": fresh()}, {"origin": fresh()}):
             grant = kind(signer.public, row, now()+9000)
             proof = signer.sign(grant.request)
             with self.assertRaises(ValueError):
                 grant.consume(row | change, proof)
-        for key, delta in ((other, 8000), (signer, -1)):
-            with self.assertRaises(ValueError):
-                grant = kind(signer.public, row, now()+delta)
-                grant.consume(row, key.sign(grant.request))
+        grant = kind(signer.public, row, now()+8000)
+        wrong_signature = other.sign(grant.request)
+        with self.assertRaises(ValueError):
+            grant.consume(row, wrong_signature)
+        expired = now()-1
+        with self.assertRaises(ValueError):
+            kind(signer.public, row, expired)
         grant = kind(signer.public, row, now()+9000)
         proof = signer.sign(grant.request)
         self.assertTrue(grant.consume(row, proof))
@@ -376,8 +382,8 @@ class Qualification(unittest.TestCase):
         verify = self.api["verify_fence"]
         def entry(op, key=signer, generation=1, age=1500, challenge=None):
             until = now()+age
-            msg = canonical(dict(command=dict(op=op), challenge=challenge or fresh(),
-                                 generation=generation, expires=until, checkpoint=fresh()))
+            msg = canonical({"command": {"op": op}, "challenge": challenge or fresh(),
+                                 "generation": generation, "expires": until, "checkpoint": fresh()})
             proof = key.sign(ACCEPTED+until.to_bytes(8, "big")+msg)
             return [msg.decode(), proof.hex(), until]
         ch = fresh()
@@ -501,9 +507,12 @@ class Qualification(unittest.TestCase):
         guard.halt.side_effect = lambda: calls.append("halt")
         with patch.object(measurement, "ThreadPoolExecutor") as pool:
             pool.return_value.__exit__.side_effect = lambda *args: calls.append("join")
-            with self.assertRaises(ValueError):
+            def fail_task():
                 with measurement.run_tasks(guard):
-                    raise ValueError()
+                    raise ValueError("task failed")
+
+            with self.assertRaisesRegex(ValueError, "^task failed$"):
+                fail_task()
         self.assertEqual(calls, ["halt", "join"])
         with self.assertRaises(ValueError):
             self.api["check_live"](lambda: False)
@@ -523,8 +532,8 @@ class Qualification(unittest.TestCase):
         signer = Signer(self.enterContext(ExitStack()))
         peer.attestor = signer.public
         until = now()+1500
-        payload = canonical(dict(command=cmd, checkpoint=peer.successor,
-                                 generation=2, expires=until))
+        payload = canonical({"command": cmd, "checkpoint": peer.successor,
+                                 "generation": 2, "expires": until})
         peer.pending = payload.decode()
         with self.assertRaises(ValueError):
             peer.accepted("00"*64, until)
@@ -533,8 +542,9 @@ class Qualification(unittest.TestCase):
         signed = signer.sign(ACCEPTED + until.to_bytes(8, "big") + payload)
         self.assertTrue(peer.accepted(signed.hex(), until))
         self.assertTrue(peer.returned)
+        hex_proof = signed.hex()
         with self.assertRaises(ValueError):
-            peer.accepted(signed.hex(), until)
+            peer.accepted(hex_proof, until)
 
     def test_no_resume_may_outlive_handover(self):
         from contextlib import ExitStack
@@ -546,18 +556,21 @@ class Qualification(unittest.TestCase):
         peer.roles = {"approver": Signer(self.enterContext(ExitStack()))}
         peer.successor = fresh()
         peer.grant = type("Grant", (), {"expires": now()+1000})()
-        request = dict(command={"op": "resume"}, checkpoint=peer.successor,
-                       generation=2, expires=now()+1800)
+        request = {"command": {"op": "resume"}, "checkpoint": peer.successor,
+                       "generation": 2, "expires": now()+1800}
+        packet = (Session.domain+canonical(request)).hex()
         with self.assertRaises(ValueError):
-            peer.sign_role("approver", (Session.domain+canonical(request)).hex())
+            peer.sign_role("approver", packet)
 
     def test_recovery_needs_live_process_signature_even_with_expected_storage(self):
         from persistent.synthetic import fresh
         self.assertIn("verify_status", self.api)
         verify = self.api["verify_status"]
         for evidence in (None, {"observation": "00"*64}):
+            scope = fresh()
+            worker = fresh()
             with self.assertRaises(ValueError):
-                verify(b"no-key", evidence, fresh(), fresh(), 1000, 2000)
+                verify(b"no-key", evidence, scope, worker, 1000, 2000)
 
     def test_each_installed_drill_required_once(self):
         check = self.api["check_cases"]

@@ -25,20 +25,23 @@ class Rotation(unittest.TestCase):
         self.assertEqual([i*self.chain.size//2 for i in range(12)], list(range(0,144,12)))
 
     def test_cannot_skip_or_overlap_sets(self):
+        peer = self.fresh()
         with self.assertRaises(ValueError):
-            self.chain.acquire(1, self.fresh())
+            self.chain.acquire(1, peer)
         self.chain.acquire(0, self.fresh())
         for n in (0, 1):
+            peer = self.fresh()
             with self.assertRaises(ValueError):
-                self.chain.acquire(n, self.fresh())
+                self.chain.acquire(n, peer)
 
     def test_armed_or_reused_peer_denied(self):
         for k,v in (("running",True),("waiting",True),("workers",["old"]),
                     ("pending","unresolved"),("tasks",[1]),("attestor",b"p")):
             p = self.fresh()
             setattr(p,k,v)
+            chain = self.r.Turnover(self.day)
             with self.assertRaises(ValueError):
-                self.r.Turnover(self.day).acquire(0,p)
+                chain.acquire(0,p)
 
     def eligible(self):
         from contextlib import ExitStack
@@ -65,8 +68,9 @@ class Rotation(unittest.TestCase):
             self.assertTrue(chain.reconciled)
             self.assertIs(chain.owner, peer)
             self.assertEqual(chain.next, 0)
+            peer = self.fresh()
             with self.assertRaises(ValueError):
-                chain.acquire(1, self.fresh())
+                chain.acquire(1, peer)
             chain.release(0, True)
             self.assertEqual(chain.next, 1)
             self.assertIsNone(chain.owner)
@@ -156,8 +160,8 @@ class Rotation(unittest.TestCase):
     def test_saturation_measured_from_actual_completions(self):
         self.assertTrue(hasattr(self.r,"measure_load"))
         plan = self.r.Schedule("trial")
-        rows = [dict(commits=[i*5+j*30 for i in range(6)],peak=200+j,
-                     refused=0,high=1) for j in range(2)]
+        rows = [{"commits": [i*5+j*30 for i in range(6)],"peak": 200+j,
+                     "refused": 0,"high": 1} for j in range(2)]
         totals = self.r.measure_load(rows,plan)
         self.assertEqual(totals["peak_commits_per_second"],1)
         self.assertEqual(totals["overlap_upper_bytes"],401)
@@ -200,12 +204,12 @@ class Rotation(unittest.TestCase):
         def complete(peer,state):
             c.rows.append(SimpleNamespace(**state))
         with patch.object(self.r.Control,"record",side_effect=complete):
-            c.record(peer,dict(fenced=False,identities=("a",)))
+            c.record(peer,{"fenced": False,"identities": ("a",)})
             self.assertFalse(c.series.opened[0].is_set())
-            c.record(peer,dict(fenced=True,identities=("b",)))
+            c.record(peer,{"fenced": True,"identities": ("b",)})
             self.assertTrue(c.series.opened[0].is_set())
             with self.assertRaises(ValueError):
-                c.record(peer,dict(fenced=False,identities=("a",)))
+                c.record(peer,{"fenced": False,"identities": ("a",)})
 
     def test_load_samples_must_include_terminal_peak_for_every_subject(self):
         from unittest.mock import patch

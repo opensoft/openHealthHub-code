@@ -144,8 +144,8 @@ class Holders:
         self.plan = Schedule(kind)
         rows = [{k:v.hex() for k, v in row.items()} for row in self.keys]
         self.origin = elapsed()+250
-        self.bound = dict(kind=kind, candidate=candidate, installation=installation,
-                          origin=self.origin, trust=digest(rows), run=secrets.token_hex(32))
+        self.bound = {"kind": kind, "candidate": candidate, "installation": installation,
+                          "origin": self.origin, "trust": digest(rows), "run": secrets.token_hex(32)}
         for pipes in self.pipes:
             for pipe in pipes.values():
                 pipe.sendall(canonical([self.bound, rows]))
@@ -175,10 +175,10 @@ class Holders:
             require(not self.failed and self.bound and slot == self.slot < 3)
             require(op == "open" or self.current(slot))
             end = self.origin+(slot+1)*self.plan.window
-            packet = dict(scope=self.bound, candidate=self.bound["candidate"], kind=self.plan.kind,
-                          installation=self.bound["installation"], nonce=secrets.token_hex(32),
-                          slot=slot, op=op, index=self.index, expires=end,
-                          generation=generation, outcome=outcome)
+            packet = {"scope": self.bound, "candidate": self.bound["candidate"], "kind": self.plan.kind,
+                          "installation": self.bound["installation"], "nonce": secrets.token_hex(32),
+                          "slot": slot, "op": op, "index": self.index, "expires": end,
+                          "generation": generation, "outcome": outcome}
             request = canonical([packet, self.receipt if op == "open" else None])
             pipes = self.pipes[slot]
             for pipe in pipes.values():

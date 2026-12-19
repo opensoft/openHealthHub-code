@@ -354,7 +354,7 @@ class Release:
         from persistent.custodians import Custodian
         guide = sha256(build_release.read(head, "persistent/operator.md")).hexdigest()
         self.raw = profile.inventory(head, controls())
-        bound = dict(profile=sha256(self.raw).hexdigest(), guide=guide)
+        bound = {"profile": sha256(self.raw).hexdigest(), "guide": guide}
         self.holder = Custodian(stack, "release", external=True, approval=bound)
         self.approval = profile.Approval(self.holder.public, bound["profile"], guide)
         self.signature = self.holder.sign(profile.DOMAIN+self.raw)
@@ -398,8 +398,8 @@ def installation_observation(public, target, observed):
             or not {"hub","chart","practice","direct-chart","direct-practice"} <= observed.keys()
             or not all(type(row) is dict and token(row.get("trust")) for row in observed.values())):
         raise ValueError("incomplete installation observation")
-    return dict(release_key_sha256=sha256(public).hexdigest(), target_sha256=target,
-                observer_sha256=digest(observed))
+    return {"release_key_sha256": sha256(public).hexdigest(), "target_sha256": target,
+                "observer_sha256": digest(observed)}
 
 
 def exercise(test, payload, head, peers=None, meter=None, name=None):
@@ -591,9 +591,9 @@ def day_inputs(source):
     profile_hash = control_scope(head)
     scope = installation_scope(*heads, payload, profile_hash)
     sites.require(revisions() == heads)
-    print("Frozen installation", json.dumps(dict(heads=heads, candidate=scope,
-          distribution=sha256(payload).hexdigest(), profile=profile_hash,
-          binary=sha256(binary).hexdigest()), sort_keys=True), flush=True)
+    print("Frozen installation", json.dumps({"heads": heads, "candidate": scope,
+          "distribution": sha256(payload).hexdigest(), "profile": profile_hash,
+          "binary": sha256(binary).hexdigest()}, sort_keys=True), flush=True)
     return heads, packages, payload, scope
 
 

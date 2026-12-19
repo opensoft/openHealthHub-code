@@ -224,7 +224,7 @@ def rehearse(task, guard):
             time.sleep(max(0, (origin+2*SLOT-elapsed())/1000))
             duration = elapsed()-origin
             sites.require(2*SLOT <= duration < 2*SLOT+PERIOD)
-            return dict(duration_ms=duration, samples=clock.samples, cohorts=rows,
-                        qualification_seconds=0)
+            return {"duration_ms": duration, "samples": clock.samples, "cohorts": rows,
+                        "qualification_seconds": 0}
         finally:
             clock.stop()

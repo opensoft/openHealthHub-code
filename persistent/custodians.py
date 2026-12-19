@@ -38,7 +38,7 @@ class Policy:
                     Credential.read(row, scope, role)
                 if self.rows is not None:
                     prior = self.rows["worker"]
-                    change = dict(generation=prior["generation"]+1, key=rows["worker"]["key"])
+                    change = {"generation": prior["generation"]+1, "key": rows["worker"]["key"]}
                     require(change["key"] not in {row["key"] for row in self.rows.values()})
                     require(rows == self.rows | {"worker": prior | change})
                 self.rows = rows
@@ -49,7 +49,7 @@ class Policy:
                 require(self.release is None)
                 payload = message[len(domain):]
                 digest = sha256(payload).hexdigest()
-                require(self.approval == dict(profile=digest, guide=json.loads(payload)["members"]["operator.md"]))
+                require(self.approval == {"profile": digest, "guide": json.loads(payload)["members"]["operator.md"]})
                 self.release = digest
             else:
                 bound = PREFIX + b"enrollment/v1\0"
@@ -117,8 +117,8 @@ class Custodian:
 
     def resources(self):
         require(self.process.poll() is None and self.handle.read_bytes() == self.public)
-        resources = dict(identity=self.process.pid, store=self.handle.stat().st_ino,
-                         namespace=os.fstat(self.channel.fileno()).st_ino, trust=self.public.hex())
+        resources = {"identity": self.process.pid, "store": self.handle.stat().st_ino,
+                         "namespace": os.fstat(self.channel.fileno()).st_ino, "trust": self.public.hex()}
         return {k:sha256(f"{k}/{v}".encode()).hexdigest() for k,v in resources.items()}
 
     def sign(self, message):

@@ -44,8 +44,8 @@ class Trial(unittest.TestCase):
         self.assertIn("test_native_trial", methods)
         calls = {ast.unparse(n.func) for n in ast.walk(methods["test_native_trial"])
                  if isinstance(n, ast.Call)}
-        self.assertTrue({"self.exchange.deliver", "self.exchange.review",
-                         "self.fenced", "self.deny"} <= calls)
+        self.assertLessEqual({"self.exchange.deliver", "self.exchange.review",
+                         "self.fenced", "self.deny"}, calls)
 
     def test_deny_without_an_installed_trial_and_drills(self):
         for fixture in (None, {}, {"kind":"trial","intervals":12}, {"elapsed":1440000},
@@ -59,10 +59,10 @@ class Ledger(unittest.TestCase):
         self.w = component(self, "warm")
 
     def test_disjoint_direct_counters_and_no_billing_changes(self):
-        base = dict(accepted=2, receipts=2, events=2, deliveries=2,
-                    outbound=0, billing=0, batches=0, encounters=2, evidence=2)
-        after = dict(accepted=3, receipts=3, events=3, deliveries=3,
-                     outbound=0, billing=0, batches=0, encounters=3, evidence=4)
+        base = {"accepted": 2, "receipts": 2, "events": 2, "deliveries": 2,
+                    "outbound": 0, "billing": 0, "batches": 0, "encounters": 2, "evidence": 2}
+        after = {"accepted": 3, "receipts": 3, "events": 3, "deliveries": 3,
+                     "outbound": 0, "billing": 0, "batches": 0, "encounters": 3, "evidence": 4}
         self.w.reviewed_effect(base, after)
         for key in ("accepted","receipts","events","deliveries","outbound","billing","batches","evidence","encounters"):
             with self.assertRaises(ValueError):

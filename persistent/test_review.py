@@ -44,8 +44,8 @@ class CollectedProof(unittest.TestCase):
             for i in (range(8, 10) if trial else range(10, 22)):
                 install(i)
             stage.passed = True
-            return dict(candidate=frozen[-1], least_margin_ms=1,
-                        intervals=stage.plan.count, sets=stage.chain.sets)
+            return {"candidate": frozen[-1], "least_margin_ms": 1,
+                        "intervals": stage.plan.count, "sets": stage.chain.sets}
 
         with patch.object(q, "revisions", return_value=heads), patch.object(q, "main", drills), \
                 patch.object(q.sites, "check_sites"), patch.object(q, "remember"), \
@@ -101,8 +101,9 @@ class CollectedProof(unittest.TestCase):
                 self.assertEqual(rows[-1], (kind,"test_native_trial","original",index))
         self.assertEqual(len(set(rows)), 23)
         for index in (-1, True, 2):
+            row = Row(index=index, plan=r.Schedule("trial"))
             with self.assertRaises(ValueError):
-                key("test_native_trial", False, Row(index=index, plan=r.Schedule("trial")))
+                key("test_native_trial", False, row)
 
     def test_every_timing_matches_the_observer(self):
         from persistent.simulation import Interval
@@ -238,8 +239,9 @@ class CollectedProof(unittest.TestCase):
                 patch.object(r.trial, "check_clocks"), patch.object(q, "revisions", return_value=heads), \
                 patch.object(r, "Series", side_effect=ValueError("trial")) as runner, \
                 redirect_stdout(StringIO()):
+            path = Path(".")
             with self.assertRaisesRegex(ValueError, "trial"):
-                r.qualify(Path("."))
+                r.qualify(path)
             drills.assert_called_once()
             prepare.assert_not_called()
             self.assertIs(frozen, runner.call_args.args[0])
@@ -295,9 +297,10 @@ class Continuity(unittest.TestCase):
         worker = "a"*64
         segment.series = Row(chain=Row(seen={r.digest(worker)}))
         segment.live = lambda: True
+        decision = {"operation": "decide", "payload": json.dumps(
+                {"command": {"op": "start", "worker": worker}})}
         with self.assertRaises(ValueError):
-            segment.before(dict(operation="decide", payload=json.dumps(
-                dict(command=dict(op="start", worker=worker)))))
+            segment.before(decision)
 
     def test_observer_heartbeat_never_uses_a_spent_read_budget(self):
         clock = Mock(return_value=1)
@@ -335,8 +338,9 @@ class Continuity(unittest.TestCase):
             sender.write(b"armed\n")
             self.assertEqual(expiry.bounded_line(stream, 7, r.elapsed()+100), b"armed\n")
             sender.write(b"armed!!")
+            deadline = r.elapsed()+100
             with self.assertRaises(ValueError):
-                expiry.bounded_line(stream, 7, r.elapsed()+100)
+                expiry.bounded_line(stream, 7, deadline)
 
 
 class IndependentObservation(unittest.TestCase):
@@ -346,13 +350,13 @@ class IndependentObservation(unittest.TestCase):
         peer.current = lambda: True
         peer.histories = lambda: "history"
         peer.reviewed = True
-        peer.query = dict(request_id="nonce")
+        peer.query = {"request_id": "nonce"}
         peer.workers = ["first"]
         peer.attestor = b"x"*44
         peer.attest = peer.inspect_journal = lambda _: True
         peer.fence_generation = peer.duration = peer.saved = None
-        self.state = dict(paused=True, fenced=True, reads=1, jobs=1, settled=1, attempts=1,
-                          checkpoint="c"*64, generation=1)
+        self.state = {"paused": True, "fenced": True, "reads": 1, "jobs": 1, "settled": 1, "attempts": 1,
+                          "checkpoint": "c"*64, "generation": 1}
         return peer
 
     def test_checkpoint_requires_observed_fence(self):
@@ -375,7 +379,7 @@ class IndependentObservation(unittest.TestCase):
                 peer.cold_request = "request", "old", 110, 200
                 peer.attest = Mock(return_value=failed != "writer")
                 peer.inspect_journal = Mock(return_value=failed != "journal")
-                status = dict(generation=1, challenge="new")
+                status = {"generation": 1, "challenge": "new"}
                 with patch.object(standby, "verify_status") as verify, \
                         patch.object(peer_case, "now", return_value=125) as stamp:
                     def current():
@@ -438,8 +442,8 @@ class IndependentObservation(unittest.TestCase):
         peer.test, peer.fence_generation = test, 1
         peer.committed = lambda: {"status": "accepted"}
         peer.relay, peer.sites, peer.job = Mock(), [0], {}
-        base = dict(accepted=0, receipts=0, events=0, deliveries=0, billing=0, batches=0, outbound=0,
-                    evidence=0, encounters=0)
+        base = {"accepted": 0, "receipts": 0, "events": 0, "deliveries": 0, "billing": 0, "batches": 0, "outbound": 0,
+                    "evidence": 0, "encounters": 0}
         peer.before = [base]*3
         observed = dict(base, accepted=1, receipts=1, events=1, deliveries=1, encounters=1, evidence=2)
         peer.snapshots = [observed, base.copy(), base.copy()]
@@ -488,17 +492,17 @@ class IndependentObservation(unittest.TestCase):
         peer = self.peer()
         peer.test, peer.duration = "test_native_recovered_reply", 1
         peer.lookup, peer.interrupted = True, None
-        peer.job = dict(event=dict(message_id="first", source_event_id="source", delivery_id="delivery"))
+        peer.job = {"event": {"message_id": "first", "source_event_id": "source", "delivery_id": "delivery"}}
         peer.bindings, peer.sites = [{}, {}, {}], range(3)
-        base = dict(accepted=0, receipts=0, events=0, deliveries=0, billing=0, batches=0, outbound=0,
-                    evidence=0, encounters=0)
+        base = {"accepted": 0, "receipts": 0, "events": 0, "deliveries": 0, "billing": 0, "batches": 0, "outbound": 0,
+                    "evidence": 0, "encounters": 0}
         peer.before = [base]*3
         good = dict(base, accepted=1, receipts=1, events=1, deliveries=1, encounters=1)
         observed = dict(good, evidence=2) | (mediated or {})
-        control = dict(message_id="second", source_event_id="other", delivery_id="separate") | (direct or {})
+        control = {"message_id": "second", "source_event_id": "other", "delivery_id": "separate"} | (direct or {})
         ledger = {"first": 1}
         peer.relay = Mock()
-        peer.relay.call.side_effect = [dict(receipts=ledger, reads=["nonce"]), ledger]
+        peer.relay.call.side_effect = [{"receipts": ledger, "reads": ["nonce"]}, ledger]
         peer.relay.handle.side_effect = [observed, base, base, control, True, True,
                                          "read_final_facts", 1, observed, base, good | (counters or {})]
         return peer
@@ -532,8 +536,8 @@ class IndependentObservation(unittest.TestCase):
                 self.assertEqual(peer.relay.handle.call_count, 4)
 
     def test_historical_authority_never_signs_a_start_or_admission(self):
-        for cmd in (dict(op="admit", item={"event":{}}),
-                    dict(op="start", worker="b"*64, until=r.now()+20000)):
+        for cmd in ({"op": "admit", "item": {"event":{}}},
+                    {"op": "start", "worker": "b"*64, "until": r.now()+20000}):
             history = object.__new__(q.History)
             history.test = "test_native_historical_withdrawal"
             history.original = {"delivery_id":"prior"}
@@ -547,8 +551,8 @@ class IndependentObservation(unittest.TestCase):
             if cmd["op"] == "admit":
                 history.workers.append("a"*64)
             prior = list(history.workers)
-            payload = peer_case.canonical(dict(command=cmd, generation=len(prior),
-                                               expires=r.now()+1000, challenge="c"*64))
+            payload = peer_case.canonical({"command": cmd, "generation": len(prior),
+                                               "expires": r.now()+1000, "challenge": "c"*64})
             self.assertIsNone(history.decide(payload.decode()))
             history.signer.sign.assert_not_called()
             self.assertEqual(history.workers, prior)
@@ -563,8 +567,9 @@ class IndependentObservation(unittest.TestCase):
             other = Signer(stack)
             members = q.controls()
             raw = profile.inventory(head, members)
+            wrong_signature = other.sign(profile.DOMAIN+raw)
             with self.assertRaises(ValueError):
-                profile.verified(raw, other.sign(profile.DOMAIN+raw), members, release.approval)
+                profile.verified(raw, wrong_signature, members, release.approval)
             for _ in range(2):
                 profile.verified(raw, release.sign(profile.DOMAIN+raw), members, release.approval)
             with self.assertRaises(ValueError):
@@ -606,8 +611,8 @@ class IndependentObservation(unittest.TestCase):
             peer = q.Failover([], [], stack, "test_native_failover", "c"*64)
             roles = list(peer.roles.values())
             self.assertTrue(all(hasattr(key, "process") for key in roles))
-            self.assertEqual(6, len({key.process.pid for key in roles}))
-            self.assertEqual(6, len({key.public for key in roles}))
+            self.assertEqual(len({key.process.pid for key in roles}), 6)
+            self.assertEqual(len({key.public for key in roles}), 6)
 
     def test_installed_signing_is_bound_to_external_control_approval(self):
         from persistent.custodians import Policy
@@ -616,7 +621,7 @@ class IndependentObservation(unittest.TestCase):
         from hashlib import sha256
         guide = "a"*64
         payload = json.dumps({"members":{"operator.md":guide}}).encode()
-        approval = dict(profile=sha256(payload).hexdigest(), guide=guide)
+        approval = {"profile": sha256(payload).hexdigest(), "guide": guide}
         signer = Policy("release", approval=approval)
         domain = b"openHealthHub/persistent/profile/v1\0"
         with self.assertRaises(ValueError):
@@ -628,12 +633,12 @@ class IndependentObservation(unittest.TestCase):
 
     def test_real_inventory_must_be_read_again_with_stable_container_ids(self):
         from persistent import enrollment as e
-        rows = [dict(role=role, site=str(n), ledger=n, mount=str(n), chart_signer=n,
-                     practice_signer=n) for n, role in enumerate(["chart","practice"]*3)]
+        rows = [{"role": role, "site": str(n), "ledger": n, "mount": str(n), "chart_signer": n,
+                     "practice_signer": n} for n, role in enumerate(["chart","practice"]*3)]
         names = ["test-"+str(i//2)+"-"+row["role"] for i,row in enumerate(rows)]
         peer = Row(names=names, sites=[Mock(poll=lambda: None) for _ in names],
                    signer=Row(public=b"key"), relay=Mock())
-        engine = [dict(State=dict(Running=True,Pid=i),HostConfig=dict(Tmpfs="volatile"))
+        engine = [{"State": {"Running": True,"Pid": i},"HostConfig": {"Tmpfs": "volatile"}}
                   for i in range(7)]
         e.remember(rows)
         peer.relay.call.side_effect = rows + [rows[0] | {"ledger":99}] + rows[1:]
@@ -645,18 +650,18 @@ class IndependentObservation(unittest.TestCase):
 
     def test_same_counts_cannot_hide_substituted_historical_commit(self):
         history = object.__new__(q.History)
-        history.original = dict(delivery_id="prior")
-        history.job = dict(event=dict(route_id="route", destination_id="practice", delivery_id="current"))
+        history.original = {"delivery_id": "prior"}
+        history.job = {"event": {"route_id": "route", "destination_id": "practice", "delivery_id": "current"}}
         history.current = lambda: True
         history.finished, history.action, history.revision = True, "review_withdrawal", "version"
         history.retained, history.sites = {"evidence":"saved"}, [0,1]
-        base = dict(accepted=0, receipts=0, events=0, deliveries=0, billing=0, batches=0,
-                    outbound=0, encounters=1, evidence=1)
+        base = {"accepted": 0, "receipts": 0, "events": 0, "deliveries": 0, "billing": 0, "batches": 0,
+                    "outbound": 0, "encounters": 1, "evidence": 1}
         history.prior_counts = [base]*3
         after = dict(base, accepted=1, receipts=1, events=1, deliveries=1)
         for replies in (["a"*64,"a"*64], ["a"*64,"b"*64], [None,"b"*64], ["a"*64,None]):
             history.relay = Mock()
-            history.relay.handle.side_effect = [dict(count=2),history.retained,"hold_for_review",
+            history.relay.handle.side_effect = [{"count": 2},history.retained,"hold_for_review",
                                                 "review_correction_or_void",after,base,base]
             history.relay.call.side_effect = replies
             if replies[0] == replies[1]:
@@ -676,11 +681,11 @@ class IndependentObservation(unittest.TestCase):
     def test_withdrawal_grant_checks_prior_each_time(self):
         self.assertTrue(hasattr(q, "History"))
         history = object.__new__(q.History)
-        history.original = dict(delivery_id="original")
-        history.job = dict(event=dict(delivery_id="withdrawal"))
+        history.original = {"delivery_id": "original"}
+        history.job = {"event": {"delivery_id": "withdrawal"}}
         history.relay = Mock()
         history.waiting = False
-        grant = dict(op="history", item=history.job, prior="original")
+        grant = {"op": "history", "item": history.job, "prior": "original"}
         history.relay.handle.return_value = False
         self.assertFalse(history.permitted(grant))
         history.relay.handle.return_value = True
@@ -711,8 +716,9 @@ class IndependentObservation(unittest.TestCase):
             with TemporaryDirectory() as temp:
                 path = Path(temp)
                 (path / "base").write_bytes(b"0"*65532+marker)
+                archive = recovery.cold_image(path)
                 with self.assertRaises(ValueError):
-                    recovery.check_backup(recovery.cold_image(path))
+                    recovery.check_backup(archive)
         with TemporaryDirectory() as temp:
             path = Path(temp)
             (path / "base").write_bytes(b"parseable"*1000)

@@ -35,7 +35,7 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(body["purpose"],"contact")
             self.assertEqual(body["role"],role)
             record.confirm(role,keys[role].sign(data))
-        self.assertEqual(record.summary(),dict(contacts=3, grants=0, attendance=False, qualification_seconds=0))
+        self.assertEqual(record.summary(),{"contacts": 3, "grants": 0, "attendance": False, "qualification_seconds": 0})
         with self.assertRaises(ValueError):
             record.message("presence")
 
@@ -49,10 +49,12 @@ class HandoffTests(unittest.TestCase):
             record.message("operator")
         record = h.Contact(scope,public)
         packet = record.message("coordinator")
+        wrong_signature = keys["presence"].sign(packet)
         with self.assertRaises(ValueError):
-            record.confirm("coordinator",keys["presence"].sign(packet))
+            record.confirm("coordinator",wrong_signature)
+        signature = keys["coordinator"].sign(packet)
         with self.assertRaises(ValueError):
-            record.confirm("coordinator",keys["coordinator"].sign(packet))
+            record.confirm("coordinator",signature)
 
     def test_old_or_replayed_contact_does_not_confirm_a_new_run(self):
         h,scope,keys,public = self.fixture()
@@ -82,9 +84,10 @@ class HandoffTests(unittest.TestCase):
         self.assertTrue(h.inspect_contact("coordinator",public["coordinator"],scope,original))
         for field,value in (("purpose","open"),("purpose","pulse"),("slot",True),("scope",fresh()),
                             ("role","operator"),("extra",1)):
+            message = h.DOMAIN+h.canonical(body | {field:value})
             with self.assertRaises(ValueError):
                 h.inspect_contact("coordinator",public["coordinator"],scope,
-                                  h.DOMAIN+h.canonical(body | {field:value}))
+                                  message)
         for invalid in (original.replace(b"handoff-only",b"day"), original+b" ",b"",original*8):
             with self.assertRaises(ValueError):
                 h.inspect_contact("coordinator",public["coordinator"],scope,invalid)

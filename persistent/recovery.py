@@ -36,7 +36,7 @@ class Monitor:
         self.responders = {}
         if primary is not None or backup is not None:
             require(valid_key(primary) and valid_key(backup) and primary != backup)
-            self.responders = dict(primary=primary, backup=backup)
+            self.responders = {"primary": primary, "backup": backup}
         self.epoch = secrets.token_bytes(32)
         self.start = elapsed()
         self.receiver = telemetry.Receiver(key, self.start)
@@ -98,7 +98,7 @@ class Monitor:
             if item["to"] == "primary" and item["id"] not in self.acked:
                 self.publish(item | {"to": "backup"})
         for i, cause in enumerate(view["opened"]):
-            item = dict(id=slot*16+i, cause=cause, to="primary")
+            item = {"id": slot*16+i, "cause": cause, "to": "primary"}
             self.publish(item)
         return view
 
@@ -179,7 +179,7 @@ class Handover:
         require(all(token(row[k]) for k in ("scope", "checkpoint", "worker", "origin")))
         self.public, self.row, self.expires = public, telemetry.encode(row), expires
         self.request = b"openHealthHub/persistent/handback/v1\0" + telemetry.encode(
-            dict(row=row, expires=expires, nonce=secrets.token_hex(32)))
+            {"row": row, "expires": expires, "nonce": secrets.token_hex(32)})
         self.consumed = False
 
     def consume(self, current, proof):

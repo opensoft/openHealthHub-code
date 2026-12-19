@@ -79,8 +79,8 @@ class Drill(Controller):
         self.day.fenced = True
         require(self.stop.close() is True)
         self.finished = True
-        return dict(qualification_seconds=0, duration_ms=duration, samples=TICKS,
-                    peaks=self.peak, workload=self.day.peaks, refused=self.day.refusals)
+        return {"qualification_seconds": 0, "duration_ms": duration, "samples": TICKS,
+                    "peaks": self.peak, "workload": self.day.peaks, "refused": self.day.refusals}
 
 
 def check(task, scope):

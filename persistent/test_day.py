@@ -35,8 +35,9 @@ class DayControl(unittest.TestCase):
         self.assertEqual((q.DAY, q.SLOT, q.WINDOW, q.PERIOD), (86400000, 300000, 28800000, 5000))
         with self.assertRaises(ValueError):
             q.plan("a"*64, 1000, 1, [])
+        observer = Mock()
         with self.assertRaises(ValueError):
-            q.full_day(None, Mock(), None)
+            q.full_day(None, observer, None)
         self.assertFalse(hasattr(q, "Signer"))
 
     def test_three_independent_roles_and_witness_are_mandatory(self):
@@ -61,7 +62,7 @@ class DayControl(unittest.TestCase):
 
     def test_external_receipts_bound_to_scope_role_nonce_and_human_presence(self):
         q, scope, keys, holders = self.fixture()
-        packet = dict(operation="pulse", slot=1, tick=5760, start=5000)
+        packet = {"operation": "pulse", "slot": 1, "tick": 5760, "start": 5000}
         check = q.Challenge(q.plan(scope, 5000, 1, keys), packet)
         proofs = {r: holder.sign(check.message(r)) for r, holder in holders[1].items()}
         for bad in (proofs | {"presence": proofs["operator"]},
@@ -89,12 +90,14 @@ class DayControl(unittest.TestCase):
         a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         self.addCleanup(a.close)
         self.addCleanup(b.close)
+        shared = dict.fromkeys(keys[0], a)
         with self.assertRaises(ValueError):
-            q.Channels(keys[0], dict.fromkeys(keys[0], a))
+            q.Channels(keys[0], shared)
         with self.assertRaises(ValueError):
             q.Channels(keys[0], {})
+        invalid = {k: object() for k in keys[0]}
         with self.assertRaises(ValueError):
-            q.Channels(keys[0], {k: object() for k in keys[0]})
+            q.Channels(keys[0], invalid)
 
     def test_end_of_shift_requires_completed_work_and_signed_close(self):
         q = self.module()
@@ -184,8 +187,9 @@ class DayControl(unittest.TestCase):
         self.assertIn("qualify_day", self.runner)
         with self.assertRaises(ValueError):
             self.runner["qualify_day"](None, None, None)
+        observer = Mock()
         with self.assertRaises(ValueError):
-            self.runner["qualify_day"](None, Mock(), self.runner["Rehearsal"])
+            self.runner["qualify_day"](None, observer, self.runner["Rehearsal"])
 
     def test_separate_guardian_fences_on_lost_controller(self):
         self.assertIn("Guardian", self.runner)
@@ -203,8 +207,8 @@ class DayControl(unittest.TestCase):
         from persistent.guardian import subject
         tag = "ohh-015-writer-"+"f"*32
         image = "sha256:"+"e"*64
-        row = dict(Id="d"*64, Name="/"+tag, Image=image, Config={"Labels":{"ohh.007":tag}},
-                   HostConfig={"AutoRemove":True, "NetworkMode":"none", "ReadonlyRootfs":True})
+        row = {"Id": "d"*64, "Name": "/"+tag, "Image": image, "Config": {"Labels":{"ohh.007":tag}},
+                   "HostConfig": {"AutoRemove":True, "NetworkMode":"none", "ReadonlyRootfs":True}}
         self.assertEqual(subject(tag, image, row), row["Id"])
         for change in ({"Image":"different"}, {"Id":""}, {"Name":"/unrelated"},
                        {"Config":{"Labels":{}}}, {"HostConfig":{"NetworkMode":"bridge"}}):
@@ -214,8 +218,9 @@ class DayControl(unittest.TestCase):
     def test_each_grant_requires_fresh_scope_and_preapproved_public_roster(self):
         q, scope, keys, _ = self.fixture()
         self.assertTrue(hasattr(q, "Roster"))
+        schedule = q.plan(scope, 5000, 1, keys)
         with self.assertRaises(ValueError):
-            q.Roster(q.plan(scope, 5000, 1, keys), [])
+            q.Roster(schedule, [])
         self.assertIn("installation_scope", self.runner)
         build = self.runner["installation_scope"]
         args = ["a"*40, "b"*40, "c"*40, b"installed", "d"*64]
@@ -255,10 +260,11 @@ class DayControl(unittest.TestCase):
         from persistent.exchange import canonical
         self.assertTrue(hasattr(peer, "limit"))
         with patch("persistent.peer_case.now", return_value=5000):
-            payload = canonical(dict(command=dict(op="start",worker="fresh",until=20000),
-                                     generation=0, challenge="challenge",expires=6000))
+            payload = canonical({"command": {"op": "start","worker": "fresh","until": 20000},
+                                     "generation": 0, "challenge": "challenge","expires": 6000})
+            decoded = payload.decode()
             with self.assertRaises(ValueError):
-                peer.decide(payload.decode())
+                peer.decide(decoded)
         self.assertFalse(peer.workers)
         peer.signer.sign.assert_not_called()
 
@@ -291,7 +297,7 @@ class DayControl(unittest.TestCase):
         with self.assertRaises(ValueError):
             q.Roster(schedule, duplicate)
         roster = q.Roster(schedule, streams)
-        check = q.Challenge(schedule, dict(slot=0, operation="open", tick=0))
+        check = q.Challenge(schedule, {"slot": 0, "operation": "open", "tick": 0})
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(roster.exchange, check, q.elapsed()+3500)
@@ -300,16 +306,19 @@ class DayControl(unittest.TestCase):
                 server.send(holders[0][role].sign(server.recv(8192)))
             self.assertTrue(check.verify(future.result(timeout=4)))
         roster.retire(0)
+        deadline = q.elapsed()+1000
         with self.assertRaises(ValueError):
-            roster.exchange(check, q.elapsed()+1000)
+            roster.exchange(check, deadline)
 
     def test_stale_or_unproven_turnover_and_late_admission_are_held(self):
         q = self.module()
         self.assertTrue(hasattr(q, "Transition"))
+        transition = q.Transition()
         with self.assertRaises(ValueError):
-            q.Transition().finish()
+            transition.finish()
+        transition = q.Transition()
         with self.assertRaises(ValueError):
-            q.Transition().observe(None)
+            transition.observe(None)
         from persistent.synthetic import Signer
         stack = self.enterContext(ExitStack())
         signer = Signer(stack)
@@ -351,7 +360,7 @@ class DayControl(unittest.TestCase):
         keys[2]["operator"] = Signer(stack).public
         second = q.plan(scope, 5000, 1, keys)
         with patch.object(q.secrets, "token_hex", return_value="a"*64):
-            msg = lambda p: q.Challenge(p, dict(slot=0, operation="open")).message("source")
+            msg = lambda p: q.Challenge(p, {"slot": 0, "operation": "open"}).message("source")
             self.assertNotEqual(msg(first), msg(second))
 
     def test_rehearsal_keys_cannot_sign_day_challenges_or_attendance(self):
@@ -359,7 +368,7 @@ class DayControl(unittest.TestCase):
         from persistent import drill
         q, scope, keys, _ = self.fixture()
         schedule = q.plan(scope, 5000, 1, keys)
-        request = dict(slot=0, operation="open", tick=0, interval=0, row=None)
+        request = {"slot": 0, "operation": "open", "tick": 0, "interval": 0, "row": None}
         day = q.Challenge(schedule, request)
         probe = drill.Probe(schedule, request)
         self.assertRaises(ValueError, drill.permit, "operator", day.message("operator"), scope)
@@ -404,8 +413,8 @@ class DayControl(unittest.TestCase):
     def test_witnessed_counts_are_required_even_if_removal_is_reported(self):
         q = self.module()
         self.assertTrue(hasattr(q, "status"))
-        self.assertEqual(q.status(0,0,False), dict(readiness="paused", backlog=0, window=0))
-        self.assertEqual(q.status(1,1,True), dict(readiness="measuring", backlog=1, window=1))
+        self.assertEqual(q.status(0,0,False), {"readiness": "paused", "backlog": 0, "window": 0})
+        self.assertEqual(q.status(1,1,True), {"readiness": "measuring", "backlog": 1, "window": 1})
         self.assertRaises(ValueError, q.status, 3,0,False)
         self.assertRaises(ValueError, q.status, 0,2,True)
 
@@ -466,7 +475,7 @@ class DayControl(unittest.TestCase):
         fn, = [node for node in ast.walk(ast.parse(src)) if isinstance(node, ast.FunctionDef) and node.name == case]
         calls = {n.func.attr for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
         self.assertFalse(calls & {"stop", "rotate", "restart", "recover"})
-        self.assertTrue({"deliver", "review", "fenced"} <= calls)
+        self.assertLessEqual({"deliver", "review", "fenced"}, calls)
         self.runner["verify_completion"](case, case)
 
     def test_unsigned_decision_counts_cannot_replace_the_observed_sequence(self):
@@ -524,8 +533,11 @@ class DayControl(unittest.TestCase):
             right.close()
             start = time.monotonic()
             try:
+                deadline = guardian.elapsed()+3500
+                def wait_for_completion():
+                    return complete.wait(3)
                 with self.assertRaises(ValueError):
-                    guardian.inspect_until(left, guardian.elapsed()+3500, lambda: complete.wait(3))
+                    guardian.inspect_until(left, deadline, wait_for_completion)
                 self.assertLess(time.monotonic()-start, 1)
             finally:
                 complete.set()
@@ -583,12 +595,9 @@ class DayControl(unittest.TestCase):
         from persistent import drill
         q, scope, keys, _ = self.fixture()
         schedule = q.plan(scope, 5000, 1, keys)
-        packet = dict(slot=0, operation="measure", tick=120, interval=2, row={})
-        try:
-            check = drill.Probe(schedule, packet)
-            self.assertTrue(drill.permit("backup", check.message("backup"), scope))
-        except ValueError:
-            self.fail("final measurement rejected")
+        packet = {"slot": 0, "operation": "measure", "tick": 120, "interval": 2, "row": {}}
+        check = drill.Probe(schedule, packet)
+        self.assertTrue(drill.permit("backup", check.message("backup"), scope))
         for op in ("open", "pulse"):
             self.assertRaises(ValueError, drill.Probe, schedule, packet | {"operation":op})
 
@@ -725,8 +734,8 @@ class DayControl(unittest.TestCase):
             def next_tick(delay):
                 current[0] = 6100
                 lease.renew(6000, 11000, 30000)
-            with patch.object(q, "elapsed", lambda: current[0]), patch.object(q.time, "sleep", next_tick), \
-                 patch.object(q, "boot", lambda: current[0]+25000):
+            with patch.object(q, "elapsed", side_effect=lambda: current[0]), patch.object(q.time, "sleep", next_tick), \
+                 patch.object(q, "boot", side_effect=lambda: current[0]+25000):
                 lease.renew(1000, 6000, 30000)
                 self.assertTrue(watch.before({"operation":op}))
                 self.assertEqual(current[0], 6100)

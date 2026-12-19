@@ -359,10 +359,10 @@ class Segment(Control):
                 end = elapsed()
                 require(now() < self.birth+600000)
                 s.chain.release(self.index, gone)
-                s.results.append(dict(setup_ms=self.entered-self.start,
-                    teardown_ms=end-self.verified, transition_ms=end-self.checked,
-                    peak=self.memory, commits=self.commits, high=self.high, refused=self.refusals,
-                    services=self.service, times=self.times))
+                s.results.append({"setup_ms": self.entered-self.start,
+                    "teardown_ms": end-self.verified, "transition_ms": end-self.checked,
+                    "peak": self.memory, "commits": self.commits, "high": self.high, "refused": self.refusals,
+                    "services": self.service, "times": self.times})
                 if self.index+1 == s.chain.sets:
                     s.actual = self.actual
                     s.terminal = self.verified-self.actors.origin-self.actual
@@ -383,9 +383,9 @@ def measure_load(rows, plan):
     commits = [second for row in rows for second in row["commits"]]
     require(len(commits) == plan.count and all(type(s) is int and s >= 0 for s in commits))
     require(len(rows) >= 2 and all(r["high"] == 1 and r["refused"] == 0 for r in rows))
-    return dict(peak_commits_per_second=max(Counter(commits).values()),
-                overlap_upper_bytes=max(a["peak"]+b["peak"] for a,b in zip(rows,rows[1:])),
-                peak_backlog=max(r["high"] for r in rows),refused=sum(r["refused"] for r in rows))
+    return {"peak_commits_per_second": max(Counter(commits).values()),
+                "overlap_upper_bytes": max(a["peak"]+b["peak"] for a,b in zip(rows,rows[1:])),
+                "peak_backlog": max(r["high"] for r in rows),"refused": sum(r["refused"] for r in rows)}
 
 
 class Series:

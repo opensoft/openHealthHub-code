@@ -33,7 +33,7 @@ class History(Peers):
 
     def permitted(self, cmd):
         if cmd["op"] == "history" and self.original:
-            return (cmd == dict(op="history", item=self.job, prior=self.original["delivery_id"])
+            return (cmd == {"op": "history", "item": self.job, "prior": self.original["delivery_id"]}
                     and self.current())
         if self.original and cmd["op"] not in ("lease", "vote", "settle"):
             return False
@@ -57,7 +57,7 @@ class History(Peers):
         require(event["encounter_ref"] == self.original["encounter_ref"])
         require(sorted(map(digest, event["change"]["targets"])) ==
                 sorted(map(digest, self.original["change"]["targets"])))
-        self.job = dict(event=event, sequence=row["sequence"])
+        self.job = {"event": event, "sequence": row["sequence"]}
         self.attempted = self.finished = False
         self.voted = self.action = None
         require(not self.current())
@@ -94,9 +94,9 @@ class History(Peers):
         require(after[1:] == self.prior_counts[1:])
         effect(self.prior_counts[0], after[0])
         require(after[0]["evidence"] == self.prior_counts[0]["evidence"])
-        return dict(route_id=event["route_id"], recipient_id=event["destination_id"],
-                    delivery_id=event["delivery_id"], event_sha256=digest(event),
-                    action=self.action, status="accepted")
+        return {"route_id": event["route_id"], "recipient_id": event["destination_id"],
+                    "delivery_id": event["delivery_id"], "event_sha256": digest(event),
+                    "action": self.action, "status": "accepted"}
 
     def handle(self, operation, **fields):
         require(self.completed is None)

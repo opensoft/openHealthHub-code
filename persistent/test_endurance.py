@@ -6,8 +6,8 @@ from synthetic import module, fresh
 
 
 def outcome():
-    return dict(commits=1, receipts=1, reads=1, direct=1, backlog=0, refused=0,
-                latency_ms=61000, peak_bytes=1234567, fenced=True, removed=True)
+    return {"commits": 1, "receipts": 1, "reads": 1, "direct": 1, "backlog": 0, "refused": 0,
+                "latency_ms": 61000, "peak_bytes": 1234567, "fenced": True, "removed": True}
 
 
 class Continuity(unittest.TestCase):
@@ -32,17 +32,20 @@ class Continuity(unittest.TestCase):
     def test_duplicate_or_delayed_observation_invalidates_run(self):
         self.open()
         self.day.record(0, outcome())
+        sample = outcome()
         with self.assertRaises(ValueError):
-            self.day.record(0, outcome())
+            self.day.record(0, sample)
         self.clock.return_value += 300000
+        sample = outcome()
         with self.assertRaises(ValueError):
-            self.day.record(1, outcome())
+            self.day.record(1, sample)
 
     def test_absent_or_revoked_attendance_fences(self):
         self.open()
         self.clock.return_value += 10001
+        sample = outcome()
         with self.assertRaises(ValueError):
-            self.day.record(0, outcome())
+            self.day.record(0, sample)
         self.assertTrue(self.day.fenced)
 
     def test_window_authority_is_distinct(self):
@@ -64,16 +67,18 @@ class Continuity(unittest.TestCase):
         for key in ("commits", "receipts", "reads", "direct", "fenced", "removed"):
             day = self.api.Day()
             day.open(0, fresh(), attended=True)
+            sample = outcome() | {key: False if key in ("removed", "fenced") else 0}
             with self.assertRaises(ValueError):
-                day.record(0, outcome() | {key: False if key in ("removed", "fenced") else 0})
+                day.record(0, sample)
 
     def test_redacted_bounds(self):
         for change in ({"secret": "private-marker"}, {"latency_ms": -1},
                        {"backlog": True}, {"commits": True}, {"refused": 2**63}):
             day = self.api.Day()
             day.open(0, fresh(), attended=True)
+            sample = outcome() | change
             with self.assertRaisesRegex(ValueError, "^qualification held$"):
-                day.record(0, outcome() | change)
+                day.record(0, sample)
 
     def test_synthetic_window_is_never_human_attendance(self):
         self.day.open(0, fresh(), attended=False)
@@ -123,8 +128,9 @@ class WindowAuthority(unittest.TestCase):
     def test_missing_party_fences_even_before_first_work(self):
         for role in ("approver", "source", "destination", "observer", "operator0"):
             watch = self.api.Watch(self.scope, self.keys, 0, self.calls.append)
+            incomplete = {k: v for k, v in self.provers.items() if k != role}
             with self.assertRaisesRegex(ValueError, "^qualification held$"):
-                watch.begin({k: v for k, v in self.provers.items() if k != role})
+                watch.begin(incomplete)
             self.assertTrue(watch.day.fenced)
         self.assertEqual(len(self.calls), 5)
 
@@ -150,16 +156,18 @@ class WindowAuthority(unittest.TestCase):
     def test_rejected_measurement_fences_and_does_not_expose_marker(self):
         self.watch.begin(self.provers)
         self.watch.pulse(self.provers)
+        sample = outcome() | {"marker": "private-marker"}
         with self.assertRaisesRegex(ValueError, "^qualification held$"):
-            self.watch.measure(outcome() | {"marker": "private-marker"}, self.provers)
+            self.watch.measure(sample, self.provers)
         self.assertNotIn("private-marker", str(self.calls))
         self.assertEqual(self.watch.day.intervals, 0)
 
     def test_interval_requires_fresh_observer_and_operating_authority(self):
         self.watch.begin(self.provers)
         self.watch.pulse(self.provers)
+        sample = outcome()
         with self.assertRaises(ValueError):
-            self.watch.measure(outcome(), self.provers | {"observer": self.provers["approver"]})
+            self.watch.measure(sample, self.provers | {"observer": self.provers["approver"]})
         self.assertTrue(self.watch.day.fenced)
         self.assertEqual(self.watch.day.intervals, 0)
 

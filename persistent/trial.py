@@ -115,8 +115,8 @@ class Control:
         reserve(0 if new else peer.total, now() if new else self.writer_start, now())
         self.began = self.stamp()
         require(self.began < self.right)
-        return dict(new=new, generation=generation, until=self.bound,
-                    retire=rotate_after(index, self.plan.count//3))
+        return {"new": new, "generation": generation, "until": self.bound,
+                    "retire": rotate_after(index, self.plan.count//3)}
 
     def record(self, peer, state):
         require(self.live() and self.stamp() < self.right)

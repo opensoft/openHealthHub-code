@@ -2,7 +2,7 @@
 const netHttp = require("node:http")
 const nativeCrypto = require("node:crypto")
 const {performance: clock} = require("node:perf_hooks")
-const names = ["operator","coordinator","presence"]
+const names = new Set(["operator","coordinator","presence"])
 const random = () => nativeCrypto.randomBytes(32).toString("hex")
 function ensure(ok) { if (!ok) throw new Error("contact held") }
 const hex = (s,n) => typeof s === "string" && s.length === n && /^[a-f0-9]+$/.test(s)
@@ -20,7 +20,7 @@ function makeDesk(scope) {
     return {scope,phase,nonce:phase==="confirm"?nonce:second,limit}
   }
   function message(role,pub) {
-    ensure(names.includes(role) && hex(pub,64))
+    ensure(names.has(role) && hex(pub,64))
     return "openHealthHub/persistent/comet-contact/v1\0"+JSON.stringify({...preview(),role,pub})
   }
   function accept(packet) {
@@ -51,7 +51,9 @@ function makeDesk(scope) {
 }
 
 function allow(req,origin){
-  if(req.socket.remoteAddress!=="127.0.0.1" || "http://"+req.headers.host!==origin) return false
+  const local = new URL(origin)
+  if (req.socket.remoteAddress!=="127.0.0.1" || local.hostname!=="127.0.0.1" ||
+      local.protocol!=="http:" || local.origin!==origin || req.headers.host!==local.host) return false
   if(req.method==="GET")return ["/","/state"].includes(req.url) &&
     (!req.headers.origin || req.headers.origin===origin)
   return req.method==="POST" && ["/proof","/stop"].includes(req.url) &&

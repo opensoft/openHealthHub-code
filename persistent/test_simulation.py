@@ -52,7 +52,7 @@ class Timing(unittest.TestCase):
     def evaluate(self, rows=None, **changes):
         if rows is None:
             rows = [self.row(i) for i in range(12)]
-        proof = dict(elapsed_ms=60000, removed=True, closed=True)
+        proof = {"elapsed_ms": 60000, "removed": True, "closed": True}
         return self.s.summary(self.trial, rows, **(proof | changes))
 
     def test_missed_reordered_replayed_or_spliced(self):
@@ -61,8 +61,9 @@ class Timing(unittest.TestCase):
                     rows[:2]+rows[:1]+rows[3:]):
             with self.assertRaises(ValueError):
                 self.evaluate(seq)
+        schedule = self.s.Schedule("simulation")
         with self.assertRaises(ValueError):
-            self.s.summary(self.s.Schedule("simulation"), rows, 1440000, True, True)
+            self.s.summary(schedule, rows, 1440000, True, True)
 
     def reject(self, **changes):
         rows = [self.row(i) for i in range(12)]
@@ -107,7 +108,7 @@ class Timing(unittest.TestCase):
             self.evaluate(rows)
 
     def test_no_partial_or_undisposed_run(self):
-        for kwargs in (dict(elapsed_ms=59999), dict(closed=False), dict(removed=False)):
+        for kwargs in ({"elapsed_ms": 59999}, {"closed": False}, {"removed": False}):
             with self.assertRaises(ValueError):
                 self.evaluate(**kwargs)
 
@@ -140,8 +141,9 @@ class Grants(unittest.TestCase):
     def test_no_human_or_shared_controls(self):
         self.assertEqual(set(self.s.ROLES), {"source", "destination", "approver", "operator",
                                             "observer", "stop", "backup"})
+        repeated = [dict.fromkeys(self.s.ROLES, b"x"*44)]*3
         with self.assertRaises(ValueError):
-            self.s.inventory([dict.fromkeys(self.s.ROLES, b"x"*44)]*3)
+            self.s.inventory(repeated)
 
     def test_distinct_holders_and_withdrawal(self):
         self.withdraw(None)
@@ -190,8 +192,8 @@ class Grants(unittest.TestCase):
             h.opening(0)
             packet, proofs = h.pulse(0, 1)
             self.assertTrue(h.verify(packet, proofs))
-            for k, v in dict(candidate="b"*64, generation=2, slot=1, kind="simulation",
-                             installation="f"*64, site=True).items():
+            for k, v in {"candidate": "b"*64, "generation": 2, "slot": 1, "kind": "simulation",
+                             "installation": "f"*64, "site": True}.items():
                 self.assertFalse(h.verify(packet | {k:v}, proofs))
             self.assertFalse(h.verify(packet, proofs | {"source":proofs["operator"]}))
             self.assertFalse(h.verify(packet, {}))

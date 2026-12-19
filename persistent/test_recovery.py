@@ -7,9 +7,9 @@ from synthetic import fresh, module
 
 
 def status(**changes):
-    return dict(alive=True, authority=True, storage=True, route="active",
-                authorized=1, queued=1, held=0, uncertain=0, rejected=0,
-                expired=0, disposal="verified", progress=0) | changes
+    return {"alive": True, "authority": True, "storage": True, "route": "active",
+                "authorized": 1, "queued": 1, "held": 0, "uncertain": 0, "rejected": 0,
+                "expired": 0, "disposal": "verified", "progress": 0} | changes
 
 
 class Monitoring(unittest.TestCase):
@@ -88,8 +88,8 @@ class Recovery(unittest.TestCase):
         self.clock = self.enterContext(patch.object(self.api, "elapsed", return_value=5000))
         self.start = {name: fresh() for name in self.api.HISTORIES}
         self.start.update(generation=2, pending=0)
-        self.safe = dict(verified=True, authority=True, readable=True, paused=True,
-                         prior_fenced=True, exclusive=True)
+        self.safe = {"verified": True, "authority": True, "readable": True, "paused": True,
+                         "prior_fenced": True, "exclusive": True}
 
     def drill(self):
         return self.api.Drill(self.start)
@@ -98,15 +98,17 @@ class Recovery(unittest.TestCase):
         for key in ("source", "practice", "receipts", "spent", "revocations",
                     "checkpoint", "witness", "generation", "ledger", "pending"):
             drill = self.drill()
+            changed = self.start | {key: fresh()}
             with self.assertRaises(ValueError):
-                drill.verify(self.start | {key: fresh()}, self.safe)
+                drill.verify(changed, self.safe)
             with self.assertRaises(ValueError):
                 drill.verify(self.start, self.safe)
 
     def test_incomplete_recovery_never_passes(self):
         for key in self.safe:
+            drill = self.drill()
             with self.assertRaises(ValueError):
-                self.drill().verify(self.start, self.safe | {key: False})
+                drill.verify(self.start, self.safe | {key: False})
 
     def test_expired_or_rewound_recovery_clock(self):
         for delta in (3600001, -1):
@@ -123,7 +125,7 @@ class Recovery(unittest.TestCase):
                        {"compatible": False}, {"path": "0.14.0"}, {"path": "automatic"},
                        {"checkpoint": fresh()}):
             with self.assertRaises(ValueError):
-                drill.handback(**(dict(approved=True, exclusive=True, compatible=True,
-                                       checkpoint=self.start["checkpoint"],
-                                       pending=0, path="direct") | change))
+                drill.handback(**({"approved": True, "exclusive": True, "compatible": True,
+                                       "checkpoint": self.start["checkpoint"],
+                                       "pending": 0, "path": "direct"} | change))
         self.assertFalse(drill.resumed)

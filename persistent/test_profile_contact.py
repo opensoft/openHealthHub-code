@@ -35,7 +35,7 @@ class LocalProfilePair(unittest.TestCase):
             self.assertRaises(ValueError,self.desk.local_address,value,scope)
 
     def test_closure_and_receipts_are_both_required(self):
-        clean=dict(contacts=3,overlap=True,attendance=False,grants=0,qualification_seconds=0)
+        clean={"contacts": 3,"overlap": True,"attendance": False,"grants": 0,"qualification_seconds": 0}
         self.assertTrue(self.desk.checked(0,clean))
         for change in ({"contacts":2},{"grants":1},{"attendance":True},{"qualification_seconds":1},
                        {"overlap":1},{"unexpected":"raw"},{"grants":False}):

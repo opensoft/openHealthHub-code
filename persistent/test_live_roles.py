@@ -34,7 +34,7 @@ class LiveTests(unittest.TestCase):
         return self.api.Policy(slot, role, self.keys[slot][role].public, self.binding, self.proofs)
 
     def challenge(self, op, slot=0, tick=0, interval=0, row=None):
-        return q.Challenge(self.schedule, dict(slot=slot, operation=op, tick=tick, interval=interval, row=row))
+        return q.Challenge(self.schedule, {"slot": slot, "operation": op, "tick": tick, "interval": interval, "row": row})
 
     def move(self, age):
         self.wall.return_value = self.start+age
@@ -64,16 +64,18 @@ class LiveTests(unittest.TestCase):
     def test_enrolment_is_neither_open_nor_permission_for_another_role(self):
         policy = self.policy()
         policy.check(self.challenge("readiness").message("source"))
+        message = self.challenge("open").message("source")
         with self.assertRaises(ValueError):
-            policy.check(self.challenge("open").message("source"))
+            policy.check(message)
         with self.assertRaises(ValueError):
             self.api.Policy(0, "approver", self.keys[0]["destination"].public, self.binding, self.proofs)
 
     def test_wrong_scope_nonce_or_clock_is_terminal(self):
         policy = self.start_holder()
         msg = self.challenge("pulse", row=q.status(0, 0, False)).message("source")
+        mismatched = msg.replace(self.schedule.scope.encode(), fresh().encode())
         with self.assertRaises(ValueError):
-            policy.check(msg.replace(self.schedule.scope.encode(), fresh().encode()))
+            policy.check(mismatched)
         with self.assertRaises(ValueError):
             policy.check(msg)
 
@@ -83,33 +85,36 @@ class LiveTests(unittest.TestCase):
         policy.check(msg)
         with self.assertRaises(ValueError):
             policy.check(msg)
+        status = q.status(0, 0, True)
         with self.assertRaises(ValueError):
-            self.api.payload("pulse", 0, 60, 0, q.status(0, 0, True))
+            self.api.payload("pulse", 0, 60, 0, status)
 
     def test_missed_time_cannot_be_replayed(self):
         policy = self.start_holder()
         self.move(q.PERIOD)
+        message = self.challenge("pulse", row=q.status(0, 0, False)).message("source")
         with self.assertRaises(ValueError):
-            policy.check(self.challenge("pulse", row=q.status(0, 0, False)).message("source"))
+            policy.check(message)
 
     def test_observer_rejects_unverified_outcomes(self):
-        row = dict(commits=1, receipts=1, reads=1, direct=1, backlog=0, refused=0, latency_ms=200, peak_bytes=60,
-                   removed=True, fenced=True)
-        cap = dict(commits=1, refused=0, decision_limit=64, peak_decisions=6, peak_commits_per_second=1,
-                   peak_backlog=1, service_ms=15)
-        self.api.payload("measure", 0, 1, 1, dict(outcome=row, capacity=cap))
+        row = {"commits": 1, "receipts": 1, "reads": 1, "direct": 1, "backlog": 0, "refused": 0, "latency_ms": 200, "peak_bytes": 60,
+                   "removed": True, "fenced": True}
+        cap = {"commits": 1, "refused": 0, "decision_limit": 64, "peak_decisions": 6, "peak_commits_per_second": 1,
+                   "peak_backlog": 1, "service_ms": 15}
+        self.api.payload("measure", 0, 1, 1, {"outcome": row, "capacity": cap})
         for k in row:
             with self.assertRaises(ValueError):
-                self.api.payload("measure", 0, 1, 1, dict(outcome=row | {k: False}, capacity=cap))
+                self.api.payload("measure", 0, 1, 1, {"outcome": row | {k: False}, "capacity": cap})
         with self.assertRaises(ValueError):
-            self.api.payload("measure", 0, 1, 1, dict(outcome=row, capacity=cap | {"peak_decisions": 65}))
+            self.api.payload("measure", 0, 1, 1, {"outcome": row, "capacity": cap | {"peak_decisions": 65}})
 
     def test_successor_refuses_clock_alone(self):
         policy = self.policy(1, "operator")
         policy.check(self.challenge("readiness", 1).message("operator"))
         self.move(q.WINDOW)
+        message = self.challenge("open", 1, 5760, 96).message("operator")
         with self.assertRaises(ValueError):
-            policy.check(self.challenge("open", 1, 5760, 96).message("operator"))
+            policy.check(message)
 
     def test_handoff_requires_each_outgoing_signature(self):
         msg = self.challenge("close", 0, 5760, 96)

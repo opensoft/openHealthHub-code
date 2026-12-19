@@ -21,19 +21,22 @@ class LaunchTests(unittest.TestCase):
     def test_launch_needs_two_separately_controlled_endpoints(self):
         with self.live.Fleet() as fleet:
             original = [dict(r) for r in fleet.keys]
-            humans = dict(operator=original[1]["operator"].hex(), presence=original[1]["stop"].hex(),
-                          coordinator=original[1]["observer"].hex())
+            humans = {"operator": original[1]["operator"].hex(), "presence": original[1]["stop"].hex(),
+                          "coordinator": original[1]["observer"].hex()}
+            scope = fresh()
             with self.assertRaises(ValueError):
-                self.live.prepare(fresh(), ["f"*40]*3, fleet.keys, humans)
+                self.live.prepare(scope, ["f"*40]*3, fleet.keys, humans)
             self.assertEqual(original, fleet.keys)
+            scope = fresh()
             with self.assertRaises(ValueError):
-                self.live.prepare(fresh(), ["f"*40]*3, fleet.keys, {"presence": humans["presence"]})
+                self.live.prepare(scope, ["f"*40]*3, fleet.keys, {"presence": humans["presence"]})
 
     def test_attended_qualification_retired_before_any_probe(self):
         from unittest.mock import patch
         with patch.object(self.live, "cleared", side_effect=ValueError("gate")) as probe:
+            path = Path(".")
             with self.assertRaisesRegex(ValueError, "retired"):
-                self.live.run_day(Path("."))
+                self.live.run_day(path)
             probe.assert_not_called()
 
     def test_closed_fault_labels_only(self):
@@ -52,10 +55,11 @@ class LaunchTests(unittest.TestCase):
 
     def test_strict_limited_frames(self):
         from io import BytesIO
-        self.assertEqual(self.live.frame(BytesIO(b'{"port":12000}\n')), {"port":12000})
+        self.assertEqual({"port":12000}, self.live.frame(BytesIO(b'{"port":12000}\n')))
         for row in (b"", b"{}", b'[]\n', b" "*8192+b"{}\n"):
+            stream = BytesIO(row)
             with self.assertRaises(ValueError):
-                self.live.frame(BytesIO(row))
+                self.live.frame(stream)
 
     def test_loss_trips_stop_and_latches_before_connection(self):
         trip = Mock()
@@ -72,9 +76,9 @@ class LaunchTests(unittest.TestCase):
     def test_raw_channel_reply_is_matched_to_an_outstanding_role(self):
         bridge = self.live.Relay()
         with self.assertRaises(ValueError):
-            bridge.reply(dict(role="operator", signature="01"*64))
+            bridge.reply({"role": "operator", "signature": "01"*64})
         with self.assertRaises(ValueError):
-            bridge.reply(dict(role="presence", signature="01"*64))
+            bridge.reply({"role": "presence", "signature": "01"*64})
 
     def test_no_early_retirement_without_verified_closure(self):
         with ExitStack() as stack:

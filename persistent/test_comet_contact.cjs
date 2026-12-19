@@ -3,45 +3,46 @@ const assert = require("node:assert/strict")
 const api = typeof makeDesk === "function" ? makeDesk : null
 const scopeTest = "e".repeat(64), rolesTest = ["operator","coordinator","presence"]
 
-async function verifyDesk() {
+function proof(desk, role, key = require("node:crypto").generateKeyPairSync("ed25519")) {
+  const pub = key.publicKey.export({type:"spki",format:"der"}).subarray(12).toString("hex")
+  const message = desk.message(role, pub)
+  const signature = require("node:crypto").sign(null, Buffer.from(message), key.privateKey).toString("hex")
+  return {role, pub, signature}
+}
+function create(){
+  assert.equal(typeof api, "function")
+  return api(scopeTest)
+}
+
+function verifyDesk() {
   const cases = []
   function test(name, run) { cases.push([name, run]) }
-  async function proof(desk, role, key = require("node:crypto").generateKeyPairSync("ed25519")) {
-    const pub = key.publicKey.export({type:"spki",format:"der"}).subarray(12).toString("hex")
-    const message = desk.message(role, pub)
-    const signature = require("node:crypto").sign(null, Buffer.from(message), key.privateKey).toString("hex")
-    return {role, pub, signature}
-  }
-  function create(){
-    assert.equal(typeof api, "function")
-    return api(scopeTest)
-  }
-  test("restricted contact domain and manual steps",async()=>{
+  test("restricted contact domain and manual steps",()=>{
     const desk=create()
     assert.match(desk.message("operator","a".repeat(64)),/^openHealthHub\/persistent\/comet-contact\/v1/)
     assert.throws(()=>desk.message("open","a".repeat(64)))
     assert.throws(()=>desk.accept({role:"operator"}))
     assert.throws(()=>desk.summary())
-    const w=await proof(desk,"presence")
+    const w=proof(desk,"presence")
     assert.throws(()=>desk.accept(w))
   })
-  test("roster requires three distinct keys",async()=>{
+  test("roster requires three distinct keys",()=>{
     const desk=create(), pair=require("node:crypto").generateKeyPairSync("ed25519")
-    desk.accept(await proof(desk,"coordinator",pair))
-    const dup=await proof(desk,"presence",pair)
+    desk.accept(proof(desk,"coordinator",pair))
+    const dup=proof(desk,"presence",pair)
     assert.throws(()=>desk.accept(dup))
     assert.throws(()=>desk.summary())
   })
-  test("reject duplicates, cross-role and stale signatures",async()=>{
-    const desk=create(), packet=await proof(desk,"operator")
+  test("reject duplicates, cross-role and stale signatures",()=>{
+    const desk=create(), packet=proof(desk,"operator")
     assert.throws(()=>create().accept(packet))
     assert.throws(()=>desk.accept({...packet,role:"coordinator"}))
     assert.throws(()=>desk.accept({...packet,attendance:true}))
     desk.accept(packet)
     assert.throws(()=>desk.accept(packet))
   })
-  test("expired and cancelled checks stay held",async()=>{
-    const desk=create(), packet=await proof(desk,"operator")
+  test("expired and cancelled checks stay held",()=>{
+    const desk=create(), packet=proof(desk,"operator")
     desk.cancel()
     assert.throws(()=>desk.accept(packet))
     const next=create()
@@ -49,14 +50,14 @@ async function verifyDesk() {
     try { Date.now=()=>real()+600000; assert.throws(()=>next.accept(packet)); assert.throws(()=>next.preview()) }
     finally { Date.now=real }
   })
-  test("overlap proof must come from the original holders",async()=>{
+  test("overlap proof must come from the original holders",()=>{
     const desk=create(), crypto=require("node:crypto")
     const keys=rolesTest.map(()=>crypto.generateKeyPairSync("ed25519"))
-    for(let i=0;i<3;i++) desk.accept(await proof(desk,rolesTest[i],keys[i]))
+    for(let i=0;i<3;i++) desk.accept(proof(desk,rolesTest[i],keys[i]))
     assert.throws(()=>desk.summary())
-    const wrong=await proof(desk,"operator")
+    const wrong=proof(desk,"operator")
     assert.throws(()=>desk.accept(wrong))
-    for(let i=0;i<3;i++) desk.accept(await proof(desk,rolesTest[i],keys[i]))
+    for(let i=0;i<3;i++) desk.accept(proof(desk,rolesTest[i],keys[i]))
     assert.deepEqual(desk.summary(),{contacts:3,overlap:true,attendance:false,grants:0,qualification_seconds:0})
   })
   test("strict origin and loopback binding",()=>{
@@ -81,7 +82,7 @@ async function verifyDesk() {
   })
   let failed=0
   for (const [name,run] of cases) {
-    try {await run()} catch(err){failed++;console.log(name,err.name)}
+    try {run()} catch(err){failed++;console.log(name,err.name)}
   }
   console.log(cases.length+" cases, "+failed+" failed")
   if(failed)process.exitCode=1

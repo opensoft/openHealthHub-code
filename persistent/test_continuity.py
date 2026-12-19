@@ -80,8 +80,9 @@ class Continuity(unittest.TestCase):
         for name, body in (("PG_VERSION", None), ("global/pg_control", None),
                            ("global/pg_control", b"")):
             raw = self.archive(alter=(name, body))
+            checksum = sha256(raw).hexdigest()
             with self.assertRaises(ValueError):
-                self.api.install_copy(root/"new", raw, sha256(raw).hexdigest())
+                self.api.install_copy(root/"new", raw, checksum)
             self.assertFalse((root/"new").exists())
 
     def test_cold_image_confined_to_virgin_target(self):
@@ -90,12 +91,14 @@ class Continuity(unittest.TestCase):
         raw = self.archive()
         self.api.install_copy(target, raw, sha256(raw).hexdigest())
         (target/"sentinel").write_bytes(b"keep")
+        checksum = sha256(raw).hexdigest()
         with self.assertRaises(ValueError):
-            self.api.install_copy(target, raw, sha256(raw).hexdigest())
+            self.api.install_copy(target, raw, checksum)
         self.assertEqual((target/"sentinel").read_bytes(), b"keep")
         raw = self.archive("../other")
+        checksum = sha256(raw).hexdigest()
         with self.assertRaises(ValueError):
-            self.api.install_copy(root/"second", raw, sha256(raw).hexdigest())
+            self.api.install_copy(root/"second", raw, checksum)
         self.assertFalse((root/"other").exists())
         self.assertFalse((root/"second").exists())
 
@@ -104,8 +107,9 @@ class Continuity(unittest.TestCase):
         for i, mode in enumerate((None, "PG_VERSION", "link", "missing")):
             raw = self.archive(mode)
             expected = fresh() if mode is None else sha256(raw).hexdigest()
+            destination = root/str(i)
             with self.assertRaises(ValueError):
-                self.api.install_copy(root/str(i), raw, expected)
+                self.api.install_copy(destination, raw, expected)
             self.assertFalse((root/str(i)).exists())
 
     def test_interrupted_install_publishes_nothing_and_permits_clean_retry(self):
@@ -149,8 +153,9 @@ class Continuity(unittest.TestCase):
         image.put(0, data)
         with self.assertRaises(ValueError):
             image.put(0, data)
+        scope = fresh()
         with self.assertRaises(ValueError):
-            image.seal(fresh())
+            image.seal(scope)
         image.seal(sha256(data).hexdigest())
         with self.assertRaises(ValueError):
             image.put(1, data)

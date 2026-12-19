@@ -9,10 +9,10 @@ KEYS = {"purpose", "owner", "clock", "storage", "policy", "version", "deletion",
 
 
 def synthetic_policies():
-    return {name: dict(purpose="qualification", owner="synthetic-custodian",
-                       clock="first creation", storage=store, policy="disposable-"+name,
-                       version="1", deletion="remove all copies", verification="external receipt",
-                       exception="none", scope="synthetic", expires=DAY)
+    return {name: {"purpose": "qualification", "owner": "synthetic-custodian",
+                       "clock": "first creation", "storage": store, "policy": "disposable-"+name,
+                       "version": "1", "deletion": "remove all copies", "verification": "external receipt",
+                       "exception": "none", "scope": "synthetic", "expires": DAY}
             for name, store in CLASSES.items()}
 
 

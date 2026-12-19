@@ -105,9 +105,9 @@ def summary(plan, rows, elapsed_ms, removed, closed):
         if new and (index+1)*PERIOD % plan.window:
             changes += 1
     require(new and changes > 0)
-    return dict(kind=plan.kind, measured_ms=elapsed_ms, modeled_seconds=plan.modeled_seconds(body),
-                intervals=len(rows), samples=len(rows), handovers=2, successions=changes,
-                decisions=sum(row.decisions for row in rows), peak_decisions=peak,
-                least_margin_ms=min(margins), worst_elapsed_ms=PERIOD-min(margins),
-                commits=len(rows), reads=len(rows), direct=len(rows), receipts=len(rows),
-                windows_ms=[0, plan.window, 2*plan.window, body])
+    return {"kind": plan.kind, "measured_ms": elapsed_ms, "modeled_seconds": plan.modeled_seconds(body),
+                "intervals": len(rows), "samples": len(rows), "handovers": 2, "successions": changes,
+                "decisions": sum(row.decisions for row in rows), "peak_decisions": peak,
+                "least_margin_ms": min(margins), "worst_elapsed_ms": PERIOD-min(margins),
+                "commits": len(rows), "reads": len(rows), "direct": len(rows), "receipts": len(rows),
+                "windows_ms": [0, plan.window, 2*plan.window, body]}

@@ -17,10 +17,10 @@ def now():
 
 def review(job):
     event = job["event"]
-    return dict(delivery=event["delivery_id"], nonce=ident(), consent=True, finality=True,
-                revision=1, source=event["source_id"], link=event["link_id"],
-                lineage=receipt(job)["event_sha256"], mapping=event["mapping_pin"],
-                facts="2.0", relationship="1.0", purpose="billing")
+    return {"delivery": event["delivery_id"], "nonce": ident(), "consent": True, "finality": True,
+                "revision": 1, "source": event["source_id"], "link": event["link_id"],
+                "lineage": receipt(job)["event_sha256"], "mapping": event["mapping_pin"],
+                "facts": "2.0", "relationship": "1.0", "purpose": "billing"}
 
 
 class Writer(unittest.TestCase):
@@ -61,9 +61,9 @@ class Writer(unittest.TestCase):
             observe = lambda: row
         approval = (self.external_approval if observe == getattr(self, "installed_target", None)
                     else profile.Approval(release.public, digest(raw), digest(members["operator.md"])))
-        inputs = dict(manifest=raw, signature=release.sign(profile.DOMAIN + raw),
-                      approval=approval,
-                      observe=observe)
+        inputs = {"manifest": raw, "signature": release.sign(profile.DOMAIN + raw),
+                      "approval": approval,
+                      "observe": observe}
         topology = profile.snapshot(inputs["observe"])
         proof = release.sign(self.exchange.enrollment_message(digest(raw), self.binding,
                                                                decision, topology))
@@ -207,8 +207,8 @@ class Writer(unittest.TestCase):
         previous = original["change"]["targets"]
         following["sequence"] = 2
         following["event"].update(encounter_ref=original["encounter_ref"],
-                                  change=dict(type="correction", previous=previous,
-                                              targets=[previous[0] | {"version": 2}]))
+                                  change={"type": "correction", "previous": previous,
+                                              "targets": [previous[0] | {"version": 2}]})
         self.ok("admit", item=following)
         delivery = following["event"]["delivery_id"]
         token = self.ok("lease", delivery=delivery)["token"]
@@ -224,7 +224,7 @@ class Writer(unittest.TestCase):
         withdrawal = deepcopy(self.job)
         event = withdrawal["event"]
         event.update(source_event_id=ident(), message_id=ident(), delivery_id=ident(),
-                     change=dict(type="withdrawal", reason="withdrawn", targets=event["change"]["targets"]))
+                     change={"type": "withdrawal", "reason": "withdrawn", "targets": event["change"]["targets"]})
         withdrawal["sequence"] = 2
         self.reject_signed("history", item=withdrawal, prior=self.delivery)
 
@@ -258,11 +258,13 @@ class Writer(unittest.TestCase):
             read, write = os.pipe()
             try:
                 os.write(write, b"{")
-                with self.assertRaises(TimeoutError):
-                    if writing:
-                        self.exchange.write_frame(write, b"x"*262144, now()+30)
-                    else:
-                        self.exchange.read_frame(read, now()+30)
+                deadline = now()+30
+                if writing:
+                    with self.assertRaises(TimeoutError):
+                        self.exchange.write_frame(write, b"x"*262144, deadline)
+                else:
+                    with self.assertRaises(TimeoutError):
+                        self.exchange.read_frame(read, deadline)
             finally:
                 os.close(read)
                 os.close(write)
@@ -336,8 +338,10 @@ class Writer(unittest.TestCase):
         checkpoint = self.api.state["checkpoint"]
         self.api.stop()
         self.api = self.new_channel()
+        def observe():
+            return fresh()
         with self.assertRaises(ValueError):
-            self.api.recover(point, lambda: fresh())
+            self.api.recover(point, observe)
         self.api = self.new_channel()
         self.api.recover(point, lambda: checkpoint)
         self.assertEqual(self.api.state["settled"], 1)
@@ -404,9 +408,9 @@ class Writer(unittest.TestCase):
             self.assertIsNone(process.poll())
             self.assertEqual(sql("SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND granted"), "1")
             self.assertEqual((self.work / "witness").read_text(), checkpoint)
-            row = dict(alive=True, authority=True, storage=True, route="active", authorized=1,
-                       queued=self.api.state["jobs"], held=0, uncertain=0, rejected=0, expired=0,
-                       disposal="pending", progress=self.api.state["settled"])
+            row = {"alive": True, "authority": True, "storage": True, "route": "active", "authorized": 1,
+                       "queued": self.api.state["jobs"], "held": 0, "uncertain": 0, "rejected": 0, "expired": 0,
+                       "disposal": "pending", "progress": self.api.state["settled"]}
             status = receiver.sample(recovery.telemetry.sign(key, step, row))
             if step == 0:
                 # Anchor to the first completed observation. Query latency is not stall time.
@@ -480,8 +484,10 @@ class Writer(unittest.TestCase):
         self.api.stop()
         self.api = self.new_channel()
         proof = iter((checkpoint, fresh()))
+        def observe():
+            return next(proof)
         with self.assertRaises(ValueError):
-            self.api.recover(point, lambda: next(proof))
+            self.api.recover(point, observe)
         with self.assertRaises(ValueError):
             self.api.open()
         self.assertIsNone(self.api.state)
@@ -716,7 +722,7 @@ class Writer(unittest.TestCase):
         self.start()
         token = self.lease()
         for attempt in (1, 2, 3):
-            args = dict(delivery=self.delivery, token=token, absent=True)
+            args = {"delivery": self.delivery, "token": token, "absent": True}
             self.reject_signed("retry", **args)
             time.sleep(30.1)
             if attempt == 3:
@@ -765,7 +771,7 @@ class Writer(unittest.TestCase):
         withdrawal = deepcopy(self.job)
         event = withdrawal["event"]
         event.update(source_event_id=ident(), message_id=ident(), delivery_id=ident(),
-                     change=dict(type="withdrawal", reason="withdrawn", targets=event["change"]["targets"]))
+                     change={"type": "withdrawal", "reason": "withdrawn", "targets": event["change"]["targets"]})
         withdrawal["sequence"] = 2
         self.deny("admit", item=withdrawal)
         self.settle()

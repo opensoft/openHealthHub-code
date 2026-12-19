@@ -47,9 +47,9 @@ class Outage:
         sites.require(due <= now() < due+5000)
         packet = None
         if present:
-            row = dict(alive=True, authority=True, storage=True, route="paused", authorized=1,
-                       queued=0, held=0, uncertain=0, rejected=0, expired=0,
-                       disposal="pending", progress=1)
+            row = {"alive": True, "authority": True, "storage": True, "route": "paused", "authorized": 1,
+                       "queued": 0, "held": 0, "uncertain": 0, "rejected": 0, "expired": 0,
+                       "disposal": "pending", "progress": 1}
             packet = recovery.telemetry.sign(self.key, slot, row)
         return self.receiver.sample(packet)
 
@@ -103,8 +103,8 @@ class Failover(Peers):
         if message.startswith(STOP):
             command = json.loads(message[len(STOP):])
             sites.require(role == "fence" and token(self.scope) and token(command.get("nonce"))
-                          and command == dict(action="fence", scope=self.scope, audience=PROFILE,
-                                              nonce=command["nonce"]))
+                          and command == {"action": "fence", "scope": self.scope, "audience": PROFILE,
+                                              "nonce": command["nonce"]})
         elif message.startswith(REQUEST):
             sites.require(json.loads(message[len(REQUEST):])["role"] == role)
         elif message.startswith(RECOVERY):
@@ -207,8 +207,8 @@ class Failover(Peers):
                 and now() < self.window and self.inspect_journal(self.successor))
 
     def decision(self):
-        return dict(scope=self.scope, origin=self.saved[0]["checkpoint"], worker=self.workers[1],
-                    generation=2, path="persistent", checkpoint=self.successor)
+        return {"scope": self.scope, "origin": self.saved[0]["checkpoint"], "worker": self.workers[1],
+                    "generation": 2, "path": "persistent", "checkpoint": self.successor}
 
     def handback(self):
         sites.require(self.duration is not None and not self.approved and self.grant is not None)
@@ -233,10 +233,10 @@ class Failover(Peers):
         sites.require(operation != "loss" and self.completed is None)
         if operation == "compare":
             sites.require(self.returned and self.current() and self.saved[1] == self.histories())
-        actions = dict(role_key=self.role_key, sign_role=self.sign_role, store=self.store,
-                       seal=self.seal, recover=self.recover, fetch=self.fetch,
-                       await_sample=self.await_sample, observe=self.observe,
-                       handback=self.handback, phase=lambda: "return" if self.removed else "source")
+        actions = {"role_key": self.role_key, "sign_role": self.sign_role, "store": self.store,
+                       "seal": self.seal, "recover": self.recover, "fetch": self.fetch,
+                       "await_sample": self.await_sample, "observe": self.observe,
+                       "handback": self.handback, "phase": lambda: "return" if self.removed else "source"}
         if operation in actions:
             return actions[operation](**fields)
         return super().handle(operation, **fields)
