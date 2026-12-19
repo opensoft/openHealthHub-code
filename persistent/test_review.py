@@ -292,6 +292,15 @@ class IndependentObservation(unittest.TestCase):
         history.relay.handle.return_value = False
         self.assertFalse(history.permitted(grant))
 
+    def test_both_observers_exclude_markers_before_reporting_a_journal(self):
+        with patch.object(q.subprocess, "run", return_value=Row(stderr=b"held")) as invoke:
+            self.assertFalse(q.inspect_journal("writer", "x"*64))
+            query = invoke.call_args.args[0][-1]
+        for marker in q.MARKERS:
+            self.assertIn(marker.hex(), query)
+            self.assertIn(marker.hex(), r.Journal.script)
+        self.assertIn(repr(query), r.Journal.script)
+
     def test_physical_backup_and_output_must_reject_fact_markers(self):
         from persistent import recovery
         from tempfile import TemporaryDirectory
