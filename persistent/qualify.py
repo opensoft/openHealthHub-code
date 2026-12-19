@@ -227,10 +227,15 @@ def preflight(head):
         probe = target_code(head) + "print('ready', flush=True)\n"
         if abandon:
             probe += "import time; time.sleep(40)"
-        result = subprocess.run(command(name, 7 if abandon else 24, probe), timeout=40,
-                                capture_output=True, input=b"")
-        sites.launcher.removed(name)
-        sites.require(result.returncode == (137 if abandon else 0) and result.stdout == b"ready\n")
+        with sites.pool() as active:
+            proc = active[name] = subprocess.Popen(command(name, 7 if abandon else 24, probe),
+                                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                   stderr=subprocess.DEVNULL)
+            try:
+                output, _ = proc.communicate(b"", timeout=40)
+            finally:
+                proc.stdout.close()
+            sites.require(proc.returncode == (137 if abandon else 0) and output == b"ready\n")
 
 
 def owns_marker(target, expected, key):

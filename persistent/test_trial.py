@@ -62,11 +62,11 @@ class Ledger(unittest.TestCase):
         base = dict(accepted=2, receipts=2, events=2, deliveries=2,
                     outbound=0, billing=0, batches=0, encounters=2, evidence=2)
         after = dict(accepted=3, receipts=3, events=3, deliveries=3,
-                     outbound=0, billing=0, batches=0, encounters=3, evidence=3)
-        self.w.effect(base, after)
-        for key in ("accepted","receipts","events","deliveries","outbound","billing","batches"):
+                     outbound=0, billing=0, batches=0, encounters=3, evidence=4)
+        self.w.reviewed_effect(base, after)
+        for key in ("accepted","receipts","events","deliveries","outbound","billing","batches","evidence","encounters"):
             with self.assertRaises(ValueError):
-                self.w.effect(base, after | {key:after[key]+1})
+                self.w.reviewed_effect(base, after | {key:after[key]+1})
 
     def test_cumulative_receipts_and_fresh_read(self):
         receipts = {"first":"one","new":"two"}

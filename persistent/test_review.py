@@ -111,7 +111,7 @@ class CollectedProof(unittest.TestCase):
             plan = r.Schedule(kind)
             times = [[5000*i + n for n in (1, 2, 30)] for i in range(plan.count)]
             rows = [Interval(i, *t, i*3//plan.count, i//2+1, 7-i%2, i%2 == 1,
-                             tuple(f"private-{i}-{n}" for n in range(5)), (1,1,1,1,0))
+                             tuple(f"private-{i}-{n}" for n in range(7)), (1,1,1,1,0))
                     for i, t in enumerate(times)]
             self.assertEqual(r.interval_timings(plan, rows, times), times)
             for altered in (times[::96], times[::-1], [[1, 2, 31]]+times[1:],
@@ -373,25 +373,101 @@ class IndependentObservation(unittest.TestCase):
             peer.restored(self.state)
         self.assertIsNone(peer.duration)
 
-    def test_direct_control_requires_one_independent_complete_effect(self):
+    def test_disrupted_preflight_always_verifies_disposal(self):
+        for error in (q.subprocess.TimeoutExpired("probe", 40), KeyboardInterrupt()):
+            proc = Mock()
+            proc.communicate.side_effect = error
+            with patch.object(q, "target_code", return_value=""), \
+                    patch.object(q, "command", return_value=["probe"]), \
+                    patch.object(q.subprocess, "Popen", return_value=proc), \
+                    patch.object(q.sites.launcher, "cleanup") as cleanup:
+                with self.assertRaises(type(error)):
+                    q.preflight("a"*40)
+                cleanup.assert_called_once()
+                [(name, client)] = cleanup.call_args.args[0]
+                self.assertRegex(name, r"^ohh-015-probe-[0-9a-f]{32}$")
+                self.assertIs(client, proc)
+
+    def test_incomplete_preflight_cleanup_stops_second_probe(self):
+        proc = Mock(returncode=0)
+        proc.communicate.return_value = b"ready\n", b""
+        with patch.object(q, "target_code", return_value=""), \
+                patch.object(q, "command", return_value=["probe"]), \
+                patch.object(q.subprocess, "Popen", return_value=proc) as launch, \
+                patch.object(q.sites.launcher, "removed"), \
+                patch.object(q.sites.launcher, "cleanup", side_effect=RuntimeError("unverified")):
+            with self.assertRaisesRegex(RuntimeError, "unverified"):
+                q.preflight("a"*40)
+            launch.assert_called_once()
+
+    def test_consumed_read_must_match_before_checkpoint_or_handback(self):
+        for test in ("test_native_cold_restore", "test_native_failover"):
+            for reads in ([], ["foreign"], ["nonce", "extra"], ["nonce", "nonce"]):
+                with self.subTest(test=test, reads=reads):
+                    peer = self.peer()
+                    del peer.histories
+                    peer.test, peer.fence_generation = test, 1
+                    peer.committed = lambda: {"status": "accepted"}
+                    peer.relay, peer.sites, peer.job = Mock(), [0], {}
+                    peer.relay.handle.return_value = {"accepted": 1}
+                    peer.relay.call.return_value = {"reads": reads, "receipts": {"first": 1}}
+                    with self.assertRaises(ValueError):
+                        peer.checkpoint(self.state, "nonce")
+                    self.assertIsNone(peer.saved)
+                    peer.relay.call.return_value["reads"] = ["nonce"]
+                    peer.checkpoint(self.state, "nonce")
+                    self.assertIsNotNone(peer.saved)
+                    peer.relay.call.return_value["reads"] = reads
+                    with self.assertRaises(ValueError):
+                        peer.histories()
+                    self.assertIsNone(peer.duration)
+
+    def comparison(self, *, direct=None, mediated=None, counters=None):
         peer = self.peer()
         peer.test, peer.duration = "test_native_recovered_reply", 1
         peer.lookup, peer.interrupted = True, None
-        peer.job = dict(event=dict(message_id="first"))
+        peer.job = dict(event=dict(message_id="first", source_event_id="source", delivery_id="delivery"))
         peer.bindings, peer.sites = [{}, {}, {}], range(3)
         base = dict(accepted=0, receipts=0, events=0, deliveries=0, billing=0, batches=0, outbound=0,
                     evidence=0, encounters=0)
         peer.before = [base]*3
         good = dict(base, accepted=1, receipts=1, events=1, deliveries=1, encounters=1)
-        ledger = {"first":1}
+        observed = dict(good, evidence=2) | (mediated or {})
+        control = dict(message_id="second", source_event_id="other", delivery_id="separate") | (direct or {})
+        ledger = {"first": 1}
         peer.relay = Mock()
+        peer.relay.call.side_effect = [dict(receipts=ledger, reads=["nonce"]), ledger]
+        peer.relay.handle.side_effect = [observed, base, base, control, True, True,
+                                         "read_final_facts", 1, observed, base, good | (counters or {})]
+        return peer
+
+    def test_direct_control_requires_one_independent_complete_effect(self):
+        self.assertTrue(self.comparison().compare("nonce"))
         for name, wrong in (("accepted",2), ("receipts",0), ("events",0), ("deliveries",0),
                             ("evidence",1), ("encounters",0), ("billing",1), ("batches",1), ("outbound",1)):
-            peer.relay.call.side_effect = [dict(receipts=ledger, reads=["nonce"]), ledger]
-            peer.relay.handle.side_effect = [good,base,base,dict(message_id="other"),True,True,
-                                             "read_final_facts",1,good,base,good | {name:wrong}]
+            peer = self.comparison(counters={name: wrong})
             with self.assertRaises(ValueError):
                 peer.compare("nonce")
+            self.assertEqual(peer.relay.handle.call_count, 11)
+
+    def test_review_requires_exact_encounter_and_evidence(self):
+        self.assertTrue(self.comparison().compare("nonce"))
+        for field, wrong in (("encounters",0), ("encounters",2), ("evidence",1), ("evidence",3)):
+            peer = self.comparison(mediated={field: wrong})
+            with self.subTest(field=field, value=wrong):
+                with self.assertRaises(ValueError):
+                    peer.compare("nonce")
+                self.assertEqual(peer.relay.handle.call_count, 3)
+
+    def test_independent_source_message_delivery_and_read(self):
+        for field, value in (("source_event_id","source"), ("delivery_id","delivery"),
+                             ("message_id","first"), ("source_event_id","delivery"),
+                             ("delivery_id","nonce"), ("source_event_id",""), ("message_id",None)):
+            peer = self.comparison(direct={field: value})
+            with self.subTest(field=field, value=value):
+                with self.assertRaises(ValueError):
+                    peer.compare("nonce")
+                self.assertEqual(peer.relay.handle.call_count, 4)
 
     def test_historical_authority_never_signs_a_start_or_admission(self):
         for cmd in (dict(op="admit", item={"event":{}}),

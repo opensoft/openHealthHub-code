@@ -2,7 +2,6 @@
 from contextlib import ExitStack
 from importlib import util
 from pathlib import Path
-import json
 import socket
 import sys
 import unittest

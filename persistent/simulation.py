@@ -75,7 +75,7 @@ class Interval:
         require(self.index == expected and self.slot == slot and type(self.fenced) is bool)
         require(left <= self.sample <= self.start < self.finish < right)
         require(self.counts == (1, 1, 1, 1, 0) and all(number(x) for x in self.counts))
-        require(len(self.identities) == len(set(self.identities)) == 5
+        require(len(self.identities) == len(set(self.identities)) == 7
                 and all(type(x) is str and 0 < len(x) <= 128 for x in self.identities))
         require(self.decisions in (6, 7))
         if right % plan.window == 0:

@@ -4,7 +4,7 @@ import json
 from distribution import seal
 from installed import run as sites
 from persistent.exchange import ACCEPTED, Session, canonical, digest, now
-from persistent.peer_case import Peers, direct_effect, effect, verify_fence
+from persistent.peer_case import Peers, comparison_ids, direct_effect, reviewed_effect, verify_fence
 from persistent.qualification import Load, require
 from persistent.endurance import number
 
@@ -165,10 +165,11 @@ class Warm(Peers):
         self.history = self.observe()
         after = self.ledgers()
         require(after[1:] == self.before[1:])
-        effect(self.before[0], after[0])
+        reviewed_effect(self.before[0], after[0])
         self.direct = self.bindings[2] | self.relay.handle(2, "sign", visit=len(self.tasks))
         event = self.job["event"]
-        require(self.direct["message_id"] != event["message_id"] and self.control.live())
+        identities = comparison_ids(event, nonce, self.direct)
+        require(self.control.live())
         require(self.relay.handle(2, "start", mid=self.direct["message_id"]) is True)
         require(self.relay.handle(2, "deliver") is True)
         require(self.relay.handle(2, "confirm", event=self.direct) == "read_final_facts")
@@ -177,8 +178,7 @@ class Warm(Peers):
         require(final[:2] == after[:2])
         direct_effect(after[2], final[2])
         self.before = final
-        self.identities = (event["source_event_id"], event["message_id"],
-                           event["delivery_id"], nonce, self.direct["message_id"])
+        self.identities = identities
         self.tasks.append(self.job)
         self.total += self.meter.decisions
         return True

@@ -36,7 +36,7 @@ class Timing(unittest.TestCase):
         left, _, slot = (plan or self.trial).bounds(i)
         return self.s.Interval(i, left+2, left+3, left+3900, slot, i//2+1,
                                6 if i < 2 else 7 if i % 2 == 0 else 6,
-                               (i % 2) == 1, tuple(str(i*5+j) for j in range(5)),
+                               (i % 2) == 1, tuple(str(i*7+j) for j in range(7)),
                                (1, 1, 1, 1, 0))
 
     def test_twelve_real_intervals_no_credit(self):
@@ -85,8 +85,16 @@ class Timing(unittest.TestCase):
 
     def test_duplicate_native_ids_or_direct_reuse(self):
         self.reject(identities=self.row(1).identities)
-        self.reject(identities=("a", "b", "c", "d", "a"))
-        self.reject(identities=("a", "b", "c", "d", ""))
+        self.reject(identities=("a", "b", "c", "d", "e", "f", "a"))
+        self.reject(identities=("a", "b", "c", "d", "e", "f", ""))
+
+    def test_complete_direct_identity_required_each_interval(self):
+        current = self.row(3).identities
+        self.assertEqual(len(current), 7)
+        self.reject(identities=current[:5])
+        for i in (4, 5, 6):
+            for value in (current[0], self.row(1).identities[i], self.row(2).identities[2], ""):
+                self.reject(identities=current[:i]+(value,)+current[i+1:])
 
     def test_unsafe_handback_or_wrong_window(self):
         self.reject(slot=1)

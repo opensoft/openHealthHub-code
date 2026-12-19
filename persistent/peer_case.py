@@ -18,6 +18,20 @@ def effect(before, after):
     sites.require(after["outbound"] == 0)
 
 
+def reviewed_effect(before, after):
+    # The final encounter and its single condition each contribute one evidence row.
+    effect(before, after)
+    sites.require(number(after["encounters"]) and after["encounters"] == before["encounters"]+1)
+    sites.require(number(after["evidence"]) and after["evidence"] == before["evidence"]+2)
+
+
+def comparison_ids(event, nonce, direct):
+    fields = ("source_event_id", "message_id", "delivery_id")
+    values = tuple(event.get(k) for k in fields) + (nonce,) + tuple(direct.get(k) for k in fields)
+    sites.require(all(type(v) is str and 0 < len(v) <= 128 for v in values) and len(set(values)) == 7)
+    return values
+
+
 def direct_effect(before, after):
     effect(before, after)
     sites.require(number(after["evidence"]) and after["evidence"] == before["evidence"])
@@ -154,8 +168,11 @@ class Peers:
         return True
 
     def histories(self):
-        return digest([self.committed(), self.relay.handle(0, "ledger"),
-                       self.relay.call(self.sites[0], "observe", tasks=[self.job], held=[])])
+        committed = self.committed()
+        ledger = self.relay.handle(0, "ledger")
+        source = self.relay.call(self.sites[0], "observe", tasks=[self.job], held=[])
+        sites.require(source.get("reads") == [self.query["request_id"]])
+        return digest([committed, ledger, source])
 
     def loss(self):
         sites.require(self.saved is not None and self.failed_at is None)
@@ -411,10 +428,10 @@ class Peers:
         sites.require(source["reads"] == [nonce])
         after = [self.relay.handle(i, "ledger") for i in range(3)]
         sites.require(after[1:] == self.before[1:])
-        effect(self.before[0], after[0])
+        reviewed_effect(self.before[0], after[0])
         # Independently commit a different notification on the direct pair.
         control = self.bindings[2] | self.relay.handle(2, "sign", visit=0)
-        sites.require(control["message_id"] != self.job["event"]["message_id"])
+        comparison_ids(self.job["event"], nonce, control)
         sites.require(self.relay.handle(2, "start", mid=control["message_id"]) is True)
         sites.require(self.relay.handle(2, "deliver") is True)
         sites.require(self.relay.handle(2, "confirm", event=control) == "read_final_facts")

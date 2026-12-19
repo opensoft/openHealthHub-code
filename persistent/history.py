@@ -1,7 +1,7 @@
 """PD4.5. An installed historical grant never enables an ordinary operation."""
 from installed.run import require
 from persistent.exchange import digest
-from persistent.peer_case import Peers, effect
+from persistent.peer_case import Peers, effect, reviewed_effect
 
 
 class History(Peers):
@@ -45,7 +45,7 @@ class History(Peers):
         self.original = self.job["event"]
         self.retained = self.relay.handle(0, "preservation")
         self.prior_counts = [self.relay.handle(i, "ledger") for i in range(3)]
-        effect(self.before[0], self.prior_counts[0])
+        reviewed_effect(self.before[0], self.prior_counts[0])
         require(self.retained and self.prior_counts[1:] == self.before[1:])
         require(self.relay.handle(0, "end_link"))
         require(self.relay.handle(0, "withdraw", visit=0, permitted=False) is None)

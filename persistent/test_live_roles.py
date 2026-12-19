@@ -1,7 +1,6 @@
 """No live identities, grants, presence signals or elapsed credit in this suite."""
 from contextlib import ExitStack
 import importlib.util
-import json
 from pathlib import Path
 import sys
 import unittest

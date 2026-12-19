@@ -40,24 +40,63 @@ class Rotation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.r.Turnover(self.day).acquire(0,p)
 
+    def eligible(self):
+        from contextlib import ExitStack
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        chain, peer = self.r.Turnover(self.day), self.fresh()
+        peer.signer = self.r.q.Signer(stack)
+        chain.acquire(0, peer)
+        peer.fence_generation = chain.size//2
+        peer.workers = [f"writer-{i}" for i in range(peer.fence_generation)]
+        peer.history, peer.reads, peer.tasks = (list(range(chain.size)) for _ in range(3))
+        peer.point, peer.generations = "checkpoint", [13]*peer.fence_generation
+        peer.before = [{"accepted": chain.size}]
+        peer.ledgers = Mock(return_value=[{"accepted": chain.size}])
+        peer.meter = SimpleNamespace(backlog=0)
+        return chain, peer, [SimpleNamespace(fenced=i%2 == 1) for i in range(chain.size)]
+
     def test_no_advance_on_missing_removal(self):
-        self.chain.acquire(0, self.fresh())
         for receipt in (False, 1, None):
+            chain, peer, rows = self.eligible()
+            chain.reconcile(0, peer, rows)
             with self.assertRaises(ValueError):
-                self.chain.release(0, receipt)
-        with self.assertRaises(ValueError):
-            self.chain.acquire(1, self.fresh())
+                chain.release(0, receipt)
+            self.assertTrue(chain.reconciled)
+            self.assertIs(chain.owner, peer)
+            self.assertEqual(chain.next, 0)
+            with self.assertRaises(ValueError):
+                chain.acquire(1, self.fresh())
+            chain.release(0, True)
+            self.assertEqual(chain.next, 1)
+            self.assertIsNone(chain.owner)
 
     def test_incomplete_or_unfenced_peer_cannot_close(self):
-        p = self.fresh()
-        self.chain.acquire(0,p)
-        for name,value in (("running",True),("pending","late"),("waiting",True),
-                           ("workers",["w"]),("point","unknown")):
-            setattr(p,name,value)
-            with self.assertRaises(ValueError):
-                self.chain.reconcile(0,p,[])
-        with self.assertRaises(ValueError):
-            self.chain.release(0, True)
+        for field in ("running", "pending", "waiting", "workers", "point", "unfenced",
+                      "rows", "history", "reads", "tasks", "ledgers", "backlog",
+                      "duplicate", "fence_generation"):
+            with self.subTest(field=field):
+                chain, peer, rows = self.eligible()
+                if field == "rows":
+                    rows.pop(0)
+                elif field == "unfenced":
+                    rows[-1].fenced = False
+                elif field in ("history", "reads", "tasks", "workers"):
+                    getattr(peer, field).pop()
+                elif field == "duplicate":
+                    peer.workers[-1] = peer.workers[0]
+                elif field == "ledgers":
+                    peer.ledgers.return_value[0]["accepted"] -= 1
+                elif field == "backlog":
+                    peer.meter.backlog = 1
+                else:
+                    setattr(peer, field, {"running": True, "pending": "late", "waiting": True,
+                                          "point": None, "fence_generation": 0}[field])
+                with self.assertRaises(ValueError):
+                    chain.reconcile(0, peer, rows)
+                self.assertFalse(chain.reconciled)
+                with self.assertRaises(ValueError):
+                    chain.release(0, True)
 
     def test_only_matching_inert_visits_extended(self):
         visits = self.r.Visits(24)
