@@ -24,7 +24,7 @@ from persistent.profile_contact import NODE, NODE_HASH
 from persistent.qualification import require
 
 DESK = Path(__file__).with_name("live_desk.cjs")
-DIGEST = "335514fecedd00f14dd7fdbb3ebcd9e625b3b25526823a4fb2e4cd75447dd737"
+DIGEST = "b692ccafe7131043665048b3ed8c2b5c985087199f45aabbc1f93c9684d9c4fb"
 
 
 def program(scope, heads):

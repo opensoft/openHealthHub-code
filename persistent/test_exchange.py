@@ -46,7 +46,7 @@ class Writer(unittest.TestCase):
 
         return signer.public, decide
 
-    def setup_writer(self, initialize=True):
+    def setup_writer(self, initialize=True, *, observe=None):
         self.approval = None
         decision, decide = self.decisions()
         release = self.keys["release"]
@@ -55,12 +55,12 @@ class Writer(unittest.TestCase):
         source = (ROOT.parent / "source-revision").read_text()
         raw = profile.inventory(source, members)
         self.rig = Rig(self, self.keys, digest(raw), live=True)
-        observe = getattr(self, "installed_target", None)
         if observe is None:
             row = target()
             observe = lambda: row
-        approval = (self.external_approval if observe == getattr(self, "installed_target", None)
-                    else profile.Approval(release.public, digest(raw), digest(members["operator.md"])))
+            approval = profile.Approval(release.public, digest(raw), digest(members["operator.md"]))
+        else:
+            approval = self.external_approval
         inputs = {"manifest": raw, "signature": release.sign(profile.DOMAIN + raw),
                       "approval": approval,
                       "observe": observe}

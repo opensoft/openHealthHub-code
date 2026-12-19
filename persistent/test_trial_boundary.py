@@ -14,10 +14,7 @@ class Boundary(unittest.TestCase):
         peer.running, peer.opened_generation = False, True
         peer.confirm_return({"command":{"op":"resume"}})
         peer.meter.admit(trial.now())
-        try:
-            peer.meter.accepted("admit")
-        except TypeError:
-            self.fail("installed acceptance callback needs a clock")
+        peer.meter.accepted("admit")
         self.assertEqual((peer.meter.decisions, peer.meter.backlog), (1, 1))
         with self.assertRaises(ValueError):
             peer.meter.accepted("admit")
@@ -43,10 +40,7 @@ class Boundary(unittest.TestCase):
         pending = Mock()
         pending.done.side_effect = [False, True]
         pending.result.return_value = "closed"
-        try:
-            self.assertEqual(control.supervise(pending), "closed")
-        except ValueError:
-            self.fail("expected child retirement tripped the independent stop")
+        self.assertEqual(control.supervise(pending), "closed")
         self.assertFalse(control.failed)
         control.cutoff = lambda:trial.now()-1
         pending.done.side_effect = [False, True]

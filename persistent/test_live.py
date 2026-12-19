@@ -48,7 +48,7 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual("channel", self.live.reason({"hold": {"cause": "lost-focus"}}))
 
     def test_public_port_validation(self):
-        self.assertTrue(self.live.port({"port": 52000}) == 52000)
+        self.assertEqual(52000, self.live.port({"port": 52000}))
         for p in (0, 1000, 65536, True, "52000"):
             with self.assertRaises(ValueError):
                 self.live.port({"port": p})

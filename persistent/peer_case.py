@@ -309,18 +309,22 @@ class Peers:
             return (self.finished and self.voted == cmd["token"] and self.current()
                     and cmd["proof"] == self.committed())
         if op in ("read", "release") and self.query and self.current():
-            expected = {"op": op, "delivery": event["delivery_id"], "nonce": self.query["request_id"],
-                            "consent": True, "finality": True, "revision": self.job["sequence"],
-                            "source": event["source_id"], "link": event["link_id"], "lineage": digest(event),
-                            "mapping": event["mapping_pin"], "facts": "2.0", "relationship": "1.0",
-                            "purpose": event["purpose"]}
-            if cmd == expected:
-                if op == "read":
-                    return self.packet is None and self.read_vote is None
-                if self.packet and self.current_source():
-                    return True
+            return self.permit_review(cmd, event)
         # This observer has no authority for resume or history.
         return False
+
+    def permit_review(self, cmd, event):
+        op = cmd["op"]
+        expected = {"op": op, "delivery": event["delivery_id"], "nonce": self.query["request_id"],
+                    "consent": True, "finality": True, "revision": self.job["sequence"],
+                    "source": event["source_id"], "link": event["link_id"], "lineage": digest(event),
+                    "mapping": event["mapping_pin"], "facts": "2.0", "relationship": "1.0",
+                    "purpose": event["purpose"]}
+        if cmd != expected:
+            return False
+        if op == "read":
+            return self.packet is None and self.read_vote is None
+        return bool(self.packet and self.current_source())
 
     def begin(self):
         sites.require(self.finished and self.query is None and self.current())

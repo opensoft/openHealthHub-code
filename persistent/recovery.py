@@ -94,7 +94,8 @@ class Monitor:
             self.issued.pop(cause)
             item = self.notices.pop(cause)
             self.acked.discard(item["id"])
-        for cause, item in list(self.notices.items()):
+        # Publish replaces notices. Snapshot the original recipients for this poll.
+        for item in self.notices.copy().values():
             if item["to"] == "primary" and item["id"] not in self.acked:
                 self.publish(item | {"to": "backup"})
         for i, cause in enumerate(view["opened"]):

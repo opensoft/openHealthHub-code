@@ -16,7 +16,8 @@ function makeDesk(scope) {
   function current() { ensure(!stopped && Date.now()<limit && clock.now()<end) }
   function preview() {
     current()
-    const phase = claims.size < 3 ? "confirm" : overlap.size < 3 ? "overlap" : "done"
+    let phase = "confirm"
+    if (claims.size === 3) phase = overlap.size < 3 ? "overlap" : "done"
     return {scope,phase,nonce:phase==="confirm"?nonce:second,limit}
   }
   function message(role,pub) {
@@ -25,7 +26,8 @@ function makeDesk(scope) {
   }
   function accept(packet) {
     current()
-    ensure(packet && Object.keys(packet).sort().join() === "pub,role,signature")
+    ensure(packet && Object.keys(packet).length === 3 &&
+      ["pub","role","signature"].every(field=>Object.hasOwn(packet,field)))
     const {role,pub,signature} = packet
     ensure(hex(pub,64) && hex(signature,128) && !/^0+$/.test(pub))
     const data = message(role,pub)
@@ -121,7 +123,7 @@ function runDesk(scope){
     console.log("Eagle contact "+origin+"/ "+scope.slice(0,12))
   })
 }
-const ui = `<!doctype html><html lang="en"><meta charset="utf-8">
+const ui = String.raw`<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>openHealthHub · Profile check</title>
 <style nonce="**CSP**">
@@ -178,7 +180,7 @@ async function proof(role,phase){
   }
   const pair=keys.get(role)
   const pub=buf(await crypto.subtle.exportKey("raw",pair.publicKey))
-  const bytes=new TextEncoder().encode("openHealthHub/persistent/comet-contact/v1\\0"+JSON.stringify({...data,role,pub}))
+  const bytes=new TextEncoder().encode("openHealthHub/persistent/comet-contact/v1\0"+JSON.stringify({...data,role,pub}))
   const signature=buf(await crypto.subtle.sign("Ed25519",pair.privateKey,bytes))
   if(!running||!active)throw Error()
   await call("/proof",{role,pub,signature})

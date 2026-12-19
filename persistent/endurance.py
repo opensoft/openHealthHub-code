@@ -7,6 +7,7 @@ import time
 
 from persistent.custody import token
 
+HELD = "qualification held"
 PERIOD = 5000
 SLOT = 300000
 WINDOW = 96*SLOT
@@ -39,7 +40,7 @@ class Day:
     def check(self, valid):
         if self.fenced or not valid:
             self.fenced = True
-            raise ValueError("qualification held")
+            raise ValueError(HELD)
 
     def tick(self):
         value = self.read_time()
@@ -106,7 +107,7 @@ class Watch:
                 and type(keys) is dict and keys.keys() == self.roster
                 and all(valid_key(k) for k in keys.values())
                 and len(set(keys.values())) == len(self.roster)):
-            raise ValueError("qualification held")
+            raise ValueError(HELD)
         self.day = Day()
         self.keys = keys.copy()
         self.attended = attended
@@ -122,7 +123,7 @@ class Watch:
             try:
                 self.fence(self.current)
             except Exception:
-                raise ValueError("qualification held") from None
+                raise ValueError(HELD) from None
 
     def verify(self, operation, provers, row=None):
         from hashlib import sha256
@@ -163,7 +164,7 @@ class Watch:
                 self.day.check(False)
         except Exception:
             self.halt()
-            raise ValueError("qualification held") from None
+            raise ValueError(HELD) from None
 
     def begin(self, provers):
         self.verify("open", provers)
@@ -179,11 +180,11 @@ class Watch:
             result = self.day.finish()
             self.closed = True
             if self.fence(self.current) is not True:
-                raise ValueError("qualification held")
+                raise ValueError(HELD)
             return result
         except Exception:
             self.halt()
-            raise ValueError("qualification held") from None
+            raise ValueError(HELD) from None
 
 
 class PulseTrain:

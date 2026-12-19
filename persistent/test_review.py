@@ -320,10 +320,7 @@ class Continuity(unittest.TestCase):
             left, right = os.pipe()
             with os.fdopen(left, "rb", 0) as stream, os.fdopen(right, "wb", 0) as sender:
                 sender.write(b"armed\n")
-                try:
-                    answer = expiry.bounded_line(stream, 7, r.elapsed()+100)
-                except ValueError:
-                    self.fail("boot offset consumed raw deadline")
+                answer = expiry.bounded_line(stream, 7, r.elapsed()+100)
                 self.assertEqual(answer, b"armed\n")
 
     def test_partial_record_cannot_exceed_a_single_deadline(self):
@@ -665,10 +662,7 @@ class IndependentObservation(unittest.TestCase):
                                                 "review_correction_or_void",after,base,base]
             history.relay.call.side_effect = replies
             if replies[0] == replies[1]:
-                try:
-                    self.assertEqual(history.committed()["delivery_id"], "current")
-                except ValueError:
-                    self.fail("no committed binding comparison")
+                self.assertEqual(history.committed()["delivery_id"], "current")
             else:
                 with self.assertRaises(ValueError):
                     history.committed()

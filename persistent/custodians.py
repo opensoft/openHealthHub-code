@@ -25,37 +25,41 @@ class Policy:
         self.role = role
         self.rows = self.release = None
 
+    def accept_roster(self, message):
+        require(message.startswith(ROSTER))
+        data = json.loads(message[len(ROSTER):])
+        require(data.keys() == {"roles", "challenge"} and token(data["challenge"]))
+        rows = data["roles"]
+        require(rows.keys() == ROLES)
+        scope = rows["worker"]["scope"]
+        if self.rows != rows:
+            for role, row in rows.items():
+                Credential.read(row, scope, role)
+            if self.rows is not None:
+                prior = self.rows["worker"]
+                change = {"generation": prior["generation"]+1, "key": rows["worker"]["key"]}
+                require(change["key"] not in {row["key"] for row in self.rows.values()})
+                require(rows == self.rows | {"worker": prior | change})
+            self.rows = rows
+
+    def accept_release(self, message):
+        domain = PREFIX + b"profile/v1\0"
+        if message.startswith(domain):
+            require(self.release is None)
+            payload = message[len(domain):]
+            digest = sha256(payload).hexdigest()
+            require(self.approval == {"profile": digest, "guide": json.loads(payload)["members"]["operator.md"]})
+            self.release = digest
+        else:
+            bound = PREFIX + b"enrollment/v1\0"
+            require(self.release and message.startswith(bound))
+            require(json.loads(message[len(bound):])["scope"] == self.release)
+
     def accept(self, message):
         if self.role in ("issuer", "vault"):
-            require(message.startswith(ROSTER))
-            data = json.loads(message[len(ROSTER):])
-            require(data.keys() == {"roles", "challenge"} and token(data["challenge"]))
-            rows = data["roles"]
-            require(rows.keys() == ROLES)
-            scope = rows["worker"]["scope"]
-            if self.rows != rows:
-                for role, row in rows.items():
-                    Credential.read(row, scope, role)
-                if self.rows is not None:
-                    prior = self.rows["worker"]
-                    change = {"generation": prior["generation"]+1, "key": rows["worker"]["key"]}
-                    require(change["key"] not in {row["key"] for row in self.rows.values()})
-                    require(rows == self.rows | {"worker": prior | change})
-                self.rows = rows
-            return
+            return self.accept_roster(message)
         if self.role == "release":
-            domain = PREFIX + b"profile/v1\0"
-            if message.startswith(domain):
-                require(self.release is None)
-                payload = message[len(domain):]
-                digest = sha256(payload).hexdigest()
-                require(self.approval == {"profile": digest, "guide": json.loads(payload)["members"]["operator.md"]})
-                self.release = digest
-            else:
-                bound = PREFIX + b"enrollment/v1\0"
-                require(self.release and message.startswith(bound))
-                require(json.loads(message[len(bound):])["scope"] == self.release)
-            return
+            return self.accept_release(message)
         if message.startswith(REQUEST):
             require(json.loads(message[len(REQUEST):])["role"] == self.role)
             return

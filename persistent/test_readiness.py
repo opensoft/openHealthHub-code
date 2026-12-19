@@ -30,8 +30,8 @@ class Decisions(unittest.TestCase):
                                       "proof": fresh()}
 
     def test_simulation_never_substitutes_for_endurance(self):
-        self.assertTrue({"timing_trial", "simulation", "automated_response", "turnover",
-                         "abandonment"} <= set(self.api.SYNTHETIC))
+        self.assertLessEqual({"timing_trial", "simulation", "automated_response", "turnover",
+                              "abandonment"}, set(self.api.SYNTHETIC))
         self.assertNotIn("endurance", self.api.SYNTHETIC)
         self.evidence["endurance"] = self.evidence.pop("simulation")
         self.assertFalse(self.report()["qualified"])

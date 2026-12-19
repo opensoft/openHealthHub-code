@@ -15,7 +15,7 @@ from persistent.qualification import require, token
 NODE = Path("/mnt/c/Program Files/nodejs/node.exe")
 NODE_HASH = "f13ac3ca23248dc389507e8fe38c34489ab7edb3e6d6700eb6da6a0b7e128eaf"
 SCRIPT = Path(__file__).with_name("comet_contact.cjs")
-SCRIPT_HASH = "8fa3b97c988521e3143ff377e0efd0cf0e4a02087db669081b0fa33571d6db28"
+SCRIPT_HASH = "544a5c43610ca0963b9cc48616bdef96ffe37c08ec9d81f6e86560241a524f2b"
 
 
 def program(scope):

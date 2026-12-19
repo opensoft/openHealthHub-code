@@ -30,7 +30,9 @@ def inventory(born, copied, restored, *, abandonment=False):
     for name in ("ledger","key","credential","export"):
         book.create(name, born)
         # The loss drills have a separate, earlier hard container cutoff.
-        limit = 30000 if abandonment else (EXPORT if name == "export" else DATA)
+        limit = EXPORT if name == "export" else DATA
+        if abandonment:
+            limit = 30000
         book.limits[name] = lifetime(name, born, limit)
     book.copy("ledger","backup",copied)
     book.copy("backup","replica",copied)
@@ -119,6 +121,16 @@ def bounded_line(stream, limit, deadline, stop=None, *, clock=q.observed_ms):
     raise ValueError("incomplete observation")
 
 
+def observe_expiry(stop, identity, born, limits):
+    for final,offset in enumerate(limits):
+        due = born+offset
+        while elapsed() < due:
+            time.sleep(.02)
+        remaining = files(identity)
+        verify(born, elapsed(), remaining, bool(final))
+        stop.beat(elapsed()+5000)
+
+
 def drill(head, mode):
     require(mode in ("normal","disconnect","silence"))
     name = "ohh-015-writer-"+uuid4().hex
@@ -137,13 +149,7 @@ def drill(head, mode):
         require(row["State"]["Running"] and files(identity) == NAMES and elapsed() < born+DATA)
         stop.beat(elapsed()+5000)
         if limits:
-            for final,offset in enumerate(limits):
-                due = born+offset
-                while elapsed() < due:
-                    time.sleep(.02)
-                remaining = files(identity)
-                verify(born, elapsed(), remaining, bool(final))
-                stop.beat(elapsed()+5000)
+            observe_expiry(stop, identity, born, limits)
             finish_probe(proc)
             q.sites.launcher.removed(name)
             stop.trip()

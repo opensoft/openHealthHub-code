@@ -110,26 +110,30 @@ class Failover(Peers):
         elif message.startswith(RECOVERY):
             sites.require(role == "observer" and not self.removed and self.saved)
             sites.require(message.startswith(RECOVERY + self.saved[0]["checkpoint"].encode()))
-        else:
-            sites.require(message.startswith(Session.domain))
-            data = json.loads(message[len(Session.domain):])
-            sites.require(now() < data["expires"])
-            op = data["command"]["op"]
-            if self.point is not None:
-                # Once sealed any new decision invalidates this backup, even
-                # if a writer reply is subsequently lost.
-                self.discard()
-            if op in ("pause", "fence"):
-                sites.require(role == ("operator" if op == "pause" else "fence"))
-            else:
-                sites.require(self.current())
-            if data["command"]["op"] == "resume" and role == "approver":
-                if not self.approved or self.returned:
-                    return None
-                sites.require(self.ready() and data["generation"] == 2
-                              and data["checkpoint"] == self.successor
-                              and now() < data["expires"] <= self.grant.expires)
+        elif not self.permit_session(role, message):
+            return None
         return self.roles[role].sign(message).hex()
+
+    def permit_session(self, role, message):
+        sites.require(message.startswith(Session.domain))
+        data = json.loads(message[len(Session.domain):])
+        sites.require(now() < data["expires"])
+        op = data["command"]["op"]
+        if self.point is not None:
+            # Once sealed any new decision invalidates this backup, even
+            # if a writer reply is subsequently lost.
+            self.discard()
+        if op in ("pause", "fence"):
+            sites.require(role == ("operator" if op == "pause" else "fence"))
+        else:
+            sites.require(self.current())
+        if op == "resume" and role == "approver":
+            if not self.approved or self.returned:
+                return False
+            sites.require(self.ready() and data["generation"] == 2
+                          and data["checkpoint"] == self.successor
+                          and now() < data["expires"] <= self.grant.expires)
+        return True
 
     def store(self, index, chunk):
         sites.require(self.saved and not self.removed)

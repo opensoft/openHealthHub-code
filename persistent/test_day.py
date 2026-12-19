@@ -631,8 +631,14 @@ class DayControl(unittest.TestCase):
         link.exchange.side_effect = sign
         from persistent import endurance
         wall, boot = 10000, 1000
-        with patch.object(q, "utc_ms", lambda: wall), patch.object(q, "elapsed", lambda: boot), \
-             patch.object(endurance, "elapsed", lambda: boot):
+        def wall_time():
+            return wall
+
+        def boot_time():
+            return boot
+
+        with patch.object(q, "utc_ms", wall_time), patch.object(q, "elapsed", boot_time), \
+             patch.object(endurance, "elapsed", boot_time):
             gate = q.Controller(schedule, link, stop)
             for i in range(3):
                 gate.pulse()
@@ -746,7 +752,10 @@ class DayControl(unittest.TestCase):
         lease = q.Lease()
         cls = self.runner["Measurement"]
         watch = cls(list("abcdef"),0,lease.live,Mock(lease=lease))
-        with patch.object(q, "elapsed", return_value=5950), patch.object(q.time,"sleep",lambda _: lease.close()), \
+        def close_during_wait(_):
+            lease.close()
+
+        with patch.object(q, "elapsed", return_value=5950), patch.object(q.time, "sleep", close_during_wait), \
              patch.object(q, "boot", return_value=30950):
             lease.renew(1000,6000,6000)
             self.assertTrue(lease.live())

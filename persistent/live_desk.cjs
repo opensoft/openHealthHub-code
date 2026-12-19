@@ -55,7 +55,7 @@ function requireLive(ok) {
 
 function liveDesk(config) {
   const clients=new Set(), keys={}, proofs={}, pending=new Map()
-  const roles=["coordinator","operator","presence"]
+  const roles=new Set(["coordinator","operator","presence"])
   let origin, plan, messages, closed=false
   const nonce=cryptoLive.randomBytes(24).toString("base64")
   const send=x=>process.stdout.write(JSON.stringify(x)+"\n")
@@ -71,7 +71,7 @@ function liveDesk(config) {
     setTimeout(()=>process.exit(ok?0:1),150)
   }
   function reply({role,key,signature}) {
-    requireLive(!closed && roles.includes(role))
+    requireLive(!closed && roles.has(role))
     if(!plan) {
       requireLive(!keys[role] && !Object.values(keys).includes(key) &&
         validProof("015-register\0"+config.scope+"\0"+role,key,signature))
@@ -122,31 +122,37 @@ function liveDesk(config) {
       }
     })
   server.maxConnections=12
+  function enroll(cmd) {
+    plan=cmd.plan
+    requireLive(!messages && plan.start>Date.now() && plan.scope===config.scope &&
+      plan.coordinator===keys.coordinator && plan.windows[0].operator===keys.operator &&
+      plan.windows[0].presence===keys.presence)
+    messages=cmd.messages
+    for(const role of roles)pending.set(role,messages[role])
+  }
+  async function queueDecision(cmd) {
+    const {role,msg}=cmd
+    requireLive(Object.keys(proofs).length===3 && !pending.has(role))
+    const op=JSON.parse(msg.split("\0")[2]).request.operation
+    const delay=openDelay(op,plan.start,Date.now())
+    if(delay)await new Promise(resolve=>setTimeout(resolve,delay))
+    if(closed)return
+    if(op==="open" && Date.now()<plan.start)return finish(false,"clock")
+    checkLive(msg,role,plan,Date.now())
+    pending.set(role,msg)
+    announce(cmd)
+  }
   const input=require("node:readline").createInterface({input:process.stdin})
   input.on("line",async line=>{
     try {
       const cmd=JSON.parse(line)
       if(cmd.retired)return finish(true)
       requireLive(clients.size===2 && !closed)
-      if(cmd.plan) {
-        plan=cmd.plan
-        requireLive(!messages && plan.start>Date.now() && plan.scope===config.scope &&
-          plan.coordinator===keys.coordinator && plan.windows[0].operator===keys.operator &&
-          plan.windows[0].presence===keys.presence)
-        messages=cmd.messages
-        for(const role of roles)pending.set(role,messages[role])
-      } else if(cmd.status) {
-        requireLive(["ready","started"].includes(cmd.status))
-      } else {
-        const {role,msg}=cmd
-        requireLive(Object.keys(proofs).length===3 && !pending.has(role))
-        const op=JSON.parse(msg.split("\0")[2]).request.operation
-        const delay=openDelay(op,plan.start,Date.now())
-        if(delay)await new Promise(resolve=>setTimeout(resolve,delay))
-        if(closed)return
-        if(op==="open" && Date.now()<plan.start)return finish(false,"clock")
-        checkLive(msg,role,plan,Date.now())
-        pending.set(role,msg)
+      if(cmd.plan) enroll(cmd)
+      else if(cmd.status) requireLive(["ready","started"].includes(cmd.status))
+      else {
+        await queueDecision(cmd)
+        return
       }
       announce(cmd)
     } catch {finish(false,"bridge")}
@@ -163,7 +169,7 @@ function liveDesk(config) {
   })
 }
 function livePage(nonce) {
-  return `<!doctype html><html><head><meta charset="utf-8"><title>015 · Attended shift</title>
+  return String.raw`<!doctype html><html><head><meta charset="utf-8"><title>015 · Attended shift</title>
 <style nonce="${nonce}">body{font:18px/1.45 system-ui;max-width:760px;margin:4vh auto;padding:15px;color:#12313e}
 button{font:inherit;padding:12px 16px;border:0;border-radius:6px;background:#085960;color:white;margin:5px}
 #stop{background:#9e273b}#state{padding:12px;background:#edf6f9;font-weight:600}#pad{background:#feda83;color:#142534;min-width:80%;font-size:1.35em}
@@ -230,7 +236,7 @@ async function join(role) {
   if(pair.privateKey.extractable)throw new Error("Nonexportable key required")
   keys.set(role,pair)
   say("Enrolling · wait for the roster, then confirm the times below.")
-  await sign(role,"015-register\\0"+config.scope+"\\0"+role)
+  await sign(role,"015-register\0"+config.scope+"\0"+role)
   if(role==="coordinator")action("Enroll separate witness control",()=>join("presence"))
 }
 function review({plan:p,messages}) {
@@ -243,7 +249,7 @@ function review({plan:p,messages}) {
   say("Check roster "+p.roster.slice(0,12)+" and the shift times together.")
   el("help").textContent="Confirm only if the installation, public keys, independent controls and all three scheduled shifts are correct. No later shift opens in advance."
   function agree(role,label,next) {
-    const expected="openHealthHub/persistent/staffing/v1\\0"+role+"\\0"+JSON.stringify(p)
+    const expected="openHealthHub/persistent/staffing/v1\0"+role+"\0"+JSON.stringify(p)
     if(messages[role]!==expected)throw new Error("Unexpected proof request")
     action(label,async()=>{
       if(Date.now()>=p.start)throw new Error("Opening expired")

@@ -58,7 +58,7 @@ class Native(Writer):
         from synthetic import trial_key
         stack = self.enterContext(ExitStack())
         separate = self._testMethodName == "test_native_failover"
-        remote = set((*self.exchange.Session.votes, "fence")) if separate else set()
+        remote = {*self.exchange.Session.votes, "fence"} if separate else set()
         expected = rpc("profile_approval")
         self.external_approval = self.exchange.profile.Approval(
             bytes.fromhex(expected["signer"]), expected["profile"], expected["guide"])
@@ -71,7 +71,7 @@ class Native(Writer):
             self.replacing = rpc("phase") == "return"
             for role in (*self.exchange.Session.votes, "fence"):
                 self.keys[role] = RemoteRole(role)
-        self.setup_writer(initialize=not self.replacing)
+        self.setup_writer(initialize=not self.replacing, observe=self.installed_target)
 
     def snapshot(self):
         names = ("checkpoint", "chain", "generation", "settled", "reads", "count",
@@ -146,9 +146,8 @@ class Native(Writer):
             stream.write(checkpoint)
         partial = root/"candidate.partial"
         partial.write_bytes(self.exchange.WRITER.read_bytes()[:4096])
-        with patch.object(self.exchange, "WRITER", partial):
-            with self.assertRaises(ValueError):
-                self.api.open()
+        with patch.object(self.exchange, "WRITER", partial), self.assertRaises(ValueError):
+            self.api.open()
         self.assertIsNone(self.api.process)
         self.assertEqual((self.work/"witness").read_text(), checkpoint)
         saved = (checkpoint, bytes.fromhex(point[1]), bytes.fromhex(point[2]))

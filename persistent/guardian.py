@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import select
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 import socket
 import subprocess
 import sys
@@ -148,7 +149,7 @@ def serve(pipe, build, site):
                 targets.arm(*args, build, site)
             elif op == "observe":
                 deadline = clock.deadline
-                found = inspect_until(pipe, deadline, lambda: targets.observe(*args, deadline))
+                found = inspect_until(pipe, deadline, partial(targets.observe, *args, deadline))
                 targets.seen.update(found)
             elif op == "confirm":
                 targets.confirm()
