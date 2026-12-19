@@ -107,6 +107,8 @@ def fixed_uploads(head, *, history=False):
     def member(path):
         sites.require(path.resolve() == path and path.is_relative_to(CODE))
         data = build_release.read(head, str(path.relative_to(CODE)))
+        if path == CODE / 'recovery/guarded.py':
+            data += b'\n' + build_release.read(head, 'persistent/site_identity.py')
         if history and path == CODE / 'recovery/guarded.py':
             data += b'\n' + build_release.read(head, 'persistent/history_site.py')
         sites.require(0 < len(data) < 131072)
@@ -350,6 +352,11 @@ def exercise(test, payload, head, peers=None, meter=None, name=None):
         while True:
             result = sites.launcher.receive(proc, 325 if test in ("deadline", "fast") else 195)
             check_private(json.dumps(result, separators=(",", ":")).encode())
+            if result == {"operation": "profile_approval"}:
+                sites.require(peers is not None and enrollment is None)
+                guide = build_release.read(head, "persistent/operator.md")
+                sites.launcher.send(proc, dict(profile=control_scope(head), guide=sha256(guide).hexdigest()))
+                continue
             if result == {"operation": "topology"}:
                 sites.require(peers is not None and (not meter or meter.live()))
                 if enrollment is None:

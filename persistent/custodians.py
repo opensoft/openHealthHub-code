@@ -19,7 +19,8 @@ HOLDERS = {"issuer", "vault", "release", "installer", "operator", "editor",
 
 
 class Policy:
-    def __init__(self, role):
+    def __init__(self, role, approval=None):
+        self.approval = approval
         require(role in HOLDERS)
         self.role = role
         self.rows = self.release = None
@@ -46,7 +47,10 @@ class Policy:
             domain = PREFIX + b"profile/v1\0"
             if message.startswith(domain):
                 require(self.release is None)
-                self.release = sha256(message[len(domain):]).hexdigest()
+                payload = message[len(domain):]
+                digest = sha256(payload).hexdigest()
+                require(self.approval == dict(profile=digest, guide=json.loads(payload)["members"]["operator.md"]))
+                self.release = digest
             else:
                 bound = PREFIX + b"enrollment/v1\0"
                 require(self.release and message.startswith(bound))
@@ -68,10 +72,15 @@ class Policy:
                 self.role in ("operator","approver","observer","source","destination"))
 
 
-def serve(fd, role):
-    policy = Policy(role)
+def serve(fd, role, mode):
     with socket.socket(fileno=fd) as channel, ExitStack() as stack:
-        signer = TrialSigner(stack)
+        policy = Policy(role, json.loads(channel.recv(1024)))
+        if mode == "external":
+            from persistent.synthetic import Signer
+            signer = Signer(stack)
+        else:
+            require(mode == "target")
+            signer = TrialSigner(stack)
         store = stack.enter_context(os.fdopen(os.memfd_create("state"), "w+b"))
         # The public binding is observable separately from its signing context.
         store.write(signer.public)
@@ -89,17 +98,18 @@ def serve(fd, role):
 class Custodian:
     native_rosters = True
 
-    def __init__(self, stack, role):
+    def __init__(self, stack, role, *, external=False, approval=None):
         require(role in HOLDERS)
         parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         self.channel = stack.enter_context(parent)
         self.channel.settimeout(2)
         with child:
             self.process = subprocess.Popen([sys.executable,"-IB",str(Path(__file__).resolve()),
-                                             str(child.fileno()),role], pass_fds=(child.fileno(),),
+                                             str(child.fileno()), role, "external" if external else "target"], pass_fds=(child.fileno(),),
                                             stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
                                             stderr=subprocess.DEVNULL)
         stack.callback(self.close)
+        self.channel.sendall(json.dumps(approval).encode())
         frame = self.channel.recv(49)
         require(len(frame) == 48)
         self.public = frame[:44]
@@ -129,4 +139,4 @@ class Custodian:
 
 
 if __name__ == "__main__":
-    serve(int(sys.argv[1]), sys.argv[2])
+    serve(int(sys.argv[1]), sys.argv[2], sys.argv[3])

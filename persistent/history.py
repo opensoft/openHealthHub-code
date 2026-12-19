@@ -74,6 +74,8 @@ class History(Peers):
             return super().committed()
         event = self.job["event"]
         require(self.finished and self.current() and self.action == "review_withdrawal")
+        for site in self.sites[:2]:
+            require(self.relay.call(site, "committed_withdrawal", event=event) is True)
         require(self.relay.handle(0, "withdrawn", visit=0)["count"] == 2)
         require(self.relay.handle(0, "preservation") == self.retained)
         require(self.relay.handle(0, "status", visit=0, revision=self.revision) == "hold_for_review")

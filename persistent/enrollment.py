@@ -2,7 +2,6 @@
 from copy import deepcopy
 from hashlib import sha256
 import json
-import os
 from threading import local
 
 from installed import run as sites
@@ -12,7 +11,9 @@ local_inventory = local()
 
 
 def remember(rows):
-    local_inventory.rows = deepcopy(rows)
+    fields = {"network","pid","mount","ipc","role","site","tenant","pair","token","ledger",
+              "key","scope","link_key","redis","link","mapping_key","chart_signer","practice_signer"}
+    local_inventory.rows = [{k:v for k,v in row.items() if k in fields} for row in rows]
 
 
 class Enrollment:
@@ -31,7 +32,8 @@ def token(domain, value):
 
 
 def observe(peer, writer, image):
-    rows = local_inventory.rows
+    rows = [peer.relay.call(site, 'resource_identity') for site in peer.sites]
+    sites.require(rows == local_inventory.rows)
     names = [*peer.names, writer]
     sites.require(len(set(names)) == 7 and all(p.poll() is None for p in peer.sites))
     found = json.loads(engine("container", "inspect", *names))
@@ -56,10 +58,5 @@ def observe(peer, writer, image):
                           trust=token("trust",peer.signer.public.hex()))
     if hasattr(peer, "roles"):
         for service, role in (("witness","approver"),("pause","fence"),("observer","observer")):
-            holder = peer.roles[role]
-            info = os.fstat(holder.key.fileno())
-            records[service] = dict(identity=token("identity",holder.public.hex()),
-                                    store=token("store",info.st_ino),
-                                    namespace=token("namespace",[os.getpid(),holder.key.fileno()]),
-                                    trust=token("trust",holder.public.hex()))
+            records[service] = peer.roles[role].resources()
     return records

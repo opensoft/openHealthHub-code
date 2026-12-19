@@ -4,7 +4,7 @@ import json
 from distribution import seal
 from installed import run as sites
 from persistent.exchange import ACCEPTED, Session, canonical, digest, now
-from persistent.peer_case import Peers, effect, verify_fence
+from persistent.peer_case import Peers, direct_effect, effect, verify_fence
 from persistent.qualification import Load, require
 from persistent.endurance import number
 
@@ -175,7 +175,7 @@ class Warm(Peers):
         require(self.relay.handle(2, "finish", accepted=True) == 1)
         final = self.ledgers()
         require(final[:2] == after[:2])
-        effect(after[2], final[2])
+        direct_effect(after[2], final[2])
         self.before = final
         self.identities = (event["source_event_id"], event["message_id"],
                            event["delivery_id"], nonce, self.direct["message_id"])

@@ -51,7 +51,9 @@ class Native(Writer):
         stack = self.enterContext(ExitStack())
         separate = self._testMethodName == "test_native_failover"
         remote = set((*self.exchange.Session.votes, "fence")) if separate else set()
-        self.keys = {role: Custodian(stack,role) for role in sorted(HOLDERS - remote)}
+        expected = rpc("profile_approval")
+        self.keys = {role: Custodian(stack, role, approval=expected if role == "release" else None)
+                     for role in sorted(HOLDERS - remote)}
         self.keys.update(worker=trial_key(stack), replacement=trial_key(stack))
         self.binding = rpc("binding")
         self.replacing = False

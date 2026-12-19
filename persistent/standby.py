@@ -75,7 +75,8 @@ class Failover(Peers):
     def __init__(self, processes, bindings, stack, test, scope):
         super().__init__(processes, bindings, stack, test)
         sites.require(test == "test_native_failover")
-        self.roles = {role: Signer(stack) for role in (*Session.votes, "fence")}
+        from persistent.custodians import Custodian
+        self.roles = {role: Custodian(stack, role, external=True) for role in (*Session.votes, "fence")}
         self.image = recovery.Transfer()
         self.outage = Outage(stack)
         self.removed = self.approved = self.returned = False

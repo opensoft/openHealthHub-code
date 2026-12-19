@@ -18,6 +18,12 @@ def effect(before, after):
     sites.require(after["outbound"] == 0)
 
 
+def direct_effect(before, after):
+    effect(before, after)
+    sites.require(number(after["evidence"]) and after["evidence"] == before["evidence"])
+    sites.require(number(after["encounters"]) and after["encounters"] == before["encounters"]+1)
+
+
 def verify_fence(receipts, peer):
     """Both decisions must come from the current Rust process, in order."""
     sites.require(type(receipts) is list and len(receipts) == 2)
@@ -174,8 +180,9 @@ class Peers:
             sites.require(self.attest(self.attestor[12:].hex())
                           and self.inspect_journal(state["checkpoint"]) and self.current()
                           and now() < expires)
-        self.duration = now()-self.failed_at
-        sites.require(0 < self.duration <= 3_600_000)
+        duration = now()-self.failed_at
+        sites.require(0 < duration <= 3_600_000)
+        self.duration = duration
         return True
 
     def recovered(self):
@@ -407,7 +414,7 @@ class Peers:
         sites.require(self.relay.handle(2, "finish", accepted=True) == 1)
         final = [self.relay.handle(i, "ledger") for i in (0, 1, 2)]
         sites.require(final[:2] == after[:2])
-        effect(after[2], final[2])
+        direct_effect(after[2], final[2])
         self.counts = dict(commits=final[0]["accepted"]-self.before[0]["accepted"],
                            receipts=len(practice), reads=len(source["reads"]),
                            direct=final[2]["accepted"]-self.before[2]["accepted"],

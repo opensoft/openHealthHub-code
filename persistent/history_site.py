@@ -9,7 +9,25 @@ def handle(peer, data):
     event = data.get("event")
     if data.get("action") == "historical_receipt":
         check(peer.role == "practice" and tx.prior(event))
-        return tx.confirm(event)
+        from base64 import b64decode
+        action = tx.confirm(event)
+        check(action == "review_withdrawal" and not hasattr(tx, "withdrawal"))
+        channel, mid = tx.channel, event["message_id"]
+        msg = channel.unpack("notify", packet(tx.endpoint.packet))
+        bound = (tx.fingerprint([channel.tenant,channel.chart]), mid, peer.gate.binding(channel,msg))
+        signed = channel.unpack("receipt/"+mid, b64decode(tx.endpoint.answer, validate=True))
+        with reading() as sql:
+            stamp = tx.receipt(sql, bound, signed, event["change"], True)
+            check(stamp)
+        tx.withdrawal = event, bound, signed, stamp
+        return action
+    if data.get("action") == "committed_withdrawal":
+        check(tx.prior(event))
+        with reading() as sql:
+            if peer.role == "chart":
+                return tx.chart_accepted(sql, event)
+            original, bound, signed, stamp = tx.withdrawal
+            return original == event and tx.receipt(sql, bound, signed, event["change"], True) == stamp
     if (data.get("action") == "crash_receive" and event["change"]["type"] == "withdrawal"):
         check(peer.role == "practice" and data["boundary"] == "ordinary" and tx.prior(event))
         message = tx.channel.unpack("notify", packet(data["frame"]))
