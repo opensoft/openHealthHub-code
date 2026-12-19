@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import tarfile
+from threading import Lock
 from io import BytesIO
 from uuid import uuid4
 
@@ -361,6 +362,29 @@ class Release:
         return self.signature
 
 
+_output_lock = Lock()
+
+
+def emit_record(*values, flush=True):
+    """Keep a whole record together across concurrent drills and set transitions."""
+    with _output_lock:
+        print(*values, flush=flush)
+
+
+def enrollment_position(test, replaced, meter):
+    phase = "replacement" if replaced else "original"
+    if test != "test_native_trial":
+        sites.require(test in NATIVE or test == MEASURED)
+        sites.require(not replaced or test == "test_native_failover")
+        return "native", test, phase, 0
+    stage = meter.plan.kind
+    index = getattr(meter, "index", 0)
+    if (replaced or stage not in ("trial", "simulation") or type(index) is not int
+            or not 0 <= index < (2 if stage == "trial" else 12)):
+        raise ValueError("invalid set position")
+    return stage, test, phase, index
+
+
 def installation_observation(public, target, observed):
     """Commit to the actual release holder and measured inputs. Never export raw identities."""
     from persistent.custody import token, valid_key
@@ -419,9 +443,8 @@ def exercise(test, payload, head, peers=None, meter=None, name=None):
                                   and seal.authentic(peers.release.approval.signer, signature, message))
                     observation = installation_observation(peers.release.approval.signer,
                                                            body["target"], enrollment.initial)
-                    phase = "replacement" if getattr(peers, "removed", False) else "original"
-                    print("Synthetic enrollment", test, phase, getattr(meter, "index", 0),
-                          json.dumps(observation, sort_keys=True), flush=True)
+                    position = enrollment_position(test, getattr(peers, "removed", False), meter)
+                    emit_record("Synthetic enrollment", *position, json.dumps(observation, sort_keys=True))
                 sites.launcher.send(proc, signature.hex())
                 continue
             if result == {"operation": "topology"}:
@@ -444,12 +467,12 @@ def exercise(test, payload, head, peers=None, meter=None, name=None):
                 check_result(test, result["counts"])
                 successes(expected, result["successes"], result["exceptional"])
                 if test == "stop":
-                    print("Stop offsets ms", json.dumps(stop_evidence(result.get("stop_ms"))),
+                    emit_record("Stop offsets ms", json.dumps(stop_evidence(result.get("stop_ms"))),
                           flush=True)
                 if test in INSTALLED:
                     verify_completion(test, peers.completed)
                     if peers.duration is not None:
-                        print("Recovery offsets ms", test, peers.reconciled_ms,
+                        emit_record("Recovery offsets ms", test, peers.reconciled_ms,
                               peers.duration, flush=True)
                 break
             sites.require(peers is not None)
@@ -462,7 +485,7 @@ def exercise(test, payload, head, peers=None, meter=None, name=None):
             if meter and result["operation"] == "compare":
                 meter.capture(peers, name)
             sites.launcher.send(proc, reply)
-    print(test, "passed", result["counts"][0], flush=True)
+    emit_record(test, "passed", result["counts"][0], flush=True)
 
 
 def control_scope(head):
@@ -518,11 +541,13 @@ def installed(test, payload, packages, head, live=None, guard=None):
             peer.observation = guard.lease.writer_cutoff
         exercise(test, payload, head, peer, meter, writer)
         verify_completion(test, peer.completed)
+    # A removed container may still have reported a failed peer shutdown.
+    sites.require(len(active) == 7 and all(proc.returncode == 0 for proc in active.values()))
     if not meter:
         if peer.duration is not None:
             closed = now() - peer.failed_at
             sites.require(closed >= peer.duration)
-            print("Recovery closure ms", test, closed, flush=True)
+            emit_record("Recovery closure ms", test, closed, flush=True)
         return test
     row = meter.close()
     return (row, meter.load.report()) if guard else row

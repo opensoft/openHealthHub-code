@@ -17,6 +17,44 @@ q = r.q
 
 
 class CollectedProof(unittest.TestCase):
+    def test_concurrent_observations_remain_complete(self):
+        import threading
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        class YieldingStream(StringIO):
+            def write(self, text):
+                count = super().write(text)
+                time.sleep(0.001)
+                return count
+
+        sink = YieldingStream()
+        barrier = threading.Barrier(3, timeout=5)
+        def produce(tag):
+            barrier.wait()
+            getattr(q, "emit_record", print)(tag, json.dumps([tag, 1]), flush=True)
+
+        labels = ("enrollment", "stop", "completion")
+        with redirect_stdout(sink), ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(produce, labels))
+        self.assertCountEqual(sink.getvalue().splitlines(),
+                              [tag+" "+json.dumps([tag, 1]) for tag in labels])
+
+    def test_enrollments_are_unambiguous_after_reordering(self):
+        self.assertTrue(hasattr(q, "enrollment_position"))
+        key = q.enrollment_position
+        rows = [key(name, False, None) for name in q.NATIVE]
+        rows.append(key("test_native_failover", True, None))
+        for kind, count in (("trial", 2), ("simulation", 12)):
+            for index in reversed(range(count)):
+                meter = Row(index=index, plan=r.Schedule(kind))
+                rows.append(key("test_native_trial", False, meter))
+                self.assertEqual(rows[-1], (kind,"test_native_trial","original",index))
+        self.assertEqual(len(set(rows)), 23)
+        for index in (-1, True, 2):
+            with self.assertRaises(ValueError):
+                key("test_native_trial", False, Row(index=index, plan=r.Schedule("trial")))
+
     def test_every_timing_matches_the_observer(self):
         from persistent.simulation import Interval
         self.assertTrue(hasattr(r, "interval_timings"))
@@ -75,6 +113,33 @@ class CollectedProof(unittest.TestCase):
         for bad in ([], rows[:1], rows[::-1], rows+[rows[0]]):
             with self.assertRaises(ValueError):
                 r.response_timings(bad)
+
+    def test_native_closure_requires_successful_peer_exit(self):
+        from contextlib import nullcontext
+        test = "test_native_cold_restore"
+        processes = {str(i): Row(returncode=None) for i in range(7)}
+        def cleanup(pairs):
+            for key, proc in pairs:
+                proc.returncode = int(key == "2")
+
+        with ExitStack() as stack:
+            def fake(where, method, **kwargs):
+                stack.enter_context(patch.object(where, method, **kwargs))
+            fake(q, "fixed_uploads", return_value=nullcontext())
+            fake(q, "supervised_io", return_value=nullcontext())
+            fake(q.sites.launcher, "cleanup", side_effect=cleanup)
+            def install(active, *args, **kwargs):
+                active.update(processes)
+                return [], []
+            fake(q.sites, "install", side_effect=install)
+            fake(q, "live_sites", return_value=[])
+            fake(q, "exercise")
+            fake(q, "Peers", return_value=Row(completed=test, duration=1, failed_at=q.now()-10))
+            output = stack.enter_context(redirect_stdout(StringIO()))
+            with self.assertRaises(ValueError):
+                q.installed(test, None, (), "a"*40)
+            self.assertNotIn("closure", output.getvalue())
+            self.assertEqual([p.returncode for p in processes.values()], [0,0,1,0,0,0,0])
 
     def test_standalone_requires_clean_assembly_and_spec_at_entry(self):
         with patch.object(q, "revisions", side_effect=ValueError("dirty")), \
@@ -313,13 +378,23 @@ class IndependentObservation(unittest.TestCase):
                 release.sign(profile.DOMAIN+raw+b" ")
 
     def test_history_reconciliation_precedes_verified_pause(self):
-        peer = self.peer()
-        peer.test = "test_native_failover"
-        peer.saved = self.state, peer.histories()
-        peer.failed_at = 100
-        with patch.object(peer_case, "now", side_effect=[123, 128]):
-            peer.restored(self.state)
-        self.assertEqual((getattr(peer, "reconciled_ms", None), peer.duration), (23, 28))
+        for confirmed in (True, False):
+            peer = object.__new__(q.Failover)
+            peer.__dict__.update(self.peer().__dict__)
+            peer.test = "test_native_failover"
+            peer.saved = self.state, peer.histories()
+            peer.failed_at, peer.rounds, peer.removed = 100, 2, True
+            peer.image = Mock(cursor=1, parts=[1])
+            peer.verified = Mock(side_effect=[True, confirmed])
+            with patch.object(peer_case, "now", side_effect=[123, 128]):
+                if confirmed:
+                    peer.restored(self.state)
+                    self.assertEqual((peer.reconciled_ms, peer.duration), (23, 28))
+                else:
+                    with self.assertRaises(ValueError):
+                        peer.restored(self.state)
+                    self.assertIsNone(peer.duration)
+            self.assertEqual(peer.verified.call_count, 2)
 
     def test_rejected_recovery_never_sets_duration(self):
         for offset in (-1, 3_600_001):
@@ -327,6 +402,7 @@ class IndependentObservation(unittest.TestCase):
             peer.test = "test_native_failover"
             peer.saved = self.state, peer.histories()
             peer.failed_at = 100
+            peer.verified = lambda: True
             with patch.object(peer_case, "now", return_value=100+offset):
                 with self.assertRaises(ValueError):
                     peer.restored(self.state)

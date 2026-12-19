@@ -136,6 +136,7 @@ class Grants(unittest.TestCase):
             self.s.inventory([dict.fromkeys(self.s.ROLES, b"x"*44)]*3)
 
     def test_distinct_holders_and_withdrawal(self):
+        self.withdraw(None)
         for index, role in enumerate(self.s.ROLES):
             with self.subTest(role=role):
                 self.withdraw(index)
@@ -148,11 +149,18 @@ class Grants(unittest.TestCase):
             h.opening(0)
             h.pulse(0, 1)
             self.assertTrue(h.current(0))
-            h.children[index].terminate()
-            h.children[index].wait(timeout=3)
-            self.assertFalse(h.current(0))
-            with self.assertRaises(ValueError):
-                h.pulse(0, 1)
+            def next_step():
+                h.complete("a"*64, False)
+            if index is None:
+                next_step()
+                self.assertEqual(h.index, 1)
+            else:
+                h.children[index].terminate()
+                h.children[index].wait(timeout=3)
+                self.assertFalse(h.current(0))
+                with self.assertRaises(ValueError):
+                    next_step()
+                self.assertEqual(h.index, 0)
         self.assertTrue(all(p.poll() is not None for p in h.children))
 
     def test_premature_handover_and_replay(self):

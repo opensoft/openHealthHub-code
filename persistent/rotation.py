@@ -367,13 +367,13 @@ class Segment(Control):
                     s.actual = self.actual
                     s.terminal = self.verified-self.actors.origin-self.actual
                 s.released[self.index+1].set()
-                print(self.plan.kind,"set removed", self.index+1,"ms after reconciliation",
+                q.emit_record(self.plan.kind,"set removed", self.index+1,"ms after reconciliation",
                       end-self.checked,flush=True)
             except BaseException as primary:
                 s.cancelled.set()
                 self.failed = True
                 clock = getattr(self, "origin", None)
-                print("Held",self.plan.kind,"set",self.index+1,self.current_stage,
+                q.emit_record("Held",self.plan.kind,"set",self.index+1,self.current_stage,
                       "completed",len(self.rows),"cause",self.fault or getattr(clock,"fault",None),
                       "stage ms",elapsed()-self.stage_start,flush=True)
                 abort(self.stop, primary)

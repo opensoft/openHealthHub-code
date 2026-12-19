@@ -183,6 +183,9 @@ class Peers:
             sites.require(self.attest(self.attestor[12:].hex())
                           and self.inspect_journal(state["checkpoint"]) and self.current()
                           and now() < expires)
+        else:
+            # Recheck the replacement's live lock, histories and journal after reconciliation.
+            sites.require(self.verified())
         duration = now()-self.failed_at
         sites.require(0 < reconciled <= duration <= 3_600_000)
         self.reconciled_ms = reconciled

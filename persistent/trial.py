@@ -137,7 +137,7 @@ class Control:
         self.measuring = False
         self.times.append([self.sample, self.began, end])
         if self.plan.kind == "trial" or (index+1) % 12 == 0:
-            print(self.plan.kind, "interval", index+1, "margin ms", margin, flush=True)
+            q.emit_record(self.plan.kind, "interval", index+1, "margin ms", margin, flush=True)
 
     def finish(self):
         require(self.actors.slot == 3 and len(self.rows) == self.plan.count)
