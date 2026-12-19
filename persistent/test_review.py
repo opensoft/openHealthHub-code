@@ -364,6 +364,38 @@ class IndependentObservation(unittest.TestCase):
         with self.assertRaises(ValueError):
             peer.checkpoint(self.state, "nonce")
 
+    def test_cold_pause_requires_all_four_final_observations(self):
+        from persistent import standby
+        for failed in ("writer", "journal", "authority", "expiry", None):
+            with self.subTest(failed=failed):
+                peer = self.peer()
+                peer.saved = self.state, peer.histories()
+                peer.original_attestor = b"prior"
+                peer.failed_at = 100
+                peer.cold_request = "request", "old", 110, 200
+                peer.attest = Mock(return_value=failed != "writer")
+                peer.inspect_journal = Mock(return_value=failed != "journal")
+                status = dict(generation=1, challenge="new")
+                with patch.object(standby, "verify_status") as verify, \
+                        patch.object(peer_case, "now", return_value=125) as stamp:
+                    def current():
+                        if peer.inspect_journal.called:
+                            if failed == "expiry":
+                                stamp.return_value = 200
+                            return failed != "authority"
+                        return True
+
+                    peer.current = current
+                    if failed:
+                        with self.assertRaisesRegex(ValueError, "^cold recovery "+failed+"$"):
+                            peer.restored(self.state, status)
+                        self.assertIsNone(peer.duration)
+                    else:
+                        self.assertTrue(peer.restored(self.state, status))
+                        self.assertEqual(peer.duration, 25)
+                    verify.assert_called_once()
+                    self.assertIsNone(peer.cold_request)
+
     def test_cold_restore_rejects_cached_state_alone(self):
         peer = self.peer()
         peer.fence_generation = 1

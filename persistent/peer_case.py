@@ -199,9 +199,15 @@ class Peers:
                           min(now(), expires-1))
             sites.require(status["generation"] == state["generation"] and
                           status["challenge"] != prior and now() < expires)
-            sites.require(self.attest(self.attestor[12:].hex())
-                          and self.inspect_journal(state["checkpoint"]) and self.current()
-                          and now() < expires)
+            # Distinct refusal sites keep bounded, message-free tracebacks useful.
+            if not self.attest(self.attestor[12:].hex()):
+                raise ValueError("cold recovery writer")
+            if not self.inspect_journal(state["checkpoint"]):
+                raise ValueError("cold recovery journal")
+            if not self.current():
+                raise ValueError("cold recovery authority")
+            if now() >= expires:
+                raise ValueError("cold recovery expiry")
         else:
             # Recheck the replacement's live lock, histories and journal after reconciliation.
             sites.require(self.verified())
