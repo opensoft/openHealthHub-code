@@ -198,6 +198,44 @@ class IndependentObservation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 peer.compare("nonce")
 
+    def test_historical_authority_never_signs_a_start_or_admission(self):
+        for cmd in (dict(op="admit", item={"event":{}}),
+                    dict(op="start", worker="b"*64, until=r.now()+20000)):
+            history = object.__new__(q.History)
+            history.original = {"delivery_id":"prior"}
+            history.job = {"event":{}}
+            history.workers, history.used = [], set()
+            history.signer = Mock()
+            history.signer.sign.return_value = b"proof"
+            history.current = lambda: True
+            history.window_end = None
+            history.window = r.now()+50000
+            if cmd["op"] == "admit":
+                history.workers.append("a"*64)
+            prior = list(history.workers)
+            payload = peer_case.canonical(dict(command=cmd, generation=len(prior),
+                                               expires=r.now()+1000, challenge="c"*64))
+            self.assertIsNone(history.decide(payload.decode()))
+            history.signer.sign.assert_not_called()
+            self.assertEqual(history.workers, prior)
+
+    def test_release_identity_is_approved_outside_both_writer_targets(self):
+        self.assertTrue(hasattr(q, "Release"))
+        from persistent.synthetic import Signer
+        from persistent.exchange import profile
+        with ExitStack() as stack:
+            head = q.revisions()[-1]
+            release = q.Release(stack, head)
+            other = Signer(stack)
+            members = q.controls()
+            raw = profile.inventory(head, members)
+            with self.assertRaises(ValueError):
+                profile.verified(raw, other.sign(profile.DOMAIN+raw), members, release.approval)
+            for _ in range(2):
+                profile.verified(raw, release.sign(profile.DOMAIN+raw), members, release.approval)
+            with self.assertRaises(ValueError):
+                release.sign(profile.DOMAIN+raw+b" ")
+
     def test_rejected_recovery_never_sets_duration(self):
         for offset in (-1, 3_600_001):
             peer = self.peer()
